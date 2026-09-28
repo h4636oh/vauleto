@@ -62,4 +62,18 @@ class NativeBridge {
     } on PlatformException catch (_) {}
     return null;
   }
+
+  /// Opens an external URL or email link via native Android Intent.
+  static Future<void> launchUrl(String url) async {
+    try {
+      await _channel.invokeMethod('launchUrl', {'url': url});
+    } on PlatformException catch (_) {}
+  }
+
+  /// Opens Android On-Screen Keyboard settings so user can enable Vaulet Custom Keyboard.
+  static Future<void> openInputMethodSettings() async {
+    try {
+      await _channel.invokeMethod('openInputMethodSettings');
+    } on PlatformException catch (_) {}
+  }
 }

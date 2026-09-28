@@ -1,4 +1,6 @@
 import 'package:flutter/material.dart';
+import '../security/native_bridge.dart';
+import '../widgets/brand_icons.dart';
 import '../widgets/vaulet_app_icon.dart';
 import 'onboarding_guide_screen.dart';
 import 'backup_screen.dart';
@@ -116,6 +118,69 @@ class SettingsScreen extends StatelessWidget {
                   leading: Icon(Icons.wifi_off_rounded, color: colorScheme.primary),
                   title: const Text('Zero Network Boundary'),
                   subtitle: const Text('android.permission.INTERNET is strictly omitted'),
+                ),
+              ],
+            ),
+          ),
+          const SizedBox(height: 20),
+
+          // Section: Developer Info
+          Text(
+            'Developer Info',
+            style: theme.textTheme.titleSmall?.copyWith(
+              color: colorScheme.primary,
+              fontWeight: FontWeight.bold,
+            ),
+          ),
+          const SizedBox(height: 8),
+          Card(
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
+            child: Column(
+              children: [
+                ListTile(
+                  leading: Icon(Icons.person_rounded, color: colorScheme.primary),
+                  title: const Text('Deepanshu Choudhary'),
+                  subtitle: const Text('Developer & Creator'),
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: GithubIcon(size: 20, color: colorScheme.primary),
+                  title: const Text('GitHub'),
+                  subtitle: const Text('github.com/h4636oh'),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () {
+                    NativeBridge.launchUrl('https://github.com/h4636oh');
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.language_rounded, color: colorScheme.primary),
+                  title: const Text('Website'),
+                  subtitle: const Text('h4636oh.com'),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () {
+                    NativeBridge.launchUrl('https://h4636oh.com');
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: Icon(Icons.email_rounded, color: colorScheme.primary),
+                  title: const Text('Email'),
+                  subtitle: const Text('the.pan.shu.4636@gmail.com'),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () {
+                    NativeBridge.launchUrl('mailto:the.pan.shu.4636@gmail.com');
+                  },
+                ),
+                const Divider(height: 1),
+                ListTile(
+                  leading: InstagramIcon(size: 20, color: colorScheme.primary),
+                  title: const Text('Instagram'),
+                  subtitle: const Text('@the.pan.shu'),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () {
+                    NativeBridge.launchUrl('https://instagram.com/the.pan.shu');
+                  },
                 ),
               ],
             ),

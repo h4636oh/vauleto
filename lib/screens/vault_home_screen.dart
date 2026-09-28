@@ -119,17 +119,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        title: Row(
-          children: [
-            const VauletAppIcon(size: 28),
-            const SizedBox(width: 10),
-            Text(
-              _currentTab == 2
-                  ? 'Settings & Info'
-                  : (_currentTab == 1 ? 'New Record' : 'Credentials'),
-              style: const TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ],
+        title: Text(
+          _currentTab == 2
+              ? 'Settings & Info'
+              : (_currentTab == 1 ? 'New Vaulet Entry' : 'Vaulet'),
+          style: const TextStyle(fontWeight: FontWeight.bold),
         ),
       ),
       body: _currentTab == 2
@@ -192,12 +186,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen> {
           NavigationDestination(
             icon: Icon(Icons.shield_outlined),
             selectedIcon: Icon(Icons.shield_rounded),
-            label: 'Credentials',
+            label: 'Vaulet',
           ),
           NavigationDestination(
             icon: Icon(Icons.add_circle_outline_rounded),
             selectedIcon: Icon(Icons.add_circle_rounded),
-            label: 'New Record',
+            label: 'New Vaulet Entry',
           ),
           NavigationDestination(
             icon: Icon(Icons.settings_outlined),

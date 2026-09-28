@@ -285,17 +285,18 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final isEditing = widget.existingEntry != null;
 
     return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: !widget.isEmbedded,
-        title: Text(isEditing ? 'Edit Record' : 'New Vault Record'),
-        actions: [
-          IconButton(
-            icon: const Icon(Icons.check_rounded),
-            tooltip: 'Save Record',
-            onPressed: _saveEntry,
-          ),
-        ],
-      ),
+      appBar: widget.isEmbedded
+          ? null
+          : AppBar(
+              title: Text(isEditing ? 'Edit Entry' : 'New Vaulet Entry'),
+              actions: [
+                IconButton(
+                  icon: const Icon(Icons.check_rounded),
+                  tooltip: 'Save Entry',
+                  onPressed: _saveEntry,
+                ),
+              ],
+            ),
       body: _isScanning
           ? const Center(
               child: Column(
@@ -534,6 +535,17 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
               ],
             ),
           ),
+          const SizedBox(height: 24),
+          FilledButton.icon(
+            icon: const Icon(Icons.check_rounded),
+            label: Text(widget.existingEntry != null ? 'Update Vaulet Entry' : 'Save Vaulet Entry'),
+            style: FilledButton.styleFrom(
+              padding: const EdgeInsets.symmetric(vertical: 14),
+              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+            ),
+            onPressed: _saveEntry,
+          ),
+          const SizedBox(height: 16),
         ],
       ),
     );

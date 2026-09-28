@@ -116,6 +116,30 @@ class MainActivity : FlutterFragmentActivity() {
                     sharedMediaData = null
                     result.success(data)
                 }
+                "launchUrl" -> {
+                    val urlStr = call.argument<String>("url") ?: ""
+                    if (urlStr.isNotEmpty()) {
+                        try {
+                            val intent = Intent(Intent.ACTION_VIEW, Uri.parse(urlStr))
+                            startActivity(intent)
+                            result.success(true)
+                        } catch (e: Exception) {
+                            result.error("LAUNCH_ERROR", e.message, null)
+                        }
+                    } else {
+                        result.success(false)
+                    }
+                }
+                "openInputMethodSettings" -> {
+                    try {
+                        val intent = Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)
+                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        startActivity(intent)
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("SETTINGS_ERROR", e.message, null)
+                    }
+                }
                 else -> result.notImplemented()
             }
         }
