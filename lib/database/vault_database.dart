@@ -44,7 +44,7 @@ class VaultDatabase {
     };
     final jsonPayload = jsonEncode(packageMap);
     final encryptedPayload = await CryptoService.encryptString(jsonPayload);
-    final pinnedJson = entry.pinnedTileTarget != null ? jsonEncode(entry.pinnedTileTarget!.toJson()) : null;
+    final pinnedJson = _encodePinnedTargets(entry);
 
     await db.insert(
       'vault_records',
@@ -69,7 +69,7 @@ class VaultDatabase {
     };
     final jsonPayload = jsonEncode(packageMap);
     final encryptedPayload = await CryptoService.encryptString(jsonPayload);
-    final pinnedJson = entry.pinnedTileTarget != null ? jsonEncode(entry.pinnedTileTarget!.toJson()) : null;
+    final pinnedJson = _encodePinnedTargets(entry);
 
     await db.update(
       'vault_records',
@@ -82,6 +82,29 @@ class VaultDatabase {
       where: 'id = ?',
       whereArgs: [entry.id],
     );
+  }
+
+  static String? _encodePinnedTargets(VaultEntry entry) {
+    final targets = entry.pinnedTargets;
+    if (targets.isEmpty) return null;
+    return jsonEncode(targets.map((t) => t.toJson()).toList());
+  }
+
+  static List<PinnedTarget> _decodePinnedTargets(dynamic raw) {
+    if (raw == null) return const [];
+    try {
+      final decoded = jsonDecode(raw as String);
+      if (decoded is List) {
+        return decoded
+            .map((e) => PinnedTarget.fromJson(e as Map<String, dynamic>))
+            .toList();
+      }
+      if (decoded is Map<String, dynamic>) {
+        // Legacy single-object format
+        return [PinnedTarget.fromJson(decoded)];
+      }
+    } catch (_) {}
+    return const [];
   }
 
   /// Deletes a VaultEntry by ID.
@@ -113,19 +136,15 @@ class VaultDatabase {
           payloadMap = decoded;
         }
 
-        PinnedTarget? pinnedTarget;
-        if (map['pinned_target'] != null) {
-          pinnedTarget = PinnedTarget.fromJson(
-            jsonDecode(map['pinned_target'] as String) as Map<String, dynamic>,
-          );
-        }
+        final pinnedTargets = _decodePinnedTargets(map['pinned_target']);
 
         final entry = VaultEntry.fromJson({
           'id': map['id'],
           'rootKey': map['root_key'],
           'payload': payloadMap,
           'attachedImageBase64': attachedImageBase64,
-          'pinnedTileTarget': pinnedTarget?.toJson(),
+          if (pinnedTargets.isNotEmpty)
+            'pinnedTileTargets': pinnedTargets.map((t) => t.toJson()).toList(),
           'createdAt': map['created_at'],
           'updatedAt': map['updated_at'],
         });

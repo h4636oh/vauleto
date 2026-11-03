@@ -3,69 +3,108 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
+import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 
 class ShareService {
   /// Shares formatted credential text details via native share sheet.
-  static Future<void> shareCredentialText(VaultEntry entry) async {
-    try {
-      final buffer = StringBuffer();
-      buffer.writeln('🔒 Vaulet Vault Record');
-      buffer.writeln('--------------------');
-      buffer.writeln('Label: ${entry.rootKey}');
-      buffer.writeln();
-      buffer.writeln(entry.payload.toYamlString());
+  static Future<bool> shareCredentialText(VaultEntry entry) async {
+    return AppLifecycleManager.runWithPickerIgnore(() async {
+      try {
+        final buffer = StringBuffer();
+        buffer.writeln('Vaulet Vault Record');
+        buffer.writeln('--------------------');
+        buffer.writeln('Label: ${entry.rootKey}');
+        buffer.writeln();
+        buffer.writeln(entry.payload.toYamlString());
 
-      await Share.share(
-        buffer.toString(),
-        subject: 'Vaulet Record: ${entry.rootKey}',
-      );
-    } catch (e) {
-      debugPrint('Error sharing credential text: $e');
-    }
+        await Share.share(
+          buffer.toString(),
+          subject: 'Vaulet Record: ${entry.rootKey}',
+        );
+        return true;
+      } catch (e) {
+        debugPrint('Error sharing credential text: $e');
+        return false;
+      }
+    });
   }
 
   /// Shares a single field value via native share sheet.
-  static Future<void> shareFieldText(String label, String value) async {
-    try {
-      final text = label.isNotEmpty ? '$label: $value' : value;
-      await Share.share(
-        text,
-        subject: label.isNotEmpty ? label : 'Vaulet Credential',
-      );
-    } catch (e) {
-      debugPrint('Error sharing field text: $e');
-    }
+  static Future<bool> shareFieldText(String label, String value) async {
+    return AppLifecycleManager.runWithPickerIgnore(() async {
+      try {
+        final text = label.isNotEmpty ? '$label: $value' : value;
+        await Share.share(
+          text,
+          subject: label.isNotEmpty ? label : 'Vaulet Credential',
+        );
+        return true;
+      } catch (e) {
+        debugPrint('Error sharing field text: $e');
+        return false;
+      }
+    });
   }
 
   /// Shares the attached photo image or PDF document via native file share sheet.
-  static Future<void> shareAttachedMedia(VaultEntry entry) async {
-    if (entry.attachedImageBase64 == null) return;
+  static Future<bool> shareAttachedMedia(VaultEntry entry) async {
+    if (entry.attachedImageBase64 == null) return false;
 
-    try {
-      final rawBase64 = entry.attachedImageBase64!;
-      final isPdf = rawBase64.startsWith('data:application/pdf');
-      final pureBase64 = rawBase64.contains(',') ? rawBase64.split(',').last : rawBase64;
-      final bytes = base64Decode(pureBase64);
+    return AppLifecycleManager.runWithPickerIgnore(() async {
+      try {
+        final rawBase64 = entry.attachedImageBase64!;
+        final isPdf = rawBase64.startsWith('data:application/pdf');
+        final pureBase64 = rawBase64.contains(',') ? rawBase64.split(',').last : rawBase64;
+        final bytes = base64Decode(pureBase64);
 
-      final tempDir = await getTemporaryDirectory();
-      final sanitizedTitle = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
-      final filename = sanitizedTitle.isEmpty ? 'vaulet_attachment' : sanitizedTitle;
-      final ext = isPdf ? 'pdf' : 'jpg';
-      final file = File('${tempDir.path}/${filename}_attachment.$ext');
+        final tempDir = await getTemporaryDirectory();
+        final sanitizedTitle = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
+        final filename = sanitizedTitle.isEmpty ? 'vaulet_attachment' : sanitizedTitle;
+        final ext = isPdf ? 'pdf' : 'jpg';
+        final file = File('${tempDir.path}/${filename}_attachment.$ext');
 
-      await file.writeAsBytes(bytes);
+        await file.writeAsBytes(bytes);
 
-      final mimeType = isPdf ? 'application/pdf' : 'image/jpeg';
-      final xFile = XFile(file.path, mimeType: mimeType, name: '${filename}_attachment.$ext');
+        final mimeType = isPdf ? 'application/pdf' : 'image/jpeg';
+        final xFile = XFile(file.path, mimeType: mimeType, name: '${filename}_attachment.$ext');
 
-      await Share.shareXFiles(
-        [xFile],
-        text: 'Attached Document for "${entry.rootKey}" (Vaulet Encrypted Vault)',
-        subject: 'Attachment: ${entry.rootKey}',
-      );
-    } catch (e) {
-      debugPrint('Error sharing attached media: $e');
-    }
+        await Share.shareXFiles(
+          [xFile],
+          text: 'Attached Document for "${entry.rootKey}" (Vaulet Encrypted Vault)',
+          subject: 'Attachment: ${entry.rootKey}',
+        );
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        return true;
+      } catch (e) {
+        debugPrint('Error sharing attached media: $e');
+        return false;
+      }
+    });
+  }
+
+  /// Shares a .vault archive file via the system share sheet.
+  static Future<bool> shareVaultFile(String archiveJson, {String filename = 'vaulet-backup.vault'}) async {
+    return AppLifecycleManager.runWithPickerIgnore(() async {
+      try {
+        final tempDir = await getTemporaryDirectory();
+        final file = File('${tempDir.path}/$filename');
+        await file.writeAsString(archiveJson, flush: true);
+        await Share.shareXFiles(
+          [XFile(file.path, mimeType: 'application/octet-stream', name: filename)],
+          subject: 'Vaulet encrypted backup',
+          text: 'Encrypted Vaulet .vault archive',
+        );
+        try {
+          if (await file.exists()) await file.delete();
+        } catch (_) {}
+        return true;
+      } catch (e) {
+        debugPrint('Error sharing vault file: $e');
+        return false;
+      }
+    });
   }
 }

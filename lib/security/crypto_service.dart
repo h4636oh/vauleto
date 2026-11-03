@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
@@ -93,7 +94,8 @@ class CryptoService {
     required String password,
   }) async {
     final algorithm = AesGcm.with256bits();
-    final salt = algorithm.newNonce(); // 12-16 byte salt
+    // 32-byte random salt (do not reuse AES-GCM nonce generator length for KDF)
+    final salt = List<int>.generate(32, (_) => Random.secure().nextInt(256));
     final key = await deriveKeyFromPassword(password, salt);
     final nonce = algorithm.newNonce();
 

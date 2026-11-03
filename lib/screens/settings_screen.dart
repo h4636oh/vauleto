@@ -2,28 +2,36 @@ import 'package:flutter/material.dart';
 import '../security/native_bridge.dart';
 import '../widgets/brand_icons.dart';
 import '../widgets/vaulet_app_icon.dart';
+import '../widgets/motion.dart';
 import 'onboarding_guide_screen.dart';
 import 'backup_screen.dart';
 
-class SettingsScreen extends StatelessWidget {
+class SettingsScreen extends StatefulWidget {
   final bool isEmbedded;
   const SettingsScreen({super.key, this.isEmbedded = false});
 
+  @override
+  State<SettingsScreen> createState() => _SettingsScreenState();
+}
+
+class _SettingsScreenState extends State<SettingsScreen> {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
     return Scaffold(
-      appBar: isEmbedded ? null : AppBar(
-        title: const Text('Settings & Info'),
-      ),
+      appBar: widget.isEmbedded
+          ? null
+          : AppBar(
+              title: const Text('Settings'),
+            ),
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
           // App Header Badge
           Card(
-            color: colorScheme.surfaceContainerHigh,
+            color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
             child: Padding(
               padding: const EdgeInsets.all(20),
               child: Row(
@@ -42,7 +50,7 @@ class SettingsScreen extends StatelessWidget {
                         ),
                         const SizedBox(height: 4),
                         Text(
-                          'Version 1.0.0 (Offline Security)',
+                          'Version 1.0.0 · Local AES-256-GCM vault',
                           style: theme.textTheme.bodySmall?.copyWith(
                             color: colorScheme.onSurfaceVariant,
                           ),
@@ -75,9 +83,8 @@ class SettingsScreen extends StatelessWidget {
                   subtitle: const Text('Export or import Argon2id password-protected .vault archives'),
                   trailing: const Icon(Icons.chevron_right_rounded),
                   onTap: () {
-                    Navigator.of(context).push(
-                      MaterialPageRoute(builder: (_) => const BackupScreen()),
-                    );
+                    VauletMotion.selectionHaptic();
+                    VauletMotion.push(context, const BackupScreen());
                   },
                 ),
               ],
@@ -109,15 +116,13 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: Icon(Icons.security_rounded, color: colorScheme.primary),
-                  title: const Text('Hardware-Backed Security'),
-                  subtitle: const Text('Android KeyStore AES-256-GCM & FLAG_SECURE window protection'),
-                ),
-                const Divider(height: 1),
-                ListTile(
-                  leading: Icon(Icons.wifi_off_rounded, color: colorScheme.primary),
-                  title: const Text('Zero Network Boundary'),
-                  subtitle: const Text('android.permission.INTERNET is strictly omitted'),
+                  leading: Icon(Icons.gavel_rounded, color: colorScheme.primary),
+                  title: const Text('GNU GPL v2 License'),
+                  subtitle: const Text('View open-source license & terms'),
+                  trailing: const Icon(Icons.open_in_new_rounded, size: 18),
+                  onTap: () {
+                    NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html');
+                  },
                 ),
               ],
             ),
@@ -144,7 +149,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: GithubIcon(size: 20, color: colorScheme.primary),
+                  leading: GithubIcon(size: 24, color: colorScheme.primary),
                   title: const Text('GitHub'),
                   subtitle: const Text('github.com/h4636oh'),
                   trailing: const Icon(Icons.open_in_new_rounded, size: 18),
@@ -174,7 +179,7 @@ class SettingsScreen extends StatelessWidget {
                 ),
                 const Divider(height: 1),
                 ListTile(
-                  leading: InstagramIcon(size: 20, color: colorScheme.primary),
+                  leading: InstagramIcon(size: 24, color: colorScheme.primary),
                   title: const Text('Instagram'),
                   subtitle: const Text('@the.pan.shu'),
                   trailing: const Icon(Icons.open_in_new_rounded, size: 18),

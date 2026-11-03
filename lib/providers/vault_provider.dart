@@ -2,6 +2,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/vault_entry.dart';
 import '../database/vault_database.dart';
 import '../security/biometric_service.dart';
+import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
 
 class VaultState {
@@ -31,6 +32,7 @@ class VaultState {
     String? searchQuery,
     bool? isCompactMode,
     String? errorMessage,
+    bool clearError = false,
   }) {
     return VaultState(
       entries: entries ?? this.entries,
@@ -39,7 +41,7 @@ class VaultState {
       isRevealed: isRevealed ?? this.isRevealed,
       searchQuery: searchQuery ?? this.searchQuery,
       isCompactMode: isCompactMode ?? this.isCompactMode,
-      errorMessage: errorMessage,
+      errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
     );
   }
 
@@ -54,15 +56,14 @@ class VaultState {
 }
 
 class VaultNotifier extends StateNotifier<VaultState> {
-  VaultNotifier() : super(const VaultState(entries: [], isLoading: true)) {
-    loadVault();
-  }
+  VaultNotifier() : super(const VaultState(entries: [], isLoading: false));
 
   Future<void> loadVault() async {
-    state = state.copyWith(isLoading: true);
+    state = state.copyWith(isLoading: true, clearError: true);
     try {
       final list = await VaultDatabase.getAllEntries();
       state = state.copyWith(entries: list, isLoading: false);
+      await NativeBridge.updateAllPinnedTargets(list);
     } catch (e) {
       state = state.copyWith(
         isLoading: false,
@@ -79,13 +80,14 @@ class VaultNotifier extends StateNotifier<VaultState> {
     );
     if (success) {
       state = state.copyWith(isAppUnlocked: true);
+      await NativeBridge.setVaultSessionUnlocked(true);
+      await loadVault();
     }
     return success;
   }
 
   Future<bool> authenticateAndToggleReveal() async {
     if (state.isRevealed) {
-      // Re-mask secrets
       state = state.copyWith(isRevealed: false);
       return true;
     }
@@ -99,8 +101,16 @@ class VaultNotifier extends StateNotifier<VaultState> {
     return success;
   }
 
-  void lockVault() {
-    state = state.copyWith(isAppUnlocked: false, isRevealed: false);
+  Future<void> lockVault() async {
+    CryptoService.wipeInMemoryKey();
+    await NativeBridge.setVaultSessionUnlocked(false);
+    state = state.copyWith(
+      isAppUnlocked: false,
+      isRevealed: false,
+      entries: const [],
+      searchQuery: '',
+      clearError: true,
+    );
   }
 
   void setSearchQuery(String query) {
@@ -118,18 +128,12 @@ class VaultNotifier extends StateNotifier<VaultState> {
 
   Future<void> updateEntry(VaultEntry entry) async {
     await VaultDatabase.updateEntry(entry);
-    if (entry.pinnedTileTarget != null) {
-      await NativeBridge.updatePinnedTarget(entry);
-    }
     await loadVault();
   }
 
   Future<void> deleteEntry(String id) async {
-    final entry = state.entries.firstWhere((e) => e.id == id);
-    if (entry.pinnedTileTarget != null) {
-      await NativeBridge.clearPinnedTarget();
-    }
     await VaultDatabase.deleteEntry(id);
+    // Reload remaining entries and re-sync pins (never blanket-clear all pins).
     await loadVault();
   }
 
@@ -185,10 +189,10 @@ class VaultNotifier extends StateNotifier<VaultState> {
 
     if (isAlreadyPinned) {
       await unpinTarget(entry, target);
-      return false; // Now unpinned
+      return false;
     } else {
       await pinToQuickTile(entry, target);
-      return true; // Now pinned
+      return true;
     }
   }
 }

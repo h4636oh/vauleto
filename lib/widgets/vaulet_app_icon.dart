@@ -1,51 +1,36 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import 'lucide_filled_icon.dart';
+
+/// Lucide wallet mark — outline or filled, no background plate.
 class VauletAppIcon extends StatelessWidget {
   final double size;
+  final Color? color;
+  final bool filled;
 
   const VauletAppIcon({
     super.key,
     this.size = 24.0,
+    this.color,
+    this.filled = false,
   });
 
-  static const Color brandColor = Color(0xFF6750A4);
-  static const Color brandColorDark = Color(0xFF4F378B);
+  static const IconData icon = LucideIcons.wallet;
 
   @override
   Widget build(BuildContext context) {
-    return Container(
-      width: size,
-      height: size,
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [brandColor, brandColorDark],
-        ),
-        borderRadius: BorderRadius.circular(size * 0.3),
-        boxShadow: [
-          BoxShadow(
-            color: brandColor.withValues(alpha: 0.35),
-            blurRadius: size * 0.2,
-            offset: Offset(0, size * 0.1),
-          ),
-        ],
-      ),
-      child: Stack(
-        alignment: Alignment.center,
-        children: [
-          Icon(
-            Icons.shield_rounded,
-            size: size * 0.75,
-            color: Colors.white,
-          ),
-          Icon(
-            Icons.credit_card_rounded,
-            size: size * 0.42,
-            color: brandColor,
-          ),
-        ],
-      ),
+    final brightness = Theme.of(context).brightness;
+    final resolved = color ??
+        (brightness == Brightness.dark
+            ? Colors.white
+            : Theme.of(context).colorScheme.onSurface);
+
+    return LucideFilledIcon(
+      glyph: LucideFilledGlyph.wallet,
+      size: size,
+      color: resolved,
+      filled: filled,
     );
   }
 }

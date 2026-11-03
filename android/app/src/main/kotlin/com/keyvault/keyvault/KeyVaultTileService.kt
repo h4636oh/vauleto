@@ -5,6 +5,7 @@ import android.content.ClipData
 import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -13,7 +14,6 @@ import android.service.quicksettings.Tile
 import android.service.quicksettings.TileService
 import android.widget.Toast
 import org.json.JSONArray
-import org.json.JSONObject
 
 data class PinnedItem(val label: String, val value: String)
 
@@ -26,20 +26,38 @@ class KeyVaultTileService : TileService() {
 
     override fun onClick() {
         super.onClick()
-        val items = getPinnedItems()
+        if (!SecurePinStore.isSessionUnlocked(this)) {
+            Toast.makeText(this, "Unlock Vaulet first", Toast.LENGTH_SHORT).show()
+            return
+        }
 
+        val items = getPinnedItems()
         if (items.isEmpty()) {
             Toast.makeText(this, "No credential pinned to Quick Tile", Toast.LENGTH_SHORT).show()
             return
         }
 
-        if (isLocked) {
-            unlockAndRun {
-                handleTileAction(items)
-            }
-        } else {
+        val runAction = {
             handleTileAction(items)
         }
+
+        if (isLocked) {
+            unlockAndRun {
+                requestAuthThen(items.firstOrNull()?.label ?: "secret", runAction)
+            }
+        } else {
+            requestAuthThen(items.firstOrNull()?.label ?: "secret", runAction)
+        }
+    }
+
+    private fun requestAuthThen(label: String, action: () -> Unit) {
+        PinAuthActivity.pendingAction = action
+        val intent = Intent(this, PinAuthActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(PinAuthActivity.EXTRA_LABEL, label)
+        }
+        // Collapse QS panel then launch auth
+        startActivityAndCollapse(intent)
     }
 
     private fun handleTileAction(items: List<PinnedItem>) {
@@ -68,7 +86,6 @@ class KeyVaultTileService : TileService() {
             val dialog = builder.create()
             showDialog(dialog)
         } catch (e: Exception) {
-            // Fallback: if showing dialog fails for any reason, copy the first item
             if (items.isNotEmpty()) {
                 copyToClipboard(items[0].label, items[0].value)
             }
@@ -77,9 +94,14 @@ class KeyVaultTileService : TileService() {
 
     private fun updateTileState() {
         val tile = qsTile ?: return
-        val items = getPinnedItems()
+        val sessionOk = SecurePinStore.isSessionUnlocked(this)
+        val items = if (sessionOk) getPinnedItems() else emptyList()
 
-        if (items.isEmpty()) {
+        if (!sessionOk) {
+            tile.state = Tile.STATE_INACTIVE
+            tile.label = "Vaulet Locked"
+            tile.subtitle = "Unlock app first"
+        } else if (items.isEmpty()) {
             tile.state = Tile.STATE_INACTIVE
             tile.label = "Vaulet (No Pin)"
             tile.subtitle = "Tap to setup"
@@ -96,43 +118,20 @@ class KeyVaultTileService : TileService() {
     }
 
     private fun getPinnedItems(): List<PinnedItem> {
-        val prefs = getSharedPreferences("KeyVaultPrefs", Context.MODE_PRIVATE)
-        val targetsJsonStr = prefs.getString("pinned_targets_json", null)
         val list = mutableListOf<PinnedItem>()
-
-        if (!targetsJsonStr.isNullOrEmpty()) {
-            try {
-                val array = JSONArray(targetsJsonStr)
-                for (i in 0 until array.length()) {
-                    val obj = array.getJSONObject(i)
-                    val label = obj.optString("label", "Vaulet Secret")
-                    val value = obj.optString("value", "")
-                    if (value.isNotEmpty()) {
-                        list.add(PinnedItem(label, value))
-                    }
-                }
-            } catch (e: Exception) {
-                e.printStackTrace()
-            }
-        }
-
-        // Fallback for single legacy target if array is empty
-        if (list.isEmpty()) {
-            val legacyJsonStr = prefs.getString("pinned_target_json", null)
-            if (!legacyJsonStr.isNullOrEmpty()) {
-                try {
-                    val json = JSONObject(legacyJsonStr)
-                    val label = json.optString("label", "Vaulet Secret")
-                    val value = json.optString("value", "")
-                    if (value.isNotEmpty()) {
-                        list.add(PinnedItem(label, value))
-                    }
-                } catch (e: Exception) {
-                    e.printStackTrace()
+        try {
+            val array = JSONArray(SecurePinStore.loadPinsJson(this))
+            for (i in 0 until array.length()) {
+                val obj = array.getJSONObject(i)
+                val label = obj.optString("label", "Vaulet Secret")
+                val value = obj.optString("value", "")
+                if (value.isNotEmpty()) {
+                    list.add(PinnedItem(label, value))
                 }
             }
+        } catch (e: Exception) {
+            e.printStackTrace()
         }
-
         return list
     }
 
@@ -155,13 +154,18 @@ class KeyVaultTileService : TileService() {
             clipboard.setPrimaryClip(clip)
             Toast.makeText(this, "Copied \"$label\"! (Auto-clears in 30s)", Toast.LENGTH_SHORT).show()
 
-            // Auto-clear clipboard after 30 seconds
             Handler(Looper.getMainLooper()).postDelayed({
                 try {
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                        clipboard.clearPrimaryClip()
-                    } else {
-                        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                    val current = clipboard.primaryClip
+                    val stillOurs = current != null &&
+                        current.itemCount > 0 &&
+                        current.getItemAt(0).coerceToText(this).toString() == value
+                    if (stillOurs) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                            clipboard.clearPrimaryClip()
+                        } else {
+                            clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                        }
                     }
                 } catch (e: Exception) {
                     e.printStackTrace()

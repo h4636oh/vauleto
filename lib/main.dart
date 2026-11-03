@@ -24,7 +24,7 @@ class KeyVaultApp extends ConsumerWidget {
       builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
         return AppLifecycleManager(
           onAppBackgrounded: () {
-            // Immediately lock vault & purge volatile keys on backgrounding (FR-2.3)
+            // Immediately lock vault, clear decrypted entries & purge volatile keys
             ref.read(vaultProvider.notifier).lockVault();
           },
           child: MaterialApp(

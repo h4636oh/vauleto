@@ -46,8 +46,21 @@ class NativeBridge {
   /// Clears the Quick Settings Tile pinned targets.
   static Future<void> clearPinnedTarget() async {
     try {
-      await _channel.invokeMethod('updatePinnedTargets', {
-        'targetsJson': jsonEncode([]),
+      await _channel.invokeMethod('clearPinnedTargets');
+    } on PlatformException catch (_) {
+      try {
+        await _channel.invokeMethod('updatePinnedTargets', {
+          'targetsJson': jsonEncode([]),
+        });
+      } on PlatformException catch (_) {}
+    }
+  }
+
+  /// Gates IME / Quick Settings tile until the Flutter vault session is unlocked.
+  static Future<void> setVaultSessionUnlocked(bool unlocked) async {
+    try {
+      await _channel.invokeMethod('setVaultSessionUnlocked', {
+        'unlocked': unlocked,
       });
     } on PlatformException catch (_) {}
   }
@@ -75,5 +88,21 @@ class NativeBridge {
     try {
       await _channel.invokeMethod('openInputMethodSettings');
     } on PlatformException catch (_) {}
+  }
+
+  /// Opens a local file with an external app (PDF viewer, gallery, etc.).
+  static Future<bool> openExternalFile({
+    required String path,
+    required String mimeType,
+  }) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openExternalFile', {
+        'path': path,
+        'mimeType': mimeType,
+      });
+      return ok == true;
+    } on PlatformException catch (_) {
+      return false;
+    }
   }
 }

@@ -1,10 +1,14 @@
 import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/crypto_service.dart';
+import '../services/share_service.dart';
 
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
@@ -14,17 +18,29 @@ class BackupScreen extends ConsumerStatefulWidget {
 }
 
 class _BackupScreenState extends ConsumerState<BackupScreen> {
+  static const int _minPasswordLength = 8;
+
   final TextEditingController _exportPasswordController = TextEditingController();
   final TextEditingController _importPasswordController = TextEditingController();
-  final TextEditingController _importPayloadController = TextEditingController();
   String? _exportedPayload;
+  String? _pickedImportPath;
+  String? _pickedImportContent;
   bool _isProcessing = false;
 
-  void _exportBackup() async {
-    final password = _exportPasswordController.text.trim();
-    if (password.length < 4) {
+  @override
+  void dispose() {
+    _exportPasswordController.dispose();
+    _importPasswordController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _exportBackup() async {
+    final password = _exportPasswordController.text;
+    if (password.length < _minPasswordLength) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Master password must be at least 4 characters')),
+        SnackBar(
+          content: Text('Master password must be at least $_minPasswordLength characters'),
+        ),
       );
       return;
     }
@@ -40,35 +56,95 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         password: password,
       );
 
+      if (!mounted) return;
       setState(() {
         _exportedPayload = encryptedVault;
         _isProcessing = false;
       });
 
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Encrypted .vault archive generated!')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Encrypted .vault archive ready — share or copy it')),
+      );
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isProcessing = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Export failed: $e')),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Export failed: $e')),
+      );
     }
   }
 
-  void _importBackup() async {
-    final password = _importPasswordController.text.trim();
-    final payload = _importPayloadController.text.trim();
+  Future<void> _shareExportedFile() async {
+    final payload = _exportedPayload;
+    if (payload == null) return;
+    final stamp = DateTime.now().toIso8601String().replaceAll(':', '-');
+    final ok = await ShareService.shareVaultFile(
+      payload,
+      filename: 'vaulet-backup-$stamp.vault',
+    );
+    if (!ok && mounted) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Could not share backup file')),
+      );
+    }
+  }
+
+  Future<void> _pickImportFile() async {
+    final result = await AppLifecycleManager.runWithPickerIgnore(() async {
+      return FilePicker.platform.pickFiles(
+        type: FileType.any,
+        withData: true,
+      );
+    });
+    if (result == null || result.files.isEmpty) return;
+
+    final file = result.files.first;
+    String? content = file.bytes != null ? utf8.decode(file.bytes!) : null;
+    if (content == null && file.path != null) {
+      content = await File(file.path!).readAsString();
+    }
+    if (content == null || content.trim().isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Could not read the selected file')),
+        );
+      }
+      return;
+    }
+
+    setState(() {
+      _pickedImportPath = file.name;
+      _pickedImportContent = content!.trim();
+    });
+  }
+
+  Future<void> _importBackup() async {
+    final password = _importPasswordController.text;
+    final payload = _pickedImportContent?.trim() ?? '';
 
     if (password.isEmpty || payload.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Please enter both master password and archive payload')),
+        const SnackBar(content: Text('Choose a .vault file and enter its master password')),
       );
       return;
+    }
+
+    final existingCount = ref.read(vaultProvider).entries.length;
+    if (existingCount > 0) {
+      final confirmed = await showDialog<bool>(
+        context: context,
+        builder: (ctx) => AlertDialog(
+          title: const Text('Import into existing vault?'),
+          content: Text(
+            'You already have $existingCount record(s). Import will add or replace entries that share the same ID. Continue?',
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Import')),
+          ],
+        ),
+      );
+      if (confirmed != true) return;
     }
 
     setState(() => _isProcessing = true);
@@ -84,23 +160,21 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         await ref.read(vaultProvider.notifier).addEntry(entry);
       }
 
+      if (!mounted) return;
       setState(() => _isProcessing = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Successfully imported ${rawList.length} vault records!')),
-        );
-        Navigator.of(context).pop();
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Imported ${rawList.length} vault record(s)')),
+      );
+      Navigator.of(context).pop();
     } catch (e) {
+      if (!mounted) return;
       setState(() => _isProcessing = false);
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
-            content: Text('Import failed: Invalid password or corrupted .vault payload'),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
-      }
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Import failed: invalid password or corrupted .vault file'),
+          backgroundColor: Colors.redAccent,
+        ),
+      );
     }
   }
 
@@ -129,7 +203,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         ),
         body: TabBarView(
           children: [
-            // Export Tab
             ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -146,7 +219,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Generates an Argon2id + AES-256-GCM encrypted backup archive. Protect it with a strong master password.',
+                          'Creates an Argon2id + AES-256-GCM encrypted .vault file. Use a strong password (min $_minPasswordLength characters).',
                           style: theme.textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),
                         ),
                         const SizedBox(height: 16),
@@ -183,30 +256,32 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
+                          Text(
+                            'Archive ready',
+                            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                          ),
+                          const SizedBox(height: 12),
                           Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
-                              Text(
-                                'Encrypted .vault Payload',
-                                style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
+                              Expanded(
+                                child: FilledButton.tonalIcon(
+                                  onPressed: _shareExportedFile,
+                                  icon: const Icon(Icons.share_rounded),
+                                  label: const Text('Share .vault file'),
+                                ),
                               ),
+                              const SizedBox(width: 8),
                               IconButton(
                                 icon: const Icon(Icons.copy_rounded),
-                                tooltip: 'Copy Payload',
+                                tooltip: 'Copy payload',
                                 onPressed: () {
                                   Clipboard.setData(ClipboardData(text: _exportedPayload!));
                                   ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Archive payload copied to clipboard')),
+                                    const SnackBar(content: Text('Archive payload copied')),
                                   );
                                 },
                               ),
                             ],
-                          ),
-                          const SizedBox(height: 8),
-                          SelectableText(
-                            _exportedPayload!,
-                            maxLines: 6,
-                            style: theme.textTheme.bodySmall?.copyWith(fontFamily: 'monospace'),
                           ),
                         ],
                       ),
@@ -215,8 +290,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                 ],
               ],
             ),
-
-            // Import Tab
             ListView(
               padding: const EdgeInsets.all(16),
               children: [
@@ -233,9 +306,22 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         ),
                         const SizedBox(height: 8),
                         Text(
-                          'Decrypt and restore entries from an encrypted .vault archive using the master password.',
+                          'Pick an encrypted .vault file and decrypt it with the backup password. Matching IDs replace existing entries.',
                           style: theme.textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),
                         ),
+                        const SizedBox(height: 16),
+                        OutlinedButton.icon(
+                          icon: const Icon(Icons.folder_open_rounded),
+                          label: Text(_pickedImportPath ?? 'Choose .vault file'),
+                          onPressed: _isProcessing ? null : _pickImportFile,
+                        ),
+                        if (_pickedImportPath != null) ...[
+                          const SizedBox(height: 8),
+                          Text(
+                            'Selected: $_pickedImportPath',
+                            style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.primary),
+                          ),
+                        ],
                         const SizedBox(height: 16),
                         TextField(
                           controller: _importPasswordController,
@@ -243,15 +329,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                           decoration: const InputDecoration(
                             labelText: 'Backup Master Password',
                             prefixIcon: Icon(Icons.key_rounded),
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _importPayloadController,
-                          maxLines: 4,
-                          decoration: const InputDecoration(
-                            labelText: 'Encrypted Archive Payload String',
-                            hintText: 'Paste .vault JSON payload here',
                           ),
                         ),
                         const SizedBox(height: 16),

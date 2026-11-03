@@ -14,9 +14,11 @@ import android.os.PersistableBundle
 import android.util.Base64
 import android.view.WindowManager
 import android.widget.Toast
+import androidx.core.content.FileProvider
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.io.InputStream
 
 class MainActivity : FlutterFragmentActivity() {
@@ -25,12 +27,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Enforce FLAG_SECURE globally to prevent screenshots and task switcher previews (FR-2.4)
-        window.setFlags(
-            WindowManager.LayoutParams.FLAG_SECURE,
-            WindowManager.LayoutParams.FLAG_SECURE
-        )
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -68,7 +71,8 @@ class MainActivity : FlutterFragmentActivity() {
                     val bytes = inputStream?.readBytes()
                     inputStream?.close()
 
-                    if (bytes != null && bytes.isNotEmpty()) {
+                    // Cap shared ingest to avoid OOM on huge files
+                    if (bytes != null && bytes.isNotEmpty() && bytes.size <= 15 * 1024 * 1024) {
                         val base64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
                         val mime = type.lowercase()
                         val isPdf = mime.contains("pdf")
@@ -100,15 +104,27 @@ class MainActivity : FlutterFragmentActivity() {
                     result.success(true)
                 }
                 "updatePinnedTarget" -> {
-                    val targetJson = call.argument<String>("targetJson") ?: ""
-                    val prefs = getSharedPreferences("KeyVaultPrefs", Context.MODE_PRIVATE)
-                    prefs.edit().putString("pinned_target_json", targetJson).apply()
+                    val targetJson = call.argument<String>("targetJson") ?: "[]"
+                    // Legacy single-target callers: wrap / store via encrypted pin store
+                    val wrapped = if (targetJson.trim().startsWith("[")) targetJson else "[$targetJson]"
+                    SecurePinStore.savePinsJson(this, wrapped)
                     result.success(true)
                 }
                 "updatePinnedTargets" -> {
                     val targetsJson = call.argument<String>("targetsJson") ?: "[]"
-                    val prefs = getSharedPreferences("KeyVaultPrefs", Context.MODE_PRIVATE)
-                    prefs.edit().putString("pinned_targets_json", targetsJson).apply()
+                    SecurePinStore.savePinsJson(this, targetsJson)
+                    result.success(true)
+                }
+                "setVaultSessionUnlocked" -> {
+                    val unlocked = call.argument<Boolean>("unlocked") ?: false
+                    SecurePinStore.setSessionUnlocked(this, unlocked)
+                    if (!unlocked) {
+                        // Keep encrypted pins, but session gate blocks IME/tile until unlock
+                    }
+                    result.success(true)
+                }
+                "clearPinnedTargets" -> {
+                    SecurePinStore.clearPins(this)
                     result.success(true)
                 }
                 "getInitialSharedMedia" -> {
@@ -140,6 +156,36 @@ class MainActivity : FlutterFragmentActivity() {
                         result.error("SETTINGS_ERROR", e.message, null)
                     }
                 }
+                "openExternalFile" -> {
+                    val path = call.argument<String>("path") ?: ""
+                    val mimeType = call.argument<String>("mimeType") ?: "*/*"
+                    if (path.isEmpty()) {
+                        result.success(false)
+                        return@setMethodCallHandler
+                    }
+                    try {
+                        val file = File(path)
+                        if (!file.exists()) {
+                            result.error("OPEN_ERROR", "File not found", null)
+                            return@setMethodCallHandler
+                        }
+                        val uri = FileProvider.getUriForFile(
+                            this,
+                            "${applicationContext.packageName}.fileprovider",
+                            file
+                        )
+                        val intent = Intent(Intent.ACTION_VIEW).apply {
+                            setDataAndType(uri, mimeType)
+                            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        }
+                        startActivity(Intent.createChooser(intent, "Open with"))
+                        result.success(true)
+                    } catch (e: Exception) {
+                        result.error("OPEN_ERROR", e.message, null)
+                    }
+                }
+
                 else -> result.notImplemented()
             }
         }
@@ -156,13 +202,19 @@ class MainActivity : FlutterFragmentActivity() {
         clipboard.setPrimaryClip(clip)
         Toast.makeText(this, "Copied to clipboard (auto-clears in ${timeoutSeconds}s)", Toast.LENGTH_SHORT).show()
 
-        // Auto-clear clipboard after timeout
+        // Auto-clear only if clipboard still holds this secret
         Handler(Looper.getMainLooper()).postDelayed({
             try {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    clipboard.clearPrimaryClip()
-                } else {
-                    clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                val current = clipboard.primaryClip
+                val stillOurs = current != null &&
+                    current.itemCount > 0 &&
+                    current.getItemAt(0).coerceToText(this).toString() == text
+                if (stillOurs) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        clipboard.clearPrimaryClip()
+                    } else {
+                        clipboard.setPrimaryClip(ClipData.newPlainText("", ""))
+                    }
                 }
             } catch (e: Exception) {
                 e.printStackTrace()

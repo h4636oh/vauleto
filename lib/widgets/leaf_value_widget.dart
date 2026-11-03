@@ -2,11 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
+import 'motion.dart';
 
-class LeafValueWidget extends StatefulWidget {
+class LeafValueWidget extends StatelessWidget {
   final String label;
   final String value;
-  final bool isRevealed;
   final bool isPinned;
   final VoidCallback? onPinTap;
   final bool compact;
@@ -15,30 +15,70 @@ class LeafValueWidget extends StatefulWidget {
     super.key,
     required this.label,
     required this.value,
-    required this.isRevealed,
     this.isPinned = false,
     this.onPinTap,
     this.compact = false,
   });
 
-  @override
-  State<LeafValueWidget> createState() => _LeafValueWidgetState();
-}
-
-class _LeafValueWidgetState extends State<LeafValueWidget> {
-  late bool _isLocallyRevealed;
-
-  @override
-  void initState() {
-    super.initState();
-    _isLocallyRevealed = widget.isRevealed;
+  Future<void> _onMenuSelected(BuildContext context, String val) async {
+    if (val == 'copy') {
+      await NativeBridge.copySensitiveText(
+        label: label.isEmpty ? 'Vaulet' : label,
+        text: value,
+      );
+    } else if (val == 'share') {
+      final ok = await ShareService.shareFieldText(label, value);
+      if (!ok && context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Share failed')),
+        );
+      }
+    } else if (val == 'pin') {
+      onPinTap?.call();
+    }
   }
 
-  @override
-  void didUpdateWidget(covariant LeafValueWidget oldWidget) {
-    super.didUpdateWidget(oldWidget);
-    if (oldWidget.isRevealed != widget.isRevealed) {
-      _isLocallyRevealed = widget.isRevealed;
+  Future<void> _showFieldMenu(BuildContext context) async {
+    await VauletMotion.mediumHaptic();
+    if (!context.mounted) return;
+    final selected = await showModalBottomSheet<String>(
+      context: context,
+      shape: const RoundedRectangleBorder(
+        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
+      ),
+      builder: (ctx) {
+        final colorScheme = Theme.of(ctx).colorScheme;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: const Icon(Icons.copy_rounded),
+                title: const Text('Copy value'),
+                onTap: () => Navigator.pop(ctx, 'copy'),
+              ),
+              ListTile(
+                leading: const Icon(Icons.share_outlined),
+                title: const Text('Share field'),
+                onTap: () => Navigator.pop(ctx, 'share'),
+              ),
+              if (onPinTap != null)
+                ListTile(
+                  leading: Icon(
+                    isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    color: isPinned ? colorScheme.primary : null,
+                  ),
+                  title: Text(isPinned ? 'Unpin from tile' : 'Pin to Quick Tile'),
+                  onTap: () => Navigator.pop(ctx, 'pin'),
+                ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (selected != null && context.mounted) {
+      await _onMenuSelected(context, selected);
     }
   }
 
@@ -47,132 +87,67 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
-    final displayText = _isLocallyRevealed ? widget.value : '••••••••••••';
-
-    return Container(
-      margin: EdgeInsets.symmetric(vertical: widget.compact ? 3 : 5),
-      padding: EdgeInsets.symmetric(
-        horizontal: widget.compact ? 10 : 12,
-        vertical: widget.compact ? 4 : 8,
-      ),
-      decoration: BoxDecoration(
-        color: colorScheme.surfaceContainerLowest,
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
         borderRadius: BorderRadius.circular(12),
-        border: Border.all(
-          color: widget.isPinned
-              ? colorScheme.primary.withValues(alpha: 0.6)
-              : colorScheme.outlineVariant.withValues(alpha: 0.4),
-          width: widget.isPinned ? 1.5 : 1.0,
-        ),
-      ),
-      child: Row(
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                if (widget.label.isNotEmpty) ...[
-                  Text(
-                    widget.label,
-                    style: theme.textTheme.labelSmall?.copyWith(
-                      color: colorScheme.onSurfaceVariant,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-                  const SizedBox(height: 2),
-                ],
-                Text(
-                  displayText,
-                  style: GoogleFonts.firaCode(
-                    fontSize: widget.compact ? 13 : 15,
-                    fontWeight: FontWeight.w500,
-                    color: _isLocallyRevealed ? colorScheme.onSurface : colorScheme.onSurfaceVariant,
-                    letterSpacing: _isLocallyRevealed ? 0.0 : 2.0,
-                  ),
-                ),
-              ],
+        onLongPress: () => _showFieldMenu(context),
+        child: Container(
+          width: double.infinity,
+          margin: EdgeInsets.symmetric(vertical: compact ? 3 : 5),
+          padding: EdgeInsets.symmetric(
+            horizontal: compact ? 10 : 12,
+            vertical: compact ? 6 : 10,
+          ),
+          decoration: BoxDecoration(
+            color: colorScheme.surfaceContainerLowest,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: isPinned
+                  ? colorScheme.primary.withValues(alpha: 0.6)
+                  : colorScheme.outlineVariant.withValues(alpha: 0.4),
+              width: isPinned ? 1.5 : 1.0,
             ),
           ),
-          // Action Buttons: Eye Icon + 3-dot Popup Menu for Copy, Share, Pin
-          Row(
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
             mainAxisSize: MainAxisSize.min,
             children: [
-              // Eye Icon (Toggle View/Hide)
-              IconButton(
-                icon: Icon(
-                  _isLocallyRevealed ? Icons.visibility_off_outlined : Icons.visibility_outlined,
-                  size: 20,
-                  color: _isLocallyRevealed ? colorScheme.primary : colorScheme.onSurfaceVariant,
-                ),
-                tooltip: _isLocallyRevealed ? 'Hide Secret' : 'View Secret',
-                onPressed: () {
-                  setState(() {
-                    _isLocallyRevealed = !_isLocallyRevealed;
-                  });
-                },
-              ),
-              // 3-dot Overflow Menu for Copy, Share, Pin
-              PopupMenuButton<String>(
-                icon: Icon(
-                  Icons.more_vert_rounded,
-                  size: 20,
-                  color: colorScheme.onSurfaceVariant,
-                ),
-                tooltip: 'More actions',
-                onSelected: (val) {
-                  if (val == 'copy') {
-                    NativeBridge.copySensitiveText(
-                      label: widget.label.isEmpty ? 'Vaulet' : widget.label,
-                      text: widget.value,
-                    );
-                  } else if (val == 'share') {
-                    ShareService.shareFieldText(widget.label, widget.value);
-                  } else if (val == 'pin') {
-                    widget.onPinTap?.call();
-                  }
-                },
-                itemBuilder: (ctx) => [
-                  const PopupMenuItem(
-                    value: 'copy',
-                    child: Row(
-                      children: [
-                        Icon(Icons.copy_rounded, size: 20),
-                        SizedBox(width: 8),
-                        Text('Copy Value'),
-                      ],
-                    ),
-                  ),
-                  const PopupMenuItem(
-                    value: 'share',
-                    child: Row(
-                      children: [
-                        Icon(Icons.share_outlined, size: 20),
-                        SizedBox(width: 8),
-                        Text('Share Field'),
-                      ],
-                    ),
-                  ),
-                  if (widget.onPinTap != null)
-                    PopupMenuItem(
-                      value: 'pin',
-                      child: Row(
-                        children: [
-                          Icon(
-                            widget.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                            size: 20,
-                            color: widget.isPinned ? colorScheme.primary : null,
-                          ),
-                          const SizedBox(width: 8),
-                          Text(widget.isPinned ? 'Unpin from Tile' : 'Pin to Quick Tile'),
-                        ],
+              if (label.isNotEmpty) ...[
+                Row(
+                  children: [
+                    if (isPinned)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 4),
+                        child: Icon(Icons.push_pin_rounded, size: 14, color: colorScheme.primary),
+                      ),
+                    Expanded(
+                      child: Text(
+                        label,
+                        textAlign: TextAlign.start,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelSmall?.copyWith(
+                          color: colorScheme.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                     ),
-                ],
+                  ],
+                ),
+                const SizedBox(height: 4),
+              ],
+              Text(
+                value,
+                textAlign: TextAlign.start,
+                style: GoogleFonts.firaCode(
+                  fontSize: compact ? 13 : 15,
+                  fontWeight: FontWeight.w500,
+                  color: colorScheme.onSurface,
+                ),
               ),
             ],
           ),
-        ],
+        ),
       ),
     );
   }

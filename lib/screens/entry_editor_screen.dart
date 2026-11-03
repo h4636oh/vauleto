@@ -1,13 +1,16 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../services/document_scanner_service.dart';
 import '../widgets/media_viewer_dialog.dart';
-import '../widgets/node_editor_widget.dart';
+import '../widgets/motion.dart';
 import '../widgets/ocr_text_selector_dialog.dart';
+
+enum _EntryContentMode { simpleText, multiFields }
 
 class EntryEditorScreen extends ConsumerStatefulWidget {
   final VaultEntry? existingEntry;
@@ -25,26 +28,135 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   ConsumerState<EntryEditorScreen> createState() => _EntryEditorScreenState();
 }
 
+class _LabeledField {
+  final TextEditingController key;
+  final TextEditingController value;
+
+  _LabeledField({String keyText = '', String valueText = ''})
+      : key = TextEditingController(text: keyText),
+        value = TextEditingController(text: valueText);
+
+  void dispose() {
+    key.dispose();
+    value.dispose();
+  }
+}
+
 class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   final _formKey = GlobalKey<FormState>();
-  final TextEditingController _rootKeyController = TextEditingController();
-  late VaultNode _currentNode;
+  final TextEditingController _titleController = TextEditingController();
+  final TextEditingController _contentController = TextEditingController();
+  final List<_LabeledField> _fields = [];
   String? _attachedImageBase64;
   bool _isScanning = false;
+  _EntryContentMode _mode = _EntryContentMode.simpleText;
+
+  bool get _isEditing => widget.existingEntry != null;
 
   @override
   void initState() {
     super.initState();
     if (widget.existingEntry != null) {
-      _rootKeyController.text = widget.existingEntry!.rootKey;
-      _currentNode = widget.existingEntry!.payload;
+      _titleController.text = widget.existingEntry!.rootKey;
       _attachedImageBase64 = widget.existingEntry!.attachedImageBase64;
-    } else {
-      _currentNode = const ScalarNode('');
+      _loadPayload(widget.existingEntry!.payload);
     }
   }
 
-  void _showScanOptionsModal() {
+  void _loadPayload(VaultNode node) {
+    if (node is ScalarNode) {
+      _mode = _EntryContentMode.simpleText;
+      _contentController.text = node.value;
+    } else if (node is ListNode) {
+      _mode = _EntryContentMode.simpleText;
+      _contentController.text = node.items.join('\n');
+    } else if (node is MapNode) {
+      _mode = _EntryContentMode.multiFields;
+      node.entries.forEach((key, child) {
+        if (child is ChildScalarNode) {
+          _fields.add(_LabeledField(keyText: key, valueText: child.value));
+        } else if (child is ChildListNode) {
+          _fields.add(_LabeledField(keyText: key, valueText: child.items.join('\n')));
+        }
+      });
+      if (_fields.isEmpty) {
+        _fields.add(_LabeledField());
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _titleController.dispose();
+    _contentController.dispose();
+    for (final field in _fields) {
+      field.dispose();
+    }
+    super.dispose();
+  }
+
+  void _setMode(_EntryContentMode mode) {
+    if (mode == _mode) return;
+    VauletMotion.selectionHaptic();
+    setState(() {
+      _mode = mode;
+      if (mode == _EntryContentMode.multiFields) {
+        _contentController.clear();
+        if (_fields.isEmpty) {
+          _fields.add(_LabeledField());
+        }
+      } else {
+        for (final field in _fields) {
+          field.dispose();
+        }
+        _fields.clear();
+      }
+    });
+  }
+
+  void _addLabeledField() {
+    VauletMotion.selectionHaptic();
+    setState(() => _fields.add(_LabeledField()));
+  }
+
+  InputDecoration _roundedDecoration({
+    required ColorScheme colorScheme,
+    String? hintText,
+    EdgeInsetsGeometry? contentPadding,
+  }) {
+    return InputDecoration(
+      hintText: hintText,
+      filled: true,
+      fillColor: colorScheme.surfaceContainerHigh,
+      alignLabelWithHint: true,
+      contentPadding: contentPadding ??
+          const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide.none,
+      ),
+      enabledBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide.none,
+      ),
+      focusedBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: colorScheme.primary.withValues(alpha: 0.4)),
+      ),
+      errorBorder: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(16),
+        borderSide: BorderSide(color: colorScheme.error),
+      ),
+    );
+  }
+
+  void _showMediaSheet({
+    required String title,
+    required String subtitle,
+    required void Function() onCamera,
+    required void Function() onPhoto,
+    required void Function() onPdf,
+  }) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
 
@@ -61,14 +173,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text(
-                'Import Text & Photo / PDF',
+                title,
                 style: theme.textTheme.titleLarge?.copyWith(
                   fontWeight: FontWeight.bold,
                 ),
               ),
               const SizedBox(height: 4),
               Text(
-                'Extract text on-device using ML OCR or PDF parsing',
+                subtitle,
                 style: theme.textTheme.bodyMedium?.copyWith(
                   color: colorScheme.onSurfaceVariant,
                 ),
@@ -83,11 +195,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                   ),
                   child: Icon(Icons.camera_alt_rounded, color: colorScheme.onPrimaryContainer),
                 ),
-                title: const Text('Take Photo with Camera'),
-                subtitle: const Text('Capture document or card via camera'),
+                title: const Text('Take photo'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _handleDocumentScan(DocumentScannerService.takePhoto);
+                  onCamera();
                 },
               ),
               const Divider(height: 12),
@@ -100,11 +211,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                   ),
                   child: Icon(Icons.photo_library_rounded, color: colorScheme.onSecondaryContainer),
                 ),
-                title: const Text('Upload Photo from Gallery'),
-                subtitle: const Text('Select an image from device photos'),
+                title: const Text('Choose photo'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _handleDocumentScan(DocumentScannerService.uploadPhoto);
+                  onPhoto();
                 },
               ),
               const Divider(height: 12),
@@ -117,11 +227,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                   ),
                   child: Icon(Icons.picture_as_pdf_rounded, color: colorScheme.onTertiaryContainer),
                 ),
-                title: const Text('Upload PDF Document'),
-                subtitle: const Text('Extract text from PDF file pages'),
+                title: const Text('Choose PDF'),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  _handleDocumentScan(DocumentScannerService.uploadPdf);
+                  onPdf();
                 },
               ),
             ],
@@ -131,19 +240,67 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     );
   }
 
+  void _showScanOptionsModal() {
+    _showMediaSheet(
+      title: 'Scan text',
+      subtitle: 'Pull text from a photo or PDF into this entry',
+      onCamera: () => _handleDocumentScan(DocumentScannerService.takePhoto),
+      onPhoto: () => _handleDocumentScan(DocumentScannerService.uploadPhoto),
+      onPdf: () => _handleDocumentScan(DocumentScannerService.uploadPdf),
+    );
+  }
+
+  void _showAttachOptionsModal() {
+    _showMediaSheet(
+      title: 'Attach file',
+      subtitle: 'Store a photo or PDF for later — no text extraction',
+      onCamera: () => _handleAttach(DocumentScannerService.attachCameraPhoto),
+      onPhoto: () => _handleAttach(DocumentScannerService.attachGalleryPhoto),
+      onPdf: () => _handleAttach(DocumentScannerService.attachPdf),
+    );
+  }
+
+  Future<void> _handleAttach(Future<AttachedMediaResult?> Function() attachAction) async {
+    setState(() => _isScanning = true);
+    try {
+      final result = await attachAction();
+      if (!mounted) return;
+      if (result == null) {
+        setState(() => _isScanning = false);
+        return;
+      }
+      setState(() {
+        _attachedImageBase64 = result.imageBase64;
+        if (_titleController.text.trim().isEmpty) {
+          _titleController.text = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+        }
+      });
+    } catch (e) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(
+            content: Text('Attach failed: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isScanning = false);
+    }
+  }
+
   Future<void> _handleDocumentScan(Future<ExtractedDocumentResult?> Function() scanAction) async {
-    setState(() {
-      _isScanning = true;
-    });
+    setState(() => _isScanning = true);
 
     try {
       final result = await scanAction();
       if (!mounted) return;
 
       if (result == null) {
-        setState(() {
-          _isScanning = false;
-        });
+        setState(() => _isScanning = false);
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Cancelled or nothing found')),
+        );
         return;
       }
 
@@ -153,9 +310,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       );
 
       if (!mounted || selectionResult == null) {
-        setState(() {
-          _isScanning = false;
-        });
+        setState(() => _isScanning = false);
         return;
       }
 
@@ -166,93 +321,100 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
         final selectedLines = selectionResult.selectedLines;
         if (selectedLines.isNotEmpty) {
-          // Fill root key if empty
-          if (_rootKeyController.text.trim().isEmpty) {
-            _rootKeyController.text = selectionResult.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+          if (_titleController.text.trim().isEmpty) {
+            _titleController.text =
+                selectionResult.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
           }
 
-          // Build/Merge extracted lines into structured node payload
-          _mergeExtractedLinesIntoNode(selectedLines);
+          if (_mode == _EntryContentMode.multiFields) {
+            _mergeScannedLinesIntoFields(selectedLines);
+          } else {
+            final text = selectedLines.join('\n');
+            if (_contentController.text.trim().isEmpty) {
+              _contentController.text = text;
+            } else {
+              _contentController.text = '${_contentController.text.trim()}\n$text';
+            }
+          }
         }
       });
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Document Processing Error: $e'),
+            content: Text('Document error: $e'),
             backgroundColor: Colors.redAccent,
           ),
         );
       }
     } finally {
-      if (mounted) {
-        setState(() {
-          _isScanning = false;
-        });
-      }
+      if (mounted) setState(() => _isScanning = false);
     }
   }
 
-  void _mergeExtractedLinesIntoNode(List<String> lines) {
-    // Attempt to split lines containing colons into key-value map entries
-    final Map<String, ChildNode> newMapEntries = {};
-    final List<String> listItems = [];
-
+  void _mergeScannedLinesIntoFields(List<String> lines) {
     for (final line in lines) {
       if (line.contains(':')) {
         final parts = line.split(':');
         final k = parts.first.trim();
         final v = parts.sublist(1).join(':').trim();
-        if (k.isNotEmpty) {
-          newMapEntries[k] = ChildScalarNode(v);
+        if (k.isEmpty) continue;
+        final existing = _fields.where((f) => f.key.text.trim() == k).toList();
+        if (existing.isNotEmpty) {
+          existing.first.value.text = v;
         } else {
-          listItems.add(line);
+          _fields.add(_LabeledField(keyText: k, valueText: v));
         }
       } else {
-        listItems.add(line);
+        final blank = _fields.where((f) => f.value.text.trim().isEmpty).toList();
+        if (blank.isNotEmpty) {
+          if (blank.first.key.text.trim().isEmpty) {
+            blank.first.key.text = 'Note';
+          }
+          blank.first.value.text = line;
+        } else {
+          _fields.add(_LabeledField(keyText: 'Note', valueText: line));
+        }
       }
-    }
-
-    if (_currentNode is MapNode) {
-      final existingEntries = Map<String, ChildNode>.from((_currentNode as MapNode).entries);
-      for (final entry in newMapEntries.entries) {
-        existingEntries[entry.key] = entry.value;
-      }
-      if (listItems.isNotEmpty) {
-        existingEntries['Extracted Snippets'] = ChildListNode(listItems);
-      }
-      _currentNode = MapNode(existingEntries);
-    } else if (newMapEntries.isNotEmpty) {
-      if (listItems.isNotEmpty) {
-        newMapEntries['Extracted Snippets'] = ChildListNode(listItems);
-      }
-      _currentNode = MapNode(newMapEntries);
-    } else if (listItems.isNotEmpty) {
-      _currentNode = ListNode(listItems);
     }
   }
 
-  void _saveEntry() async {
+  VaultNode _buildPayload() {
+    if (_mode == _EntryContentMode.multiFields) {
+      final labeled = <String, ChildNode>{};
+      for (final field in _fields) {
+        final key = field.key.text.trim();
+        final value = field.value.text.trim();
+        if (key.isEmpty || value.isEmpty) continue;
+        labeled[key] = ChildScalarNode(value);
+      }
+      return MapNode(labeled);
+    }
+    return ScalarNode(_contentController.text.trim());
+  }
+
+  Future<void> _saveEntry() async {
     if (!_formKey.currentState!.validate()) return;
 
-    if (!_currentNode.isValidDepth) {
+    final payload = _buildPayload();
+    if (!payload.isValidDepth) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(
-          content: Text('Schema Validation Error: Max nesting depth cannot exceed 2!'),
+          content: Text('Too nested — keep structure within 2 levels'),
           backgroundColor: Colors.redAccent,
         ),
       );
       return;
     }
 
-    final rootKey = _rootKeyController.text.trim();
+    final rootKey = _titleController.text.trim();
     final now = DateTime.now().millisecondsSinceEpoch;
 
     if (widget.existingEntry == null) {
       final newEntry = VaultEntry(
         id: DateTime.now().microsecondsSinceEpoch.toString(),
         rootKey: rootKey,
-        payload: _currentNode,
+        payload: payload,
         attachedImageBase64: _attachedImageBase64,
         createdAt: now,
         updatedAt: now,
@@ -261,7 +423,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     } else {
       final updatedEntry = widget.existingEntry!.copyWith(
         rootKey: rootKey,
-        payload: _currentNode,
+        payload: payload,
         attachedImageBase64: _attachedImageBase64,
         clearAttachedImage: _attachedImageBase64 == null,
         updatedAt: now,
@@ -269,12 +431,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       await ref.read(vaultProvider.notifier).updateEntry(updatedEntry);
     }
 
-    if (mounted) {
-      if (widget.isEmbedded && widget.onSaveSuccess != null) {
-        widget.onSaveSuccess!();
-      } else if (Navigator.of(context).canPop()) {
-        Navigator.of(context).pop();
-      }
+    if (!mounted) return;
+    await VauletMotion.mediumHaptic();
+    if (!mounted) return;
+
+    if (widget.isEmbedded && widget.onSaveSuccess != null) {
+      widget.onSaveSuccess!();
+    } else if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
     }
   }
 
@@ -282,17 +446,16 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final isEditing = widget.existingEntry != null;
 
     return Scaffold(
       appBar: widget.isEmbedded
           ? null
           : AppBar(
-              title: Text(isEditing ? 'Edit Entry' : 'New Vaulet Entry'),
+              title: Text(_isEditing ? 'Edit' : 'New'),
               actions: [
                 IconButton(
-                  icon: const Icon(Icons.check_rounded),
-                  tooltip: 'Save Entry',
+                  icon: Icon(_isEditing ? Icons.check_rounded : Icons.add_rounded),
+                  tooltip: _isEditing ? 'Update entry' : 'Create entry',
                   onPressed: _saveEntry,
                 ),
               ],
@@ -304,127 +467,187 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                 children: [
                   CircularProgressIndicator(),
                   SizedBox(height: 16),
-                  Text('Extracting Text & Processing Document...'),
+                  Text('Working…'),
                 ],
               ),
             )
           : Form(
               key: _formKey,
-              child: ListView(
-                padding: const EdgeInsets.all(16),
+              child: Column(
                 children: [
-                  // Top Scan Action Banner Button
-                  Card(
-                    elevation: 0,
-                    color: colorScheme.secondaryContainer.withValues(alpha: 0.4),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                      side: BorderSide(color: colorScheme.secondary.withValues(alpha: 0.3)),
-                    ),
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(16),
-                      onTap: _showScanOptionsModal,
-                      child: Padding(
-                        padding: const EdgeInsets.all(16.0),
-                        child: Row(
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(10),
-                              decoration: BoxDecoration(
-                                color: colorScheme.primary,
-                                shape: BoxShape.circle,
+                  Expanded(
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                      children: [
+                        TextFormField(
+                          controller: _titleController,
+                          autofocus: !_isEditing,
+                          textInputAction: TextInputAction.next,
+                          style: theme.textTheme.titleLarge?.copyWith(
+                            fontWeight: FontWeight.w600,
+                          ),
+                          decoration: _roundedDecoration(
+                            colorScheme: colorScheme,
+                            hintText: 'Name',
+                          ),
+                          validator: (val) {
+                            if (val == null || val.trim().isEmpty) {
+                              return 'Name required';
+                            }
+                            return null;
+                          },
+                        ),
+                        const SizedBox(height: 12),
+
+                        SizedBox(
+                          width: double.infinity,
+                          child: SegmentedButton<_EntryContentMode>(
+                            showSelectedIcon: false,
+                            segments: const [
+                              ButtonSegment(
+                                value: _EntryContentMode.simpleText,
+                                label: Text('Simple text'),
                               ),
-                              child: Icon(Icons.document_scanner_rounded, color: colorScheme.onPrimary),
+                              ButtonSegment(
+                                value: _EntryContentMode.multiFields,
+                                label: Text('Multi fields'),
+                              ),
+                            ],
+                            selected: {_mode},
+                            onSelectionChanged: (set) => _setMode(set.first),
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+
+                        if (_mode == _EntryContentMode.simpleText)
+                          TextField(
+                            controller: _contentController,
+                            minLines: 4,
+                            maxLines: 12,
+                            decoration: _roundedDecoration(
+                              colorScheme: colorScheme,
+                              hintText: 'Text to save…',
+                              contentPadding: const EdgeInsets.all(16),
                             ),
-                            const SizedBox(width: 14),
-                            Expanded(
-                              child: Column(
+                          )
+                        else ...[
+                          ..._fields.asMap().entries.map((e) {
+                            final idx = e.key;
+                            final field = e.value;
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: Row(
                                 crossAxisAlignment: CrossAxisAlignment.start,
                                 children: [
-                                  Text(
-                                    'Scan Document / Photo / PDF',
-                                    style: theme.textTheme.titleMedium?.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                      color: colorScheme.onSecondaryContainer,
+                                  Expanded(
+                                    flex: 2,
+                                    child: TextField(
+                                      controller: field.key,
+                                      decoration: _roundedDecoration(
+                                        colorScheme: colorScheme,
+                                        hintText: 'Label',
+                                        contentPadding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 12,
+                                        ),
+                                      ),
                                     ),
                                   ),
-                                  const SizedBox(height: 2),
-                                  Text(
-                                    'Take photo, upload image or PDF to extract text & attach media',
-                                    style: theme.textTheme.bodySmall?.copyWith(
-                                      color: colorScheme.onSecondaryContainer.withValues(alpha: 0.8),
+                                  const SizedBox(width: 8),
+                                  Expanded(
+                                    flex: 3,
+                                    child: TextField(
+                                      controller: field.value,
+                                      decoration: _roundedDecoration(
+                                        colorScheme: colorScheme,
+                                        hintText: 'Value',
+                                        contentPadding: const EdgeInsets.symmetric(
+                                          horizontal: 14,
+                                          vertical: 12,
+                                        ),
+                                      ),
                                     ),
+                                  ),
+                                  IconButton(
+                                    tooltip: 'Remove',
+                                    icon: const Icon(Icons.close_rounded, size: 20),
+                                    onPressed: () {
+                                      setState(() {
+                                        _fields.removeAt(idx).dispose();
+                                        if (_fields.isEmpty) {
+                                          _fields.add(_LabeledField());
+                                        }
+                                      });
+                                    },
                                   ),
                                 ],
                               ),
+                            );
+                          }),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: TextButton.icon(
+                              onPressed: _addLabeledField,
+                              icon: const Icon(Icons.add_rounded, size: 18),
+                              label: const Text('Add field'),
                             ),
-                            Icon(Icons.chevron_right_rounded, color: colorScheme.primary),
+                          ),
+                        ],
+
+                        if (_attachedImageBase64 != null) ...[
+                          const SizedBox(height: 12),
+                          _buildAttachedPreviewCard(context),
+                        ],
+
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ActionChip(
+                              avatar: Icon(LucideIcons.scanLine, size: 18, color: colorScheme.primary),
+                              label: const Text('Scan'),
+                              onPressed: _showScanOptionsModal,
+                            ),
+                            ActionChip(
+                              avatar: Icon(LucideIcons.paperclip, size: 18, color: colorScheme.primary),
+                              label: Text(_attachedImageBase64 == null ? 'Attach' : 'Replace'),
+                              onPressed: _showAttachOptionsModal,
+                            ),
                           ],
+                        ),
+                      ],
+                    ),
+                  ),
+                  Container(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+                    decoration: BoxDecoration(
+                      color: colorScheme.surface,
+                      border: Border(
+                        top: BorderSide(
+                          color: colorScheme.outlineVariant.withValues(alpha: 0.5),
                         ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 16),
-
-                  // Attached Image/PDF Preview Card
-                  if (_attachedImageBase64 != null) _buildAttachedPreviewCard(context),
-                  if (_attachedImageBase64 != null) const SizedBox(height: 16),
-
-                  // Root Key Input Field
-                  TextFormField(
-                    controller: _rootKeyController,
-                    decoration: const InputDecoration(
-                      labelText: 'Root Key / Label (Depth 0)',
-                      hintText: 'e.g. Identity Documents, Server Keys, Bank Info',
-                      prefixIcon: Icon(Icons.label_outline_rounded),
-                    ),
-                    validator: (val) {
-                      if (val == null || val.trim().isEmpty) {
-                        return 'Please enter a top-level root key label';
-                      }
-                      return null;
-                    },
-                  ),
-                  const SizedBox(height: 20),
-
-                  // Structured Node Schema Section
-                  Card(
-                    color: colorScheme.surfaceContainerHigh,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16.0),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Structured Node Schema (Depth 1 & 2)',
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
+                    child: SafeArea(
+                      top: false,
+                      child: SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                          icon: Icon(
+                            _isEditing ? Icons.check_rounded : Icons.add_rounded,
+                          ),
+                          label: Text(_isEditing ? 'Update entry' : 'Create entry'),
+                          style: FilledButton.styleFrom(
+                            padding: const EdgeInsets.symmetric(vertical: 16),
+                            shape: RoundedRectangleBorder(
+                              borderRadius: BorderRadius.circular(16),
                             ),
                           ),
-                          const SizedBox(height: 12),
-                          NodeEditorWidget(
-                            initialNode: _currentNode,
-                            onChanged: (node) {
-                              setState(() {
-                                _currentNode = node;
-                              });
-                            },
-                          ),
-                        ],
+                          onPressed: _saveEntry,
+                        ),
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 24),
-
-                  // Save Action Button
-                  FilledButton.icon(
-                    icon: const Icon(Icons.save_rounded),
-                    label: Text(isEditing ? 'Update Entry' : 'Save Entry'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(vertical: 16),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                    ),
-                    onPressed: _saveEntry,
                   ),
                 ],
               ),
@@ -449,7 +672,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             Icon(Icons.picture_as_pdf_rounded, color: colorScheme.error, size: 32),
             const SizedBox(width: 8),
             Text(
-              'Hardware-Encrypted PDF Attached',
+              'PDF attached',
               style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
             ),
           ],
@@ -487,16 +710,12 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                 right: 8,
                 child: IconButton.filledTonal(
                   icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  tooltip: 'Remove Attachment',
+                  tooltip: 'Remove',
                   style: IconButton.styleFrom(
                     backgroundColor: Colors.black54,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: () {
-                    setState(() {
-                      _attachedImageBase64 = null;
-                    });
-                  },
+                  onPressed: () => setState(() => _attachedImageBase64 = null),
                 ),
               ),
             ],
@@ -513,8 +732,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                       const SizedBox(width: 4),
                       Expanded(
                         child: Text(
-                          'Encrypted Media',
+                          isPdf ? 'Encrypted PDF' : 'Encrypted photo',
                           overflow: TextOverflow.ellipsis,
+                          textAlign: TextAlign.start,
                           style: theme.textTheme.labelSmall?.copyWith(color: colorScheme.primary),
                         ),
                       ),
@@ -523,29 +743,18 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                 ),
                 TextButton.icon(
                   icon: const Icon(Icons.fullscreen_rounded, size: 16),
-                  label: const Text('View Attachment'),
+                  label: const Text('View'),
                   onPressed: () {
                     MediaViewerDialog.show(
                       context,
                       imageBase64: _attachedImageBase64!,
-                      title: _rootKeyController.text.isEmpty ? 'Attached Media' : _rootKeyController.text,
+                      title: _titleController.text.isEmpty ? 'Attachment' : _titleController.text,
                     );
                   },
                 ),
               ],
             ),
           ),
-          const SizedBox(height: 24),
-          FilledButton.icon(
-            icon: const Icon(Icons.check_rounded),
-            label: Text(widget.existingEntry != null ? 'Update Vaulet Entry' : 'Save Vaulet Entry'),
-            style: FilledButton.styleFrom(
-              padding: const EdgeInsets.symmetric(vertical: 14),
-              shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-            ),
-            onPressed: _saveEntry,
-          ),
-          const SizedBox(height: 16),
         ],
       ),
     );
