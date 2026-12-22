@@ -19,3 +19,6 @@
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }
+
+# Flutter engine references Play Core deferred components; not used here.
+-dontwarn com.google.android.play.core.**

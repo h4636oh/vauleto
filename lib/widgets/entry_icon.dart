@@ -19,6 +19,20 @@ IconData entryIconData(String? name) {
       return LucideIcons.shield;
     case 'home':
       return LucideIcons.house;
+    case 'passport':
+      return LucideIcons.bookUser;
+    case 'car':
+      return LucideIcons.car;
+    case 'bank':
+      return LucideIcons.landmark;
+    case 'insurance':
+      return LucideIcons.umbrella;
+    case 'health':
+      return LucideIcons.heartPulse;
+    case 'education':
+      return LucideIcons.graduationCap;
+    case 'receipt':
+      return LucideIcons.receipt;
     case 'wallet':
     default:
       return LucideIcons.wallet;
@@ -35,6 +49,13 @@ const List<String> kEntryIconNames = [
   'note',
   'shield',
   'home',
+  'passport',
+  'car',
+  'bank',
+  'insurance',
+  'health',
+  'education',
+  'receipt',
 ];
 
 const List<String> kEntryAccentPresets = [

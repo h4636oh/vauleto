@@ -133,25 +133,18 @@ class MainActivity : FlutterFragmentActivity() {
                     KeyboardCredentialStore.saveCredentialsJson(this, credentialsJson)
                     result.success(true)
                 }
-                "hasKeyboardPin" -> {
-                    result.success(KeyboardCredentialStore.hasPin(this))
+                "isAutofillEnabled" -> {
+                    result.success(isAutofillEnabled())
                 }
-                "setupKeyboardPin" -> {
-                    val pin = call.argument<String>("pin") ?: ""
-                    result.success(KeyboardCredentialStore.setPin(this, pin))
-                }
-                "verifyKeyboardPin" -> {
-                    val pin = call.argument<String>("pin") ?: ""
-                    result.success(KeyboardCredentialStore.verifyPin(this, pin))
-                }
-                "clearKeyboardPin" -> {
-                    KeyboardCredentialStore.clearPin(this)
-                    result.success(true)
+                "openAutofillSettings" -> {
+                    result.success(openAutofillSettings())
                 }
                 "setVaultSessionUnlocked" -> {
                     val unlocked = call.argument<Boolean>("unlocked") ?: false
                     SecurePinStore.setSessionUnlocked(this, unlocked)
-                    // Keyboard uses its own PIN + credential cache; session only gates QS tile.
+                    if (!unlocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        AutofillAuthActivity.resetGrace()
+                    }
                     result.success(true)
                 }
                 "getLaunchAction" -> {
@@ -182,16 +175,6 @@ class MainActivity : FlutterFragmentActivity() {
                         }
                     } else {
                         result.success(false)
-                    }
-                }
-                "openInputMethodSettings" -> {
-                    try {
-                        val intent = Intent(android.provider.Settings.ACTION_INPUT_METHOD_SETTINGS)
-                        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        startActivity(intent)
-                        result.success(true)
-                    } catch (e: Exception) {
-                        result.error("SETTINGS_ERROR", e.message, null)
                     }
                 }
                 "openExternalFile" -> {
@@ -225,6 +208,34 @@ class MainActivity : FlutterFragmentActivity() {
                 }
 
                 else -> result.notImplemented()
+            }
+        }
+    }
+
+    private fun isAutofillEnabled(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val manager = getSystemService(android.view.autofill.AutofillManager::class.java) ?: return false
+        return try {
+            manager.hasEnabledAutofillServices()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /** Opens the system "Autofill service" picker with Vaulet preselected where supported. */
+    private fun openAutofillSettings(): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
+        val direct = Intent(android.provider.Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE)
+            .setData(Uri.parse("package:$packageName"))
+        return try {
+            startActivity(direct)
+            true
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
+                true
+            } catch (_: Exception) {
+                false
             }
         }
     }

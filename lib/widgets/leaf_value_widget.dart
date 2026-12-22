@@ -20,18 +20,34 @@ class LeafValueWidget extends StatelessWidget {
     this.compact = false,
   });
 
+  Future<void> _copy(BuildContext context) async {
+    await NativeBridge.copySensitiveText(
+      label: label.isEmpty ? 'Vaulet' : label,
+      text: value,
+    );
+    await VauletMotion.selectionHaptic();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context)
+      ..clearSnackBars()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            'Copied ${label.isEmpty ? 'text' : label} · clears in 30 s',
+          ),
+          duration: const Duration(seconds: 2),
+        ),
+      );
+  }
+
   Future<void> _onMenuSelected(BuildContext context, String val) async {
     if (val == 'copy') {
-      await NativeBridge.copySensitiveText(
-        label: label.isEmpty ? 'Vaulet' : label,
-        text: value,
-      );
+      await _copy(context);
     } else if (val == 'share') {
       final ok = await ShareService.shareFieldText(label, value);
       if (!ok && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Share failed')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Share failed')));
       }
     } else if (val == 'pin') {
       onPinTap?.call();
@@ -68,7 +84,9 @@ class LeafValueWidget extends StatelessWidget {
                     isPinned ? Icons.push_pin : Icons.push_pin_outlined,
                     color: isPinned ? colorScheme.primary : null,
                   ),
-                  title: Text(isPinned ? 'Unpin from tile' : 'Pin to Quick Tile'),
+                  title: Text(
+                    isPinned ? 'Unpin from tile' : 'Pin to Quick Tile',
+                  ),
                   onTap: () => Navigator.pop(ctx, 'pin'),
                 ),
               const SizedBox(height: 8),
@@ -91,6 +109,7 @@ class LeafValueWidget extends StatelessWidget {
       color: Colors.transparent,
       child: InkWell(
         borderRadius: BorderRadius.circular(12),
+        onTap: () => _copy(context),
         onLongPress: () => _showFieldMenu(context),
         child: Container(
           width: double.infinity,
@@ -109,41 +128,57 @@ class LeafValueWidget extends StatelessWidget {
               width: isPinned ? 1.5 : 1.0,
             ),
           ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            mainAxisSize: MainAxisSize.min,
+          child: Row(
             children: [
-              if (label.isNotEmpty) ...[
-                Row(
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (isPinned)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 4),
-                        child: Icon(Icons.push_pin_rounded, size: 14, color: colorScheme.primary),
+                    if (label.isNotEmpty) ...[
+                      Row(
+                        children: [
+                          if (isPinned)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 4),
+                              child: Icon(
+                                Icons.push_pin_rounded,
+                                size: 14,
+                                color: colorScheme.primary,
+                              ),
+                            ),
+                          Expanded(
+                            child: Text(
+                              label,
+                              textAlign: TextAlign.start,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.labelSmall?.copyWith(
+                                color: colorScheme.onSurfaceVariant,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
-                    Expanded(
-                      child: Text(
-                        label,
-                        textAlign: TextAlign.start,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.labelSmall?.copyWith(
-                          color: colorScheme.onSurfaceVariant,
-                          fontWeight: FontWeight.w600,
-                        ),
+                      const SizedBox(height: 4),
+                    ],
+                    Text(
+                      value,
+                      textAlign: TextAlign.start,
+                      style: GoogleFonts.firaCode(
+                        fontSize: compact ? 13 : 15,
+                        fontWeight: FontWeight.w500,
+                        color: colorScheme.onSurface,
                       ),
                     ),
                   ],
                 ),
-                const SizedBox(height: 4),
-              ],
-              Text(
-                value,
-                textAlign: TextAlign.start,
-                style: GoogleFonts.firaCode(
-                  fontSize: compact ? 13 : 15,
-                  fontWeight: FontWeight.w500,
-                  color: colorScheme.onSurface,
-                ),
+              ),
+              const SizedBox(width: 8),
+              Icon(
+                Icons.copy_rounded,
+                size: compact ? 16 : 18,
+                color: colorScheme.onSurfaceVariant,
               ),
             ],
           ),

@@ -35,7 +35,7 @@ class NativeBridge {
     } on PlatformException catch (_) {}
   }
 
-  /// Syncs all searchable vault leaf fields for the Vaulet Keyboard (encrypted natively).
+  /// Syncs document fields to the native encrypted store used by autofill (Gboard chips).
   static Future<void> syncKeyboardCredentials(List<VaultEntry> entries) async {
     try {
       final List<Map<String, String>> fields = [];
@@ -45,39 +45,6 @@ class NativeBridge {
       await _channel.invokeMethod('syncKeyboardCredentials', {
         'credentialsJson': jsonEncode(fields),
       });
-    } on PlatformException catch (_) {}
-  }
-
-  static Future<bool> hasKeyboardPin() async {
-    try {
-      final ok = await _channel.invokeMethod<bool>('hasKeyboardPin');
-      return ok == true;
-    } on PlatformException catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> setupKeyboardPin(String pin) async {
-    try {
-      final ok = await _channel.invokeMethod<bool>('setupKeyboardPin', {'pin': pin});
-      return ok == true;
-    } on PlatformException catch (_) {
-      return false;
-    }
-  }
-
-  static Future<bool> verifyKeyboardPin(String pin) async {
-    try {
-      final ok = await _channel.invokeMethod<bool>('verifyKeyboardPin', {'pin': pin});
-      return ok == true;
-    } on PlatformException catch (_) {
-      return false;
-    }
-  }
-
-  static Future<void> clearKeyboardPin() async {
-    try {
-      await _channel.invokeMethod('clearKeyboardPin');
     } on PlatformException catch (_) {}
   }
 
@@ -128,11 +95,24 @@ class NativeBridge {
     } on PlatformException catch (_) {}
   }
 
-  /// Opens Android On-Screen Keyboard settings so user can enable Vaulet Custom Keyboard.
-  static Future<void> openInputMethodSettings() async {
+  /// Whether any autofill service is enabled (Vaulet is the only one we can pick for).
+  static Future<bool> isAutofillEnabled() async {
     try {
-      await _channel.invokeMethod('openInputMethodSettings');
-    } on PlatformException catch (_) {}
+      final ok = await _channel.invokeMethod<bool>('isAutofillEnabled');
+      return ok == true;
+    } on PlatformException catch (_) {
+      return false;
+    }
+  }
+
+  /// Opens the system autofill-service picker so Vaulet fields show up in Gboard.
+  static Future<bool> openAutofillSettings() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('openAutofillSettings');
+      return ok == true;
+    } on PlatformException catch (_) {
+      return false;
+    }
   }
 
   /// Opens a local file with an external app (PDF viewer, gallery, etc.).

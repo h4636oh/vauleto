@@ -46,35 +46,35 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
 
   static const List<Map<String, dynamic>> _featurePages = [
     {
-      'icon': Icons.security_rounded,
-      'title': 'Offline vault encryption',
-      'subtitle': 'AES-256-GCM · No INTERNET permission',
+      'icon': Icons.document_scanner_rounded,
+      'title': 'Scan once, find it forever',
+      'subtitle': 'IDs, bills, certificates, policies',
       'description':
-          'Release builds omit the INTERNET permission. Vault records are encrypted with AES-256-GCM using a key kept in Android encrypted storage. Unlocking the app loads secrets into memory only while the session is active.',
+          'Tap Add and scan a document or pick a photo or PDF. Vaulet reads the text on your phone so names and numbers become fields you can search and copy.',
+      'type': 'info',
+    },
+    {
+      'icon': Icons.content_copy_rounded,
+      'title': 'Numbers in one tap',
+      'subtitle': 'Search · tap to copy · auto-clearing clipboard',
+      'description':
+          'Search for “passport” or the last digits of a number. Tap any field to copy it; the clipboard clears itself after 30 seconds.',
       'type': 'info',
     },
     {
       'icon': Icons.keyboard_rounded,
-      'title': 'Native custom keyboard (IME)',
-      'subtitle': 'Set a keyboard PIN · type to search all entries',
+      'title': 'Fill forms from Gboard',
+      'subtitle': 'Optional · works with your normal keyboard',
       'description':
-          'In Settings, enable Vaulet Keyboard and create a keyboard PIN. Open Vaulet once while unlocked so entries sync. Then type in any app — matching vault fields appear above the keys. Tap one and enter your keyboard PIN to insert.',
-      'type': 'keyboard_setup',
+          'Turn on Vaulet Autofill and your document fields appear as chips above Gboard in any app. Confirm with fingerprint or screen lock to fill.',
+      'type': 'autofill_setup',
     },
     {
-      'icon': Icons.share_rounded,
-      'title': 'System share & document OCR',
-      'subtitle': 'Photos, PDFs, on-device text extraction',
+      'icon': Icons.lock_rounded,
+      'title': 'Private by design',
+      'subtitle': 'Encrypted · offline · your backups',
       'description':
-          'Share photos or PDFs into Vaulet from other apps. Text is extracted on-device so you can select lines and pre-fill a vault entry.',
-      'type': 'info',
-    },
-    {
-      'icon': Icons.style_rounded,
-      'title': 'Quick Settings tile & backups',
-      'subtitle': 'Pinned copy · Argon2id .vault files',
-      'description':
-          'With Vaulet unlocked, the Quick Settings tile can copy a pinned value after biometric confirmation (clipboard auto-clears). Export or import password-protected .vault archive files from Settings.',
+          'Everything is encrypted on this phone with AES-256-GCM and never uploaded. Make a password-protected backup from Settings → Backup and restore.',
       'type': 'info',
     },
   ];
@@ -329,7 +329,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                 ),
                               ),
                             ],
-                            if (pageType == 'keyboard_setup') ...[
+                            if (pageType == 'autofill_setup') ...[
                               const SizedBox(height: 16),
                               Card(
                                 color: colorScheme.primaryContainer.withValues(alpha: 0.3),
@@ -340,11 +340,11 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                 ),
                                 child: ListTile(
                                   leading: Icon(Icons.touch_app_rounded, color: colorScheme.primary),
-                                  title: const Text('Optional Setup: Enable Keyboard'),
-                                  subtitle: const Text('Tap to open Android Settings and toggle Vaulet Keyboard on'),
+                                  title: const Text('Turn on Gboard suggestions'),
+                                  subtitle: const Text('Pick “Vaulet Autofill” on the next screen'),
                                   trailing: const Icon(Icons.chevron_right_rounded),
                                   onTap: () {
-                                    NativeBridge.openInputMethodSettings();
+                                    NativeBridge.openAutofillSettings();
                                   },
                                 ),
                               ),

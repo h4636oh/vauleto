@@ -23,6 +23,8 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   int _lockTimeoutSeconds = 0;
   bool _loadingLock = true;
+  bool? _autofillEnabled;
+  late final AppLifecycleListener _lifecycle;
 
   static const _lockOptions = <(int, String)>[
     (0, 'Immediately'),
@@ -35,6 +37,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     _loadLockTimeout();
+    _refreshAutofill();
+    _lifecycle = AppLifecycleListener(onResume: _refreshAutofill);
+  }
+
+  @override
+  void dispose() {
+    _lifecycle.dispose();
+    super.dispose();
   }
 
   Future<void> _loadLockTimeout() async {
@@ -78,27 +88,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 20),
           Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
 
-          // Toggles group
-          _SettingsSwitchRow(
-            icon: LucideIcons.rows3,
-            title: 'Compact list',
-            subtitle: 'Denser cards on the home screen',
-            value: vaultState.isCompactMode,
-            onChanged: (_) => notifier.toggleCompactMode(),
-          ),
-          _SettingsSwitchRow(
-            icon: LucideIcons.star,
-            title: 'Favorites only',
-            subtitle: 'Hide entries that are not starred',
-            value: vaultState.favoritesOnly,
-            onChanged: (v) => notifier.setFavoritesOnly(v),
-          ),
-
-          _groupDivider(colorScheme),
-
           _SettingsNavRow(
             icon: LucideIcons.arrowUpDown,
-            title: 'Sort entries',
+            title: 'Sort documents',
             onTap: () => _pickSortMode(context, vaultState.sortMode, notifier),
           ),
           _SettingsNavRow(
@@ -108,13 +100,11 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           ),
           _SettingsNavRow(
             icon: LucideIcons.keyboard,
-            title: 'Vaulet Keyboard',
-            onTap: () => _enableKeyboard(context),
-          ),
-          _SettingsNavRow(
-            icon: LucideIcons.keyRound,
-            title: 'Change keyboard PIN',
-            onTap: () => _changeKeyboardPin(context),
+            title: 'Suggestions in Gboard',
+            subtitle: _autofillEnabled == null
+                ? null
+                : (_autofillEnabled! ? 'On · tap to change' : 'Off · tap to turn on'),
+            onTap: () => _setupAutofill(context),
           ),
 
           _groupDivider(colorScheme),
@@ -224,7 +214,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
               const SizedBox(height: 6),
               Text(
-                'Local AES-256-GCM vault\nDeepanshu Choudhary',
+                'Private, offline document organizer\nDeepanshu Choudhary',
                 textAlign: TextAlign.center,
                 style: theme.textTheme.bodyMedium?.copyWith(color: muted),
               ),
@@ -240,102 +230,52 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     );
   }
 
-  Future<void> _enableKeyboard(BuildContext context) async {
-    final hasPin = await NativeBridge.hasKeyboardPin();
-    if (!context.mounted) return;
-    if (!hasPin) {
-      final created = await _promptCreateKeyboardPin(context);
-      if (!created || !context.mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Keyboard PIN saved — enable Vaulet Keyboard in system settings')),
-      );
-    }
-    await NativeBridge.openInputMethodSettings();
+  Future<void> _refreshAutofill() async {
+    final on = await NativeBridge.isAutofillEnabled();
+    if (mounted) setState(() => _autofillEnabled = on);
   }
 
-  Future<void> _changeKeyboardPin(BuildContext context) async {
-    final hasPin = await NativeBridge.hasKeyboardPin();
-    if (!context.mounted) return;
-    if (!hasPin) {
-      final created = await _promptCreateKeyboardPin(context);
-      if (created && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Keyboard PIN created')),
-        );
-      }
-      return;
-    }
-
-    final current = await _promptPinField(
-      context,
-      title: 'Current keyboard PIN',
-      hint: 'Enter current PIN',
-    );
-    if (current == null || !context.mounted) return;
-    final ok = await NativeBridge.verifyKeyboardPin(current);
-    if (!ok) {
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Incorrect PIN')),
-        );
-      }
-      return;
-    }
-    if (!context.mounted) return;
-    final created = await _promptCreateKeyboardPin(context, title: 'New keyboard PIN');
-    if (created && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Keyboard PIN updated')),
-      );
-    }
-  }
-
-  Future<bool> _promptCreateKeyboardPin(
-    BuildContext context, {
-    String title = 'Create keyboard PIN',
-  }) async {
-    final pin = await _promptPinField(
-      context,
-      title: title,
-      hint: 'At least 4 digits',
-    );
-    if (pin == null || !context.mounted) return false;
-    if (pin.length < 4) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('PIN must be at least 4 digits')),
-      );
-      return false;
-    }
-    final confirm = await _promptPinField(
-      context,
-      title: 'Confirm keyboard PIN',
-      hint: 'Re-enter PIN',
-    );
-    if (confirm == null || !context.mounted) return false;
-    if (pin != confirm) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('PINs do not match')),
-      );
-      return false;
-    }
-    final ok = await NativeBridge.setupKeyboardPin(pin);
-    if (!ok && context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not save keyboard PIN')),
-      );
-    }
-    return ok;
-  }
-
-  Future<String?> _promptPinField(
-    BuildContext context, {
-    required String title,
-    required String hint,
-  }) {
-    return showDialog<String>(
+  Future<void> _setupAutofill(BuildContext context) async {
+    final go = await showModalBottomSheet<bool>(
       context: context,
-      builder: (ctx) => _KeyboardPinPromptDialog(title: title, hint: hint),
+      showDragHandle: true,
+      builder: (ctx) {
+        final t = Theme.of(ctx).textTheme;
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text('Use your documents while typing',
+                    style: t.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 12),
+                const _Step(n: 1, text: 'Pick “Vaulet Autofill” as the autofill service on the next screen.'),
+                const _Step(n: 2, text: 'Tap any text box in any app. Gboard shows your document fields as chips above the keys.'),
+                const _Step(n: 3, text: 'Type a few letters (e.g. “pass”, “aad”) to narrow the chips, or tap the Vaulet chip to search.'),
+                const _Step(n: 4, text: 'Confirm with fingerprint or screen lock and the value is filled in.'),
+                const SizedBox(height: 8),
+                Text(
+                  'Only field names appear in suggestions. Values stay encrypted on this phone and are released only after you confirm.',
+                  style: t.bodySmall?.copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton(
+                    onPressed: () => Navigator.pop(ctx, true),
+                    child: const Text('Open autofill settings'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+      },
     );
+    if (go != true) return;
+    await NativeBridge.openAutofillSettings();
   }
 
   String _sortLabel(VaultSortMode mode) {
@@ -368,7 +308,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  'Sort entries',
+                  'Sort documents',
                   style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                 ),
               ),
@@ -435,124 +375,16 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 }
 
-/// Owns its [TextEditingController] so dispose happens with the route,
-/// not while the dialog exit animation still listens to it.
-class _KeyboardPinPromptDialog extends StatefulWidget {
-  final String title;
-  final String hint;
-
-  const _KeyboardPinPromptDialog({
-    required this.title,
-    required this.hint,
-  });
-
-  @override
-  State<_KeyboardPinPromptDialog> createState() => _KeyboardPinPromptDialogState();
-}
-
-class _KeyboardPinPromptDialogState extends State<_KeyboardPinPromptDialog> {
-  late final TextEditingController _controller;
-
-  @override
-  void initState() {
-    super.initState();
-    _controller = TextEditingController();
-  }
-
-  @override
-  void dispose() {
-    _controller.dispose();
-    super.dispose();
-  }
-
-  void _submit() {
-    Navigator.pop(context, _controller.text.trim());
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return AlertDialog(
-      title: Text(widget.title),
-      content: TextField(
-        controller: _controller,
-        obscureText: true,
-        keyboardType: TextInputType.number,
-        autofocus: true,
-        scrollPadding: EdgeInsets.zero,
-        decoration: InputDecoration(hintText: widget.hint),
-        onSubmitted: (_) => _submit(),
-      ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: _submit,
-          child: const Text('Continue'),
-        ),
-      ],
-    );
-  }
-}
-
-class _SettingsSwitchRow extends StatelessWidget {
-  final IconData icon;
-  final String title;
-  final String subtitle;
-  final bool value;
-  final ValueChanged<bool> onChanged;
-
-  const _SettingsSwitchRow({
-    required this.icon,
-    required this.title,
-    required this.subtitle,
-    required this.value,
-    required this.onChanged,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 2),
-      child: ListTile(
-        contentPadding: EdgeInsets.zero,
-        minVerticalPadding: 14,
-        leading: Icon(icon, size: 24, color: colorScheme.onSurface),
-        title: Text(
-          title,
-          style: theme.textTheme.titleMedium?.copyWith(
-            fontWeight: FontWeight.w500,
-            color: colorScheme.onSurface,
-          ),
-        ),
-        subtitle: Text(
-          subtitle,
-          style: theme.textTheme.bodySmall?.copyWith(
-            color: colorScheme.onSurfaceVariant,
-          ),
-        ),
-        trailing: Switch.adaptive(
-          value: value,
-          onChanged: onChanged,
-        ),
-        onTap: () => onChanged(!value),
-      ),
-    );
-  }
-}
-
 class _SettingsNavRow extends StatelessWidget {
   final IconData icon;
   final String title;
+  final String? subtitle;
   final VoidCallback? onTap;
 
   const _SettingsNavRow({
     required this.icon,
     required this.title,
+    this.subtitle,
     this.onTap,
   });
 
@@ -564,6 +396,7 @@ class _SettingsNavRow extends StatelessWidget {
     return _SettingsWidgetRow(
       leading: Icon(icon, size: 24, color: colorScheme.onSurface),
       title: title,
+      subtitle: subtitle,
       onTap: onTap,
     );
   }
@@ -572,11 +405,13 @@ class _SettingsNavRow extends StatelessWidget {
 class _SettingsWidgetRow extends StatelessWidget {
   final Widget leading;
   final String title;
+  final String? subtitle;
   final VoidCallback? onTap;
 
   const _SettingsWidgetRow({
     required this.leading,
     required this.title,
+    this.subtitle,
     this.onTap,
   });
 
@@ -601,12 +436,41 @@ class _SettingsWidgetRow extends StatelessWidget {
             color: colorScheme.onSurface,
           ),
         ),
+        subtitle: subtitle == null
+            ? null
+            : Text(subtitle!, style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant)),
         onTap: onTap == null
             ? null
             : () {
                 VauletMotion.selectionHaptic();
                 onTap!();
               },
+      ),
+    );
+  }
+}
+
+class _Step extends StatelessWidget {
+  final int n;
+  final String text;
+  const _Step({required this.n, required this.text});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Padding(
+      padding: const EdgeInsets.only(bottom: 10),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            radius: 12,
+            backgroundColor: cs.primaryContainer,
+            child: Text('$n', style: TextStyle(fontSize: 12, color: cs.onPrimaryContainer, fontWeight: FontWeight.bold)),
+          ),
+          const SizedBox(width: 12),
+          Expanded(child: Text(text)),
+        ],
       ),
     );
   }

@@ -13,10 +13,13 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
-            android:name=".KeyboardPinActivity"
+            android:name=".AutofillAuthActivity"
             android:exported="false"
             android:excludeFromRecents="true"
-            android:theme="@style/KeyboardPinTheme" />
+            android:noHistory="false"
+            android:taskAffinity=""
+            android:theme="@style/VauletTranslucentTheme"
+            android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -78,22 +81,7 @@
             </intent-filter>
         </service>
 
-        <!-- Native Input Method Service (Custom Keyboard) -->
-        <service
-            android:name=".VauletKeyboardService"
-            android:label="Vaulet Keyboard"
-            android:icon="@drawable/ic_vaulet_wallet"
-            android:permission="android.permission.BIND_INPUT_METHOD"
-            android:exported="true">
-            <intent-filter>
-                <action android:name="android.view.InputMethod" />
-            </intent-filter>
-            <meta-data
-                android:name="android.view.im"
-                android:resource="@xml/method" />
-        </service>
-
-        <!-- Autofill Service -->
+        <!-- Autofill service: document fields as Gboard suggestion chips -->
         <service
             android:name=".VauletAutofillService"
             android:label="@string/autofill_service_label"

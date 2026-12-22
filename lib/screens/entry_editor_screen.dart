@@ -23,6 +23,9 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   final bool startWithScan;
   final bool startFromClipboard;
 
+  /// Pre-fills fields for a document type picked from the home "Add" sheet.
+  final EntryTemplate? initialTemplate;
+
   const EntryEditorScreen({
     super.key,
     this.existingEntry,
@@ -30,6 +33,7 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
     this.onSaveSuccess,
     this.startWithScan = false,
     this.startFromClipboard = false,
+    this.initialTemplate,
   });
 
   @override
@@ -87,6 +91,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         _remindAt = DateTime.fromMillisecondsSinceEpoch(existing.remindAt!);
       }
       _loadPayload(existing.payload);
+    } else if (widget.initialTemplate != null) {
+      _applyTemplateFields(widget.initialTemplate!);
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -168,22 +174,24 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
   void _applyTemplate(EntryTemplate template) {
     VauletMotion.selectionHaptic();
-    setState(() {
-      if (_titleController.text.trim().isEmpty) {
-        _titleController.text = template.suggestedTitle;
-      }
-      _isMarkdown = template.isMarkdown;
-      _iconName = template.iconName;
-      if (_tagsController.text.trim().isEmpty) {
-        _tagsController.text = template.tags.join(', ');
-      }
-      for (final field in _fields) {
-        field.dispose();
-      }
-      _fields.clear();
-      _contentController.clear();
-      _loadPayload(template.payload);
-    });
+    setState(() => _applyTemplateFields(template));
+  }
+
+  void _applyTemplateFields(EntryTemplate template) {
+    if (_titleController.text.trim().isEmpty) {
+      _titleController.text = template.suggestedTitle;
+    }
+    _isMarkdown = template.isMarkdown;
+    _iconName = template.iconName;
+    if (_tagsController.text.trim().isEmpty) {
+      _tagsController.text = template.tags.join(', ');
+    }
+    for (final field in _fields) {
+      field.dispose();
+    }
+    _fields.clear();
+    _contentController.clear();
+    _loadPayload(template.payload);
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -574,7 +582,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       appBar: widget.isEmbedded
           ? null
           : AppBar(
-              title: Text(_isEditing ? 'Edit' : 'New'),
+              title: Text(_isEditing ? 'Edit document' : (widget.initialTemplate?.label ?? 'New document')),
               actions: [
                 IconButton(
                   icon: Icon(_isFavorite ? Icons.star_rounded : Icons.star_outline_rounded),
@@ -607,9 +615,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                     child: ListView(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                       children: [
-                        if (!_isEditing) ...[
+                        if (!_isEditing && widget.initialTemplate == null) ...[
                           Text(
-                            'Templates',
+                            'Document type',
                             style: theme.textTheme.labelLarge?.copyWith(color: colorScheme.primary),
                           ),
                           const SizedBox(height: 8),
@@ -618,7 +626,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                             child: ListView.separated(
                               scrollDirection: Axis.horizontal,
                               itemCount: EntryTemplates.all.length,
-                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              separatorBuilder: (_, _) => const SizedBox(width: 8),
                               itemBuilder: (ctx, i) {
                                 final t = EntryTemplates.all[i];
                                 return ActionChip(
@@ -637,7 +645,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                           textInputAction: TextInputAction.next,
                           scrollPadding: EdgeInsets.zero,
                           style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-                          decoration: _roundedDecoration(colorScheme: colorScheme, hintText: 'Name'),
+                          decoration: _roundedDecoration(colorScheme: colorScheme, hintText: 'Document name'),
                           validator: (val) {
                             if (val == null || val.trim().isEmpty) return 'Name required';
                             return null;
@@ -651,11 +659,11 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                             segments: const [
                               ButtonSegment(
                                 value: _EntryContentMode.simpleText,
-                                label: Text('Simple text'),
+                                label: Text('Note'),
                               ),
                               ButtonSegment(
                                 value: _EntryContentMode.multiFields,
-                                label: Text('Multi fields'),
+                                label: Text('Fields'),
                               ),
                             ],
                             selected: {_mode},
