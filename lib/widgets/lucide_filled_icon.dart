@@ -36,7 +36,6 @@ class LucideFilledIcon extends StatelessWidget {
 }
 
 enum LucideFilledGlyph {
-  wallet(LucideIcons.wallet),
   circlePlus(LucideIcons.circlePlus),
   settings(LucideIcons.settings);
 
@@ -59,39 +58,11 @@ class _FilledLucidePainter extends CustomPainter {
       ..isAntiAlias = true;
 
     switch (glyph) {
-      case LucideFilledGlyph.wallet:
-        _paintWallet(canvas, s, paint);
       case LucideFilledGlyph.circlePlus:
         _paintCirclePlus(canvas, s, paint);
       case LucideFilledGlyph.settings:
         _paintSettings(canvas, s, paint);
     }
-  }
-
-  void _paintWallet(Canvas canvas, double s, Paint paint) {
-    final body = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTRB(2.5 * s, 6.5 * s, 21.5 * s, 20.5 * s),
-          Radius.circular(2.2 * s),
-        ),
-      );
-    final flap = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTRB(2.5 * s, 2.8 * s, 19.5 * s, 7.2 * s),
-          Radius.circular(1.6 * s),
-        ),
-      );
-    final combined = Path.combine(PathOperation.union, body, flap);
-    final clasp = Path()
-      ..addRRect(
-        RRect.fromRectAndRadius(
-          Rect.fromLTRB(16.2 * s, 12.2 * s, 21.5 * s, 15.8 * s),
-          Radius.circular(1.4 * s),
-        ),
-      );
-    canvas.drawPath(Path.combine(PathOperation.difference, combined, clasp), paint);
   }
 
   void _paintCirclePlus(Canvas canvas, double s, Paint paint) {

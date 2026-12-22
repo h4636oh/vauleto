@@ -1,5 +1,8 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import '../security/crypto_service.dart';
+import '../services/app_settings.dart';
 
 class AppLifecycleManager extends StatefulWidget {
   final Widget child;
@@ -16,7 +19,6 @@ class AppLifecycleManager extends StatefulWidget {
     try {
       return await block();
     } finally {
-      // Delay decrement so Flutter lifecycle can settle after the picker closes.
       Future.delayed(const Duration(milliseconds: 1200), () {
         if (_pickerIgnoreDepth > 0) {
           _pickerIgnoreDepth--;
@@ -36,6 +38,8 @@ class AppLifecycleManager extends StatefulWidget {
 }
 
 class _AppLifecycleManagerState extends State<AppLifecycleManager> with WidgetsBindingObserver {
+  Timer? _lockTimer;
+
   @override
   void initState() {
     super.initState();
@@ -44,8 +48,32 @@ class _AppLifecycleManagerState extends State<AppLifecycleManager> with WidgetsB
 
   @override
   void dispose() {
+    _lockTimer?.cancel();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
+  }
+
+  void _cancelPendingLock() {
+    _lockTimer?.cancel();
+    _lockTimer = null;
+  }
+
+  Future<void> _scheduleLock() async {
+    _cancelPendingLock();
+    final seconds = await AppSettings.getLockTimeoutSeconds();
+    if (!mounted) return;
+
+    void doLock() {
+      CryptoService.wipeInMemoryKey();
+      widget.onAppBackgrounded();
+    }
+
+    if (seconds <= 0) {
+      doLock();
+      return;
+    }
+
+    _lockTimer = Timer(Duration(seconds: seconds), doLock);
   }
 
   @override
@@ -54,11 +82,15 @@ class _AppLifecycleManagerState extends State<AppLifecycleManager> with WidgetsB
       return;
     }
 
+    if (state == AppLifecycleState.resumed) {
+      _cancelPendingLock();
+      return;
+    }
+
     if (state == AppLifecycleState.paused ||
         state == AppLifecycleState.detached ||
         state == AppLifecycleState.hidden) {
-      CryptoService.wipeInMemoryKey();
-      widget.onAppBackgrounded();
+      _scheduleLock();
     }
   }
 

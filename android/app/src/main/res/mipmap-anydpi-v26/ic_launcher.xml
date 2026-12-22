@@ -1,6 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
-    <!-- Transparent / no brand plate — white wallet sits on launcher wallpaper -->
-    <background android:drawable="@android:color/transparent" />
+    <background android:drawable="@drawable/ic_launcher_background" />
     <foreground android:drawable="@drawable/ic_vaulet_wallet_fg" />
 </adaptive-icon>

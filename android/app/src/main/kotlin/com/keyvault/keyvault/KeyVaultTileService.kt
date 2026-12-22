@@ -15,7 +15,7 @@ import android.service.quicksettings.TileService
 import android.widget.Toast
 import org.json.JSONArray
 
-data class PinnedItem(val label: String, val value: String)
+data class PinnedItem(val label: String, val value: String, val entryId: String? = null)
 
 class KeyVaultTileService : TileService() {
 
@@ -62,7 +62,7 @@ class KeyVaultTileService : TileService() {
 
     private fun handleTileAction(items: List<PinnedItem>) {
         if (items.size == 1) {
-            copyToClipboard(items[0].label, items[0].value)
+            showActionDialog(items[0])
         } else {
             showSelectionDialog(items)
         }
@@ -73,11 +73,11 @@ class KeyVaultTileService : TileService() {
             val labels = items.map { it.label }.toTypedArray()
 
             val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
-                .setTitle("Select Credential to Copy")
+                .setTitle("Select Credential")
                 .setItems(labels) { dialog, which ->
                     val selected = items[which]
-                    copyToClipboard(selected.label, selected.value)
                     dialog.dismiss()
+                    showActionDialog(selected)
                 }
                 .setNegativeButton("Cancel") { dialog, _ ->
                     dialog.dismiss()
@@ -87,8 +87,49 @@ class KeyVaultTileService : TileService() {
             showDialog(dialog)
         } catch (e: Exception) {
             if (items.isNotEmpty()) {
-                copyToClipboard(items[0].label, items[0].value)
+                showActionDialog(items[0])
             }
+        }
+    }
+
+    private fun showActionDialog(item: PinnedItem) {
+        try {
+            val actions = arrayOf("Copy", "Open in Vaulet")
+            val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                .setTitle(item.label)
+                .setItems(actions) { dialog, which ->
+                    when (which) {
+                        0 -> copyToClipboard(item.label, item.value)
+                        1 -> openInVaulet(item)
+                    }
+                    dialog.dismiss()
+                }
+                .setNegativeButton("Cancel") { dialog, _ ->
+                    dialog.dismiss()
+                }
+
+            val dialog = builder.create()
+            showDialog(dialog)
+        } catch (e: Exception) {
+            copyToClipboard(item.label, item.value)
+        }
+    }
+
+    private fun openInVaulet(item: PinnedItem) {
+        try {
+            val intent = Intent(this, MainActivity::class.java).apply {
+                action = Intent.ACTION_VIEW
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_ACTIVITY_SINGLE_TOP
+                putExtra(MainActivity.EXTRA_VAULET_ACTION, MainActivity.ACTION_OPEN)
+                val entryId = item.entryId
+                if (!entryId.isNullOrEmpty()) {
+                    putExtra(MainActivity.EXTRA_ENTRY_ID, entryId)
+                }
+            }
+            startActivity(intent)
+        } catch (e: Exception) {
+            Toast.makeText(this, "Could not open Vaulet: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -108,11 +149,11 @@ class KeyVaultTileService : TileService() {
         } else if (items.size == 1) {
             tile.state = Tile.STATE_ACTIVE
             tile.label = items[0].label
-            tile.subtitle = "Tap to copy"
+            tile.subtitle = "Tap for actions"
         } else {
             tile.state = Tile.STATE_ACTIVE
             tile.label = "Vaulet (${items.size} Pinned)"
-            tile.subtitle = "Tap to choose & copy"
+            tile.subtitle = "Tap to choose"
         }
         tile.updateTile()
     }
@@ -125,8 +166,9 @@ class KeyVaultTileService : TileService() {
                 val obj = array.getJSONObject(i)
                 val label = obj.optString("label", "Vaulet Secret")
                 val value = obj.optString("value", "")
+                val entryId = obj.optString("entryId", "").ifEmpty { null }
                 if (value.isNotEmpty()) {
-                    list.add(PinnedItem(label, value))
+                    list.add(PinnedItem(label, value, entryId))
                 }
             }
         } catch (e: Exception) {

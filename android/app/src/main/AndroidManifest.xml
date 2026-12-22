@@ -13,6 +13,11 @@
             android:excludeFromRecents="true"
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <activity
+            android:name=".KeyboardPinActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@style/KeyboardPinTheme" />
+        <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTop"
@@ -87,6 +92,34 @@
                 android:name="android.view.im"
                 android:resource="@xml/method" />
         </service>
+
+        <!-- Autofill Service -->
+        <service
+            android:name=".VauletAutofillService"
+            android:label="@string/autofill_service_label"
+            android:icon="@drawable/ic_vaulet_wallet"
+            android:permission="android.permission.BIND_AUTOFILL_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.autofill.AutofillService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.autofill"
+                android:resource="@xml/autofill_service" />
+        </service>
+
+        <!-- Home screen favorites widget -->
+        <receiver
+            android:name=".VauletFavoritesWidget"
+            android:label="Vaulet Favorites"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_favorites_info" />
+        </receiver>
 
         <provider
             android:name="androidx.core.content.FileProvider"

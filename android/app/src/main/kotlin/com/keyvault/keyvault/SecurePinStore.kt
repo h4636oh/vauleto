@@ -47,15 +47,6 @@ object SecurePinStore {
             .apply()
     }
 
-    fun clearPins(context: Context) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            .edit()
-            .remove(KEY_ENCRYPTED_PINS)
-            .remove(KEY_LEGACY_ARRAY)
-            .remove(KEY_LEGACY_SINGLE)
-            .apply()
-    }
-
     fun loadPinsJson(context: Context): String {
         val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val encrypted = prefs.getString(KEY_ENCRYPTED_PINS, null)

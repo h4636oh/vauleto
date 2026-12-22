@@ -54,17 +54,6 @@ object DeviceAuthHelper {
         }
     }
 
-    fun canAuthenticate(context: Context): Boolean {
-        val biometric = BiometricManager.from(context)
-        val bio = biometric.canAuthenticate(
-            BiometricManager.Authenticators.BIOMETRIC_STRONG or
-                BiometricManager.Authenticators.DEVICE_CREDENTIAL
-        )
-        if (bio == BiometricManager.BIOMETRIC_SUCCESS) return true
-        val kg = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
-        return kg.isDeviceSecure
-    }
-
     private fun fallbackConfirmCredential(
         activity: Activity,
         title: String,

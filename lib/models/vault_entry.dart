@@ -22,12 +22,53 @@ class PinnedTarget {
   }
 }
 
+class VaultAttachment {
+  final String id;
+  final String dataBase64;
+  final String? name;
+  final int createdAt;
+
+  const VaultAttachment({
+    required this.id,
+    required this.dataBase64,
+    this.name,
+    required this.createdAt,
+  });
+
+  bool get isPdf => dataBase64.startsWith('data:application/pdf');
+
+  Map<String, dynamic> toJson() => {
+        'id': id,
+        'dataBase64': dataBase64,
+        if (name != null) 'name': name,
+        'createdAt': createdAt,
+      };
+
+  factory VaultAttachment.fromJson(Map<String, dynamic> json) {
+    return VaultAttachment(
+      id: json['id'] as String? ?? DateTime.now().microsecondsSinceEpoch.toString(),
+      dataBase64: json['dataBase64'] as String? ?? '',
+      name: json['name'] as String?,
+      createdAt: json['createdAt'] as int? ?? 0,
+    );
+  }
+}
+
+enum VaultSortMode { recent, alphabetical, favoritesFirst }
+
 class VaultEntry {
   final String id;
   final String rootKey;
   final VaultNode payload;
-  final String? attachedImageBase64;
+  final List<VaultAttachment> attachments;
   final List<PinnedTarget> pinnedTileTargets;
+  final List<String> tags;
+  final bool isFavorite;
+  final int? expiresAt;
+  final int? remindAt;
+  final String? accentColor;
+  final String? iconName;
+  final bool isMarkdown;
   final int createdAt;
   final int updatedAt;
 
@@ -35,14 +76,44 @@ class VaultEntry {
     required this.id,
     required this.rootKey,
     required this.payload,
-    this.attachedImageBase64,
+    this.attachments = const [],
     this.pinnedTileTargets = const [],
     PinnedTarget? pinnedTileTarget,
+    this.tags = const [],
+    this.isFavorite = false,
+    this.expiresAt,
+    this.remindAt,
+    this.accentColor,
+    this.iconName,
+    this.isMarkdown = false,
+    /// Legacy single-attachment constructor arg — migrated into [attachments].
+    String? attachedImageBase64,
     required this.createdAt,
     required this.updatedAt,
-  }) : _legacyPinnedTileTarget = pinnedTileTarget;
+  })  : _legacyPinnedTileTarget = pinnedTileTarget,
+        _legacyAttachedImageBase64 = attachedImageBase64;
 
   final PinnedTarget? _legacyPinnedTileTarget;
+  final String? _legacyAttachedImageBase64;
+
+  List<VaultAttachment> get resolvedAttachments {
+    if (attachments.isNotEmpty) return attachments;
+    final legacy = _legacyAttachedImageBase64;
+    if (legacy == null || legacy.isEmpty) return const [];
+    return [
+      VaultAttachment(
+        id: 'legacy-$id',
+        dataBase64: legacy,
+        createdAt: createdAt,
+      ),
+    ];
+  }
+
+  /// Backward-compatible primary attachment (first).
+  String? get attachedImageBase64 {
+    final list = resolvedAttachments;
+    return list.isEmpty ? null : list.first.dataBase64;
+  }
 
   PinnedTarget? get pinnedTileTarget =>
       pinnedTileTargets.isNotEmpty ? pinnedTileTargets.first : _legacyPinnedTileTarget;
@@ -53,25 +124,76 @@ class VaultEntry {
     return const [];
   }
 
+  bool get isExpired {
+    if (expiresAt == null) return false;
+    return DateTime.now().millisecondsSinceEpoch >= expiresAt!;
+  }
+
+  bool get isExpiringSoon {
+    if (expiresAt == null) return false;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final week = const Duration(days: 7).inMilliseconds;
+    return expiresAt! >= now && expiresAt! - now <= week;
+  }
+
   VaultEntry copyWith({
     String? id,
     String? rootKey,
     VaultNode? payload,
+    List<VaultAttachment>? attachments,
+    bool clearAttachments = false,
     String? attachedImageBase64,
     bool clearAttachedImage = false,
     List<PinnedTarget>? pinnedTileTargets,
     PinnedTarget? pinnedTileTarget,
     bool clearPinnedTarget = false,
+    List<String>? tags,
+    bool? isFavorite,
+    int? expiresAt,
+    bool clearExpiresAt = false,
+    int? remindAt,
+    bool clearRemindAt = false,
+    String? accentColor,
+    bool clearAccentColor = false,
+    String? iconName,
+    bool clearIconName = false,
+    bool? isMarkdown,
     int? createdAt,
     int? updatedAt,
   }) {
+    List<VaultAttachment> nextAttachments;
+    if (clearAttachments || clearAttachedImage) {
+      nextAttachments = const [];
+    } else if (attachments != null) {
+      nextAttachments = attachments;
+    } else if (attachedImageBase64 != null) {
+      nextAttachments = [
+        VaultAttachment(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          dataBase64: attachedImageBase64,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+      ];
+    } else {
+      nextAttachments = this.attachments.isNotEmpty
+          ? this.attachments
+          : resolvedAttachments;
+    }
+
     return VaultEntry(
       id: id ?? this.id,
       rootKey: rootKey ?? this.rootKey,
       payload: payload ?? this.payload,
-      attachedImageBase64: clearAttachedImage ? null : (attachedImageBase64 ?? this.attachedImageBase64),
+      attachments: nextAttachments,
       pinnedTileTargets: clearPinnedTarget ? const [] : (pinnedTileTargets ?? this.pinnedTileTargets),
       pinnedTileTarget: clearPinnedTarget ? null : (pinnedTileTarget ?? _legacyPinnedTileTarget),
+      tags: tags ?? this.tags,
+      isFavorite: isFavorite ?? this.isFavorite,
+      expiresAt: clearExpiresAt ? null : (expiresAt ?? this.expiresAt),
+      remindAt: clearRemindAt ? null : (remindAt ?? this.remindAt),
+      accentColor: clearAccentColor ? null : (accentColor ?? this.accentColor),
+      iconName: clearIconName ? null : (iconName ?? this.iconName),
+      isMarkdown: isMarkdown ?? this.isMarkdown,
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -81,9 +203,19 @@ class VaultEntry {
         'id': id,
         'rootKey': rootKey,
         'payload': payload.toJson(),
+        if (resolvedAttachments.isNotEmpty)
+          'attachments': resolvedAttachments.map((e) => e.toJson()).toList(),
+        // Keep legacy key for older backup importers.
         if (attachedImageBase64 != null) 'attachedImageBase64': attachedImageBase64,
         if (pinnedTargets.isNotEmpty) 'pinnedTileTargets': pinnedTargets.map((e) => e.toJson()).toList(),
         if (pinnedTileTarget != null) 'pinnedTileTarget': pinnedTileTarget!.toJson(),
+        if (tags.isNotEmpty) 'tags': tags,
+        'isFavorite': isFavorite,
+        if (expiresAt != null) 'expiresAt': expiresAt,
+        if (remindAt != null) 'remindAt': remindAt,
+        if (accentColor != null) 'accentColor': accentColor,
+        if (iconName != null) 'iconName': iconName,
+        'isMarkdown': isMarkdown,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
       };
@@ -98,15 +230,45 @@ class VaultEntry {
       targets = [PinnedTarget.fromJson(json['pinnedTileTarget'] as Map<String, dynamic>)];
     }
 
+    List<VaultAttachment> attachments = [];
+    if (json['attachments'] is List) {
+      attachments = (json['attachments'] as List<dynamic>)
+          .map((e) => VaultAttachment.fromJson(e as Map<String, dynamic>))
+          .where((a) => a.dataBase64.isNotEmpty)
+          .toList();
+    }
+    final legacyAttach = json['attachedImageBase64'] as String?;
+    if (attachments.isEmpty && legacyAttach != null && legacyAttach.isNotEmpty) {
+      attachments = [
+        VaultAttachment(
+          id: 'legacy-${json['id']}',
+          dataBase64: legacyAttach,
+          createdAt: json['createdAt'] as int? ?? 0,
+        ),
+      ];
+    }
+
+    final rawTags = json['tags'];
+    final tags = rawTags is List
+        ? rawTags.map((e) => e.toString().trim()).where((t) => t.isNotEmpty).toList()
+        : <String>[];
+
     return VaultEntry(
       id: json['id'] as String,
       rootKey: json['rootKey'] as String,
       payload: VaultNode.fromJson(json['payload'] as Map<String, dynamic>),
-      attachedImageBase64: json['attachedImageBase64'] as String?,
+      attachments: attachments,
       pinnedTileTargets: targets,
       pinnedTileTarget: json['pinnedTileTarget'] != null
           ? PinnedTarget.fromJson(json['pinnedTileTarget'] as Map<String, dynamic>)
           : null,
+      tags: tags,
+      isFavorite: json['isFavorite'] as bool? ?? false,
+      expiresAt: json['expiresAt'] as int?,
+      remindAt: json['remindAt'] as int?,
+      accentColor: json['accentColor'] as String?,
+      iconName: json['iconName'] as String?,
+      isMarkdown: json['isMarkdown'] as bool? ?? false,
       createdAt: json['createdAt'] as int,
       updatedAt: json['updatedAt'] as int,
     );
@@ -171,6 +333,39 @@ class VaultEntry {
           'entryId': id,
         });
       }
+    }
+    return list;
+  }
+
+  /// All searchable leaf fields for the Vaulet Keyboard (not just pinned).
+  List<Map<String, String>> resolveAllSearchableFields() {
+    final List<Map<String, String>> list = [];
+
+    void add(String label, String value) {
+      final v = value.trim();
+      if (v.isEmpty) return;
+      list.add({'label': label, 'value': v, 'entryId': id});
+    }
+
+    if (payload is ScalarNode) {
+      add(rootKey, (payload as ScalarNode).value);
+    } else if (payload is ListNode) {
+      final items = (payload as ListNode).items;
+      for (var i = 0; i < items.length; i++) {
+        add('$rootKey [${i + 1}]', items[i]);
+      }
+    } else if (payload is MapNode) {
+      (payload as MapNode).entries.forEach((key, child) {
+        final visible = key.replaceAll('\u200b', '').trim();
+        final label = visible.isEmpty ? rootKey : '$rootKey > $visible';
+        if (child is ChildScalarNode) {
+          add(label, child.value);
+        } else if (child is ChildListNode) {
+          for (var i = 0; i < child.items.length; i++) {
+            add('$label [${i + 1}]', child.items[i]);
+          }
+        }
+      });
     }
     return list;
   }

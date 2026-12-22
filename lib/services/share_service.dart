@@ -15,6 +15,9 @@ class ShareService {
         buffer.writeln('Vaulet Vault Record');
         buffer.writeln('--------------------');
         buffer.writeln('Label: ${entry.rootKey}');
+        if (entry.tags.isNotEmpty) {
+          buffer.writeln('Tags: ${entry.tags.join(', ')}');
+        }
         buffer.writeln();
         buffer.writeln(entry.payload.toYamlString());
 
@@ -47,36 +50,43 @@ class ShareService {
     });
   }
 
-  /// Shares the attached photo image or PDF document via native file share sheet.
+  /// Shares attached photo/PDF files via native file share sheet.
   static Future<bool> shareAttachedMedia(VaultEntry entry) async {
-    if (entry.attachedImageBase64 == null) return false;
+    final attachments = entry.resolvedAttachments;
+    if (attachments.isEmpty) return false;
 
     return AppLifecycleManager.runWithPickerIgnore(() async {
       try {
-        final rawBase64 = entry.attachedImageBase64!;
-        final isPdf = rawBase64.startsWith('data:application/pdf');
-        final pureBase64 = rawBase64.contains(',') ? rawBase64.split(',').last : rawBase64;
-        final bytes = base64Decode(pureBase64);
-
         final tempDir = await getTemporaryDirectory();
         final sanitizedTitle = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
         final filename = sanitizedTitle.isEmpty ? 'vaulet_attachment' : sanitizedTitle;
-        final ext = isPdf ? 'pdf' : 'jpg';
-        final file = File('${tempDir.path}/${filename}_attachment.$ext');
+        final files = <XFile>[];
+        final created = <File>[];
 
-        await file.writeAsBytes(bytes);
-
-        final mimeType = isPdf ? 'application/pdf' : 'image/jpeg';
-        final xFile = XFile(file.path, mimeType: mimeType, name: '${filename}_attachment.$ext');
+        for (var i = 0; i < attachments.length; i++) {
+          final att = attachments[i];
+          final rawBase64 = att.dataBase64;
+          final isPdf = att.isPdf;
+          final pureBase64 = rawBase64.contains(',') ? rawBase64.split(',').last : rawBase64;
+          final bytes = base64Decode(pureBase64);
+          final ext = isPdf ? 'pdf' : 'jpg';
+          final file = File('${tempDir.path}/${filename}_attachment_$i.$ext');
+          await file.writeAsBytes(bytes);
+          created.add(file);
+          final mimeType = isPdf ? 'application/pdf' : 'image/jpeg';
+          files.add(XFile(file.path, mimeType: mimeType, name: '${filename}_attachment_$i.$ext'));
+        }
 
         await Share.shareXFiles(
-          [xFile],
+          files,
           text: 'Attached Document for "${entry.rootKey}" (Vaulet Encrypted Vault)',
           subject: 'Attachment: ${entry.rootKey}',
         );
-        try {
-          if (await file.exists()) await file.delete();
-        } catch (_) {}
+        for (final file in created) {
+          try {
+            if (await file.exists()) await file.delete();
+          } catch (_) {}
+        }
         return true;
       } catch (e) {
         debugPrint('Error sharing attached media: $e');

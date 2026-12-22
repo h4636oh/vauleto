@@ -1,36 +1,43 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import 'lucide_filled_icon.dart';
-
-/// Lucide wallet mark — outline or filled, no background plate.
+/// Inverted mark: off-white disc, thick slate-black ring, slate wallet glyph.
 class VauletAppIcon extends StatelessWidget {
   final double size;
   final Color? color;
-  final bool filled;
+
+  static const Color slateBlack = Color(0xFF1E293B);
+  static const Color offWhite = Color(0xFFF5F5F0);
 
   const VauletAppIcon({
     super.key,
     this.size = 24.0,
     this.color,
-    this.filled = false,
   });
-
-  static const IconData icon = LucideIcons.wallet;
 
   @override
   Widget build(BuildContext context) {
-    final brightness = Theme.of(context).brightness;
-    final resolved = color ??
-        (brightness == Brightness.dark
-            ? Colors.white
-            : Theme.of(context).colorScheme.onSurface);
+    final glyph = color ?? slateBlack;
+    // Thicker ring than before (~12% of diameter).
+    final ringWidth = (size * 0.12).clamp(2.5, 6.0);
 
-    return LucideFilledIcon(
-      glyph: LucideFilledGlyph.wallet,
-      size: size,
-      color: resolved,
-      filled: filled,
+    return SizedBox(
+      width: size,
+      height: size,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          color: offWhite,
+          border: Border.all(color: slateBlack, width: ringWidth),
+        ),
+        child: Center(
+          child: Icon(
+            LucideIcons.wallet,
+            size: size * 0.42,
+            color: glyph,
+          ),
+        ),
+      ),
     );
   }
 }

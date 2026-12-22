@@ -18,7 +18,6 @@ class NativeBridge {
         'timeoutSeconds': timeoutSeconds,
       });
     } on PlatformException catch (_) {
-      // Fallback to Clipboard API if native channel is unavailable (e.g. desktop/test)
       await Clipboard.setData(ClipboardData(text: text));
     }
   }
@@ -33,30 +32,56 @@ class NativeBridge {
       await _channel.invokeMethod('updatePinnedTargets', {
         'targetsJson': jsonEncode(allTargets),
       });
-    } on PlatformException catch (_) {
-      // Ignore on unsupported platforms
-    }
+    } on PlatformException catch (_) {}
   }
 
-  /// Updates the pinned target in native SharedPreferences for the Android Quick Settings Tile service.
-  static Future<void> updatePinnedTarget(VaultEntry entry) async {
-    await updateAllPinnedTargets([entry]);
-  }
-
-  /// Clears the Quick Settings Tile pinned targets.
-  static Future<void> clearPinnedTarget() async {
+  /// Syncs all searchable vault leaf fields for the Vaulet Keyboard (encrypted natively).
+  static Future<void> syncKeyboardCredentials(List<VaultEntry> entries) async {
     try {
-      await _channel.invokeMethod('clearPinnedTargets');
+      final List<Map<String, String>> fields = [];
+      for (final entry in entries) {
+        fields.addAll(entry.resolveAllSearchableFields());
+      }
+      await _channel.invokeMethod('syncKeyboardCredentials', {
+        'credentialsJson': jsonEncode(fields),
+      });
+    } on PlatformException catch (_) {}
+  }
+
+  static Future<bool> hasKeyboardPin() async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('hasKeyboardPin');
+      return ok == true;
     } on PlatformException catch (_) {
-      try {
-        await _channel.invokeMethod('updatePinnedTargets', {
-          'targetsJson': jsonEncode([]),
-        });
-      } on PlatformException catch (_) {}
+      return false;
     }
   }
 
-  /// Gates IME / Quick Settings tile until the Flutter vault session is unlocked.
+  static Future<bool> setupKeyboardPin(String pin) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('setupKeyboardPin', {'pin': pin});
+      return ok == true;
+    } on PlatformException catch (_) {
+      return false;
+    }
+  }
+
+  static Future<bool> verifyKeyboardPin(String pin) async {
+    try {
+      final ok = await _channel.invokeMethod<bool>('verifyKeyboardPin', {'pin': pin});
+      return ok == true;
+    } on PlatformException catch (_) {
+      return false;
+    }
+  }
+
+  static Future<void> clearKeyboardPin() async {
+    try {
+      await _channel.invokeMethod('clearKeyboardPin');
+    } on PlatformException catch (_) {}
+  }
+
+  /// Gates Quick Settings tile until the Flutter vault session is unlocked.
   static Future<void> setVaultSessionUnlocked(bool unlocked) async {
     try {
       await _channel.invokeMethod('setVaultSessionUnlocked', {
@@ -74,6 +99,26 @@ class NativeBridge {
       }
     } on PlatformException catch (_) {}
     return null;
+  }
+
+  /// One-shot launcher shortcut / widget action (`new` | `scan` | `search` | `open`).
+  static Future<Map<String, dynamic>?> getLaunchAction() async {
+    try {
+      final res = await _channel.invokeMethod('getLaunchAction');
+      if (res != null && res is Map) {
+        return Map<String, dynamic>.from(res);
+      }
+    } on PlatformException catch (_) {}
+    return null;
+  }
+
+  /// Syncs favorite titles for the home-screen widget.
+  static Future<void> updateWidgetFavorites(String favoritesJson) async {
+    try {
+      await _channel.invokeMethod('updateWidgetFavorites', {
+        'favoritesJson': favoritesJson,
+      });
+    } on PlatformException catch (_) {}
   }
 
   /// Opens an external URL or email link via native Android Intent.

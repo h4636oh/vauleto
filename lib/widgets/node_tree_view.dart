@@ -22,15 +22,17 @@ class NodeTreeView extends StatelessWidget {
   });
 
   static int countLeaves(VaultNode node) {
-    if (node is ScalarNode) return 1;
-    if (node is ListNode) return node.items.length;
+    if (node is ScalarNode) return node.value.trim().isEmpty ? 0 : 1;
+    if (node is ListNode) {
+      return node.items.where((i) => i.trim().isNotEmpty).length;
+    }
     if (node is MapNode) {
       var n = 0;
       for (final child in node.entries.values) {
         if (child is ChildScalarNode) {
-          n += 1;
+          if (child.value.trim().isNotEmpty) n += 1;
         } else if (child is ChildListNode) {
-          n += child.items.length;
+          n += child.items.where((i) => i.trim().isNotEmpty).length;
         }
       }
       return n;
@@ -45,6 +47,7 @@ class NodeTreeView extends StatelessWidget {
 
   Widget _buildNodeContent(BuildContext context, VaultNode node, List<String> path) {
     if (node is ScalarNode) {
+      if (node.value.trim().isEmpty) return const SizedBox.shrink();
       final isPinned = _isPinned(path, null);
       return LeafValueWidget(
         label: path.length > 1 ? path.last : '',
@@ -56,22 +59,28 @@ class NodeTreeView extends StatelessWidget {
     }
 
     if (node is ListNode) {
-      final total = node.items.length;
+      final items = node.items
+          .asMap()
+          .entries
+          .where((e) => e.value.trim().isNotEmpty)
+          .toList();
+      if (items.isEmpty) return const SizedBox.shrink();
+      final total = items.length;
       final take = maxVisibleLeaves ?? total;
-      final visible = node.items.take(take).toList();
+      final visible = items.take(take).toList();
       final hidden = total - visible.length;
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          for (var idx = 0; idx < visible.length; idx++)
+          for (final e in visible)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 2),
               child: LeafValueWidget(
                 label: '',
-                value: visible[idx],
-                isPinned: _isPinned(path, idx),
+                value: e.value,
+                isPinned: _isPinned(path, e.key),
                 compact: compact,
-                onPinTap: () => onPinTarget(PinnedTarget(path: path, listIndex: idx)),
+                onPinTap: () => onPinTarget(PinnedTarget(path: path, listIndex: e.key)),
               ),
             ),
           if (hidden > 0) _moreButton(context, hidden),
@@ -80,6 +89,7 @@ class NodeTreeView extends StatelessWidget {
     }
 
     if (node is MapNode) {
+      if (countLeaves(node) == 0) return const SizedBox.shrink();
       final colorScheme = Theme.of(context).colorScheme;
       final total = countLeaves(node);
       final budget = maxVisibleLeaves ?? total;
@@ -92,12 +102,16 @@ class NodeTreeView extends StatelessWidget {
         final child = e.value;
         final currentPath = [...path, subKey];
 
+        final visibleLabel =
+            subKey.replaceAll('\u200b', '').trim().isEmpty ? '' : subKey;
+
         if (child is ChildScalarNode) {
+          if (child.value.trim().isEmpty) continue;
           children.add(
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
               child: LeafValueWidget(
-                label: subKey,
+                label: visibleLabel,
                 value: child.value,
                 isPinned: _isPinned(currentPath, null),
                 compact: compact,
@@ -108,40 +122,68 @@ class NodeTreeView extends StatelessWidget {
           used += 1;
         } else if (child is ChildListNode) {
           final remaining = budget - used;
-          final listTake = child.items.take(remaining).toList();
-          children.add(
-            Theme(
-              data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
-              child: ExpansionTile(
-                key: PageStorageKey(currentPath.join('.')),
-                initiallyExpanded: !compact,
-                title: Text(
-                  subKey,
-                  textAlign: TextAlign.start,
-                  style: Theme.of(context).textTheme.titleSmall?.copyWith(
-                        fontWeight: FontWeight.bold,
-                      ),
-                ),
-                children: [
-                  for (var idx = 0; idx < listTake.length; idx++)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
-                      child: LeafValueWidget(
-                        label: '',
-                        value: listTake[idx],
-                        isPinned: _isPinned(currentPath, idx),
-                        compact: compact,
-                        onPinTap: () =>
-                            onPinTarget(PinnedTarget(path: currentPath, listIndex: idx)),
-                      ),
+          final nonempty = child.items
+              .asMap()
+              .entries
+              .where((le) => le.value.trim().isNotEmpty)
+              .toList();
+          final listTake = nonempty.take(remaining).toList();
+          if (listTake.isEmpty) continue;
+          if (visibleLabel.isEmpty) {
+            for (final le in listTake) {
+              children.add(
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  child: LeafValueWidget(
+                    label: '',
+                    value: le.value,
+                    isPinned: _isPinned(currentPath, le.key),
+                    compact: compact,
+                    onPinTap: () => onPinTarget(
+                      PinnedTarget(path: currentPath, listIndex: le.key),
                     ),
-                ],
+                  ),
+                ),
+              );
+            }
+          } else {
+            children.add(
+              Theme(
+                data: Theme.of(context).copyWith(dividerColor: Colors.transparent),
+                child: ExpansionTile(
+                  key: PageStorageKey(currentPath.join('.')),
+                  initiallyExpanded: !compact,
+                  title: Text(
+                    visibleLabel,
+                    textAlign: TextAlign.start,
+                    style: Theme.of(context).textTheme.titleSmall?.copyWith(
+                          fontWeight: FontWeight.bold,
+                        ),
+                  ),
+                  children: [
+                    for (final le in listTake)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 2),
+                        child: LeafValueWidget(
+                          label: '',
+                          value: le.value,
+                          isPinned: _isPinned(currentPath, le.key),
+                          compact: compact,
+                          onPinTap: () => onPinTarget(
+                            PinnedTarget(path: currentPath, listIndex: le.key),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
               ),
-            ),
-          );
+            );
+          }
           used += listTake.length;
         }
       }
+
+      if (children.isEmpty) return const SizedBox.shrink();
 
       final hidden = total - used;
       if (hidden > 0) {

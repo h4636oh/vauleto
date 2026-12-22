@@ -56,9 +56,9 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
     {
       'icon': Icons.keyboard_rounded,
       'title': 'Native custom keyboard (IME)',
-      'subtitle': 'Unlock Vaulet, then confirm to insert',
+      'subtitle': 'Set a keyboard PIN · type to search all entries',
       'description':
-          'Enable Vaulet Keyboard in system settings. Keep the app unlocked (session active), then tap a pinned credential and confirm with biometrics or device PIN to insert it into the focused field.',
+          'In Settings, enable Vaulet Keyboard and create a keyboard PIN. Open Vaulet once while unlocked so entries sync. Then type in any app — matching vault fields appear above the keys. Tap one and enter your keyboard PIN to insert.',
       'type': 'keyboard_setup',
     },
     {

@@ -5,6 +5,9 @@ import android.content.ClipDescription
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ShortcutInfo
+import android.content.pm.ShortcutManager
+import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,10 +27,12 @@ import java.io.InputStream
 class MainActivity : FlutterFragmentActivity() {
     private val CHANNEL = "com.keyvault.app/native"
     private var sharedMediaData: Map<String, Any>? = null
+    private var pendingLaunchAction: Map<String, Any?>? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        publishAppShortcuts()
         handleIncomingIntent(intent)
     }
 
@@ -44,6 +49,20 @@ class MainActivity : FlutterFragmentActivity() {
 
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
+
+        // App shortcuts / widget / tile "open" extras
+        val vauletAction = intent.getStringExtra(EXTRA_VAULET_ACTION)
+        if (!vauletAction.isNullOrEmpty()) {
+            val entryId = intent.getStringExtra(EXTRA_ENTRY_ID)
+            pendingLaunchAction = buildMap {
+                put("action", vauletAction)
+                if (!entryId.isNullOrEmpty()) put("entryId", entryId)
+            }
+            // Consume so recreation / re-delivery doesn't replay forever
+            intent.removeExtra(EXTRA_VAULET_ACTION)
+            intent.removeExtra(EXTRA_ENTRY_ID)
+        }
+
         val action = intent.action
         val type = intent.type
 
@@ -94,6 +113,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        publishAppShortcuts()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
                 "copySensitiveText" -> {
@@ -103,28 +123,46 @@ class MainActivity : FlutterFragmentActivity() {
                     copyToClipboardSensitive(label, text, timeoutSeconds)
                     result.success(true)
                 }
-                "updatePinnedTarget" -> {
-                    val targetJson = call.argument<String>("targetJson") ?: "[]"
-                    // Legacy single-target callers: wrap / store via encrypted pin store
-                    val wrapped = if (targetJson.trim().startsWith("[")) targetJson else "[$targetJson]"
-                    SecurePinStore.savePinsJson(this, wrapped)
-                    result.success(true)
-                }
                 "updatePinnedTargets" -> {
                     val targetsJson = call.argument<String>("targetsJson") ?: "[]"
                     SecurePinStore.savePinsJson(this, targetsJson)
                     result.success(true)
                 }
+                "syncKeyboardCredentials" -> {
+                    val credentialsJson = call.argument<String>("credentialsJson") ?: "[]"
+                    KeyboardCredentialStore.saveCredentialsJson(this, credentialsJson)
+                    result.success(true)
+                }
+                "hasKeyboardPin" -> {
+                    result.success(KeyboardCredentialStore.hasPin(this))
+                }
+                "setupKeyboardPin" -> {
+                    val pin = call.argument<String>("pin") ?: ""
+                    result.success(KeyboardCredentialStore.setPin(this, pin))
+                }
+                "verifyKeyboardPin" -> {
+                    val pin = call.argument<String>("pin") ?: ""
+                    result.success(KeyboardCredentialStore.verifyPin(this, pin))
+                }
+                "clearKeyboardPin" -> {
+                    KeyboardCredentialStore.clearPin(this)
+                    result.success(true)
+                }
                 "setVaultSessionUnlocked" -> {
                     val unlocked = call.argument<Boolean>("unlocked") ?: false
                     SecurePinStore.setSessionUnlocked(this, unlocked)
-                    if (!unlocked) {
-                        // Keep encrypted pins, but session gate blocks IME/tile until unlock
-                    }
+                    // Keyboard uses its own PIN + credential cache; session only gates QS tile.
                     result.success(true)
                 }
-                "clearPinnedTargets" -> {
-                    SecurePinStore.clearPins(this)
+                "getLaunchAction" -> {
+                    val data = pendingLaunchAction
+                    pendingLaunchAction = null
+                    result.success(data)
+                }
+                "updateWidgetFavorites" -> {
+                    val favoritesJson = call.argument<String>("favoritesJson") ?: "[]"
+                    VauletFavoritesWidget.saveFavoritesJson(this, favoritesJson)
+                    VauletFavoritesWidget.refreshAll(this)
                     result.success(true)
                 }
                 "getInitialSharedMedia" -> {
@@ -191,6 +229,38 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
+    private fun publishAppShortcuts() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
+        try {
+            val shortcutManager = getSystemService(ShortcutManager::class.java) ?: return
+            val icon = Icon.createWithResource(this, R.mipmap.ic_launcher)
+
+            fun shortcut(id: String, shortLabel: String, action: String, rank: Int): ShortcutInfo {
+                val intent = Intent(this, MainActivity::class.java).apply {
+                    this.action = Intent.ACTION_VIEW
+                    putExtra(EXTRA_VAULET_ACTION, action)
+                    flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP
+                }
+                return ShortcutInfo.Builder(this, id)
+                    .setShortLabel(shortLabel)
+                    .setLongLabel(shortLabel)
+                    .setIcon(icon)
+                    .setRank(rank)
+                    .setIntent(intent)
+                    .build()
+            }
+
+            shortcutManager.dynamicShortcuts = listOf(
+                shortcut("new_entry", "New Entry", ACTION_NEW, 0),
+                shortcut("scan", "Scan", ACTION_SCAN, 1),
+                shortcut("search", "Search", ACTION_SEARCH, 2),
+            )
+        } catch (e: Exception) {
+            e.printStackTrace()
+        }
+    }
+
     private fun copyToClipboardSensitive(label: String, text: String, timeoutSeconds: Int) {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
         val clip = ClipData.newPlainText(label, text)
@@ -220,5 +290,14 @@ class MainActivity : FlutterFragmentActivity() {
                 e.printStackTrace()
             }
         }, timeoutSeconds * 1000L)
+    }
+
+    companion object {
+        const val EXTRA_VAULET_ACTION = "vaulet_action"
+        const val EXTRA_ENTRY_ID = "entry_id"
+        const val ACTION_NEW = "new"
+        const val ACTION_SCAN = "scan"
+        const val ACTION_SEARCH = "search"
+        const val ACTION_OPEN = "open"
     }
 }

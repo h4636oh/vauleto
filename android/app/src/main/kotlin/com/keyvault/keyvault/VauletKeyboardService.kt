@@ -17,11 +17,30 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import org.json.JSONArray
-import org.json.JSONObject
 
+/**
+ * Normal QWERTY IME. As the user types, matching pinned vault labels appear
+ * above the keys; tapping one inserts the secret after biometric confirm.
+ */
 class VauletKeyboardService : InputMethodService() {
 
     private var containerView: LinearLayout? = null
+    private var suggestionsRow: LinearLayout? = null
+    private var statusLabel: TextView? = null
+    private var shiftEnabled = false
+    private var symbolsMode = false
+
+    private val letterRows = listOf(
+        listOf("q", "w", "e", "r", "t", "y", "u", "i", "o", "p"),
+        listOf("a", "s", "d", "f", "g", "h", "j", "k", "l"),
+        listOf("z", "x", "c", "v", "b", "n", "m"),
+    )
+
+    private val symbolRows = listOf(
+        listOf("1", "2", "3", "4", "5", "6", "7", "8", "9", "0"),
+        listOf("@", "#", "$", "%", "&", "*", "-", "+", "(", ")"),
+        listOf("!", "\"", "'", ":", ";", "/", "?", ".", ","),
+    )
 
     override fun onCreateInputView(): View {
         val root = LinearLayout(this).apply {
@@ -30,7 +49,7 @@ class VauletKeyboardService : InputMethodService() {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
             )
-            setBackgroundColor(getM3SurfaceColor())
+            setBackgroundColor(kbSurface())
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -42,189 +61,161 @@ class VauletKeyboardService : InputMethodService() {
         } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
             @Suppress("DEPRECATION")
             root.setOnApplyWindowInsetsListener { view, insets ->
-                val bottomPadding = insets.systemWindowInsetBottom
-                view.setPadding(0, 0, 0, bottomPadding)
+                view.setPadding(0, 0, 0, insets.systemWindowInsetBottom)
                 insets
             }
         }
 
         containerView = root
-        renderKeyboardContent()
+        rebuildKeyboard()
         return root
     }
 
     override fun onStartInputView(info: android.view.inputmethod.EditorInfo?, restarting: Boolean) {
         super.onStartInputView(info, restarting)
-        renderKeyboardContent()
+        shiftEnabled = false
+        symbolsMode = false
+        rebuildKeyboard()
+        refreshSuggestions()
     }
 
-    private fun renderKeyboardContent() {
+    override fun onUpdateSelection(
+        oldSelStart: Int,
+        oldSelEnd: Int,
+        newSelStart: Int,
+        newSelEnd: Int,
+        candidatesStart: Int,
+        candidatesEnd: Int,
+    ) {
+        super.onUpdateSelection(oldSelStart, oldSelEnd, newSelStart, newSelEnd, candidatesStart, candidatesEnd)
+        refreshSuggestions()
+    }
+
+    private fun rebuildKeyboard() {
         val root = containerView ?: return
         root.removeAllViews()
-        root.addView(buildKeyboardView())
-    }
 
-    private fun buildKeyboardView(): View {
-        val layout = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpToPx(8), dpToPx(8), dpToPx(8), dpToPx(8))
+        val status = TextView(this).apply {
+            textSize = 12f
+            setTextColor(kbMuted())
+            setPadding(dp(14), dp(8), dp(14), dp(4))
+        }
+        statusLabel = status
+        root.addView(status)
+
+        val suggestionsScroll = HorizontalScrollView(this).apply {
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dpToPx(240)
+                dp(44)
             )
+            isHorizontalScrollBarEnabled = false
         }
-
-        val headerRow = LinearLayout(this).apply {
+        val suggestions = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpToPx(8), dpToPx(2), dpToPx(8), dpToPx(6))
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        suggestionsRow = suggestions
+        suggestionsScroll.addView(suggestions)
+        root.addView(suggestionsScroll)
+
+        val keys = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(8))
         }
 
-        val sessionOk = SecurePinStore.isSessionUnlocked(this)
-        val headerTitle = TextView(this).apply {
-            text = if (sessionOk) "Vaulet Pinned Credentials" else "Vaulet Locked — unlock app first"
-            textSize = 13f
-            setTextColor(getM3PrimaryColor())
-            setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        val rows = if (symbolsMode) symbolRows else letterRows
+        rows.forEachIndexed { index, row ->
+            keys.addView(buildKeyRow(row, isBottomLetters = !symbolsMode && index == rows.lastIndex))
         }
+        keys.addView(buildBottomRow())
+        root.addView(keys)
 
-        val switchBtn = Button(this).apply {
-            text = "Switch"
-            textSize = 12f
-            setTextColor(getM3OnSurfaceColor())
-            setBackgroundColor(Color.TRANSPARENT)
-            setOnClickListener {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                    switchToNextInputMethod(false)
-                } else {
-                    @Suppress("DEPRECATION")
-                    switchToNextInputMethod(false)
-                }
-            }
-        }
+        updateStatus()
+        refreshSuggestions()
+    }
 
-        headerRow.addView(headerTitle)
-        headerRow.addView(switchBtn)
-        layout.addView(headerRow)
-
-        val items = if (sessionOk) getPinnedItems() else emptyList()
-        if (!sessionOk) {
-            val lockedTxt = TextView(this).apply {
-                text = "Unlock Vaulet with biometrics, then return here to insert pinned values."
-                textSize = 12f
-                setTextColor(getM3OnSurfaceVariantColor())
-                gravity = Gravity.CENTER
-                setPadding(dpToPx(16), dpToPx(12), dpToPx(16), dpToPx(12))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-            }
-            layout.addView(lockedTxt)
-        } else if (items.isEmpty()) {
-            val emptyTxt = TextView(this).apply {
-                text = "No credentials pinned. Pin credentials inside Vaulet app to paste them here."
-                textSize = 12f
-                setTextColor(getM3OnSurfaceVariantColor())
-                gravity = Gravity.CENTER
-                setPadding(dpToPx(16), dpToPx(12), dpToPx(16), dpToPx(12))
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-            }
-            layout.addView(emptyTxt)
-        } else {
-            val scroll = HorizontalScrollView(this).apply {
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    0,
-                    1f
-                )
-            }
-            val chipRow = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                gravity = Gravity.CENTER_VERTICAL
-                setPadding(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4))
-            }
-
-            for (item in items) {
-                val chip = Button(this).apply {
-                    text = item.label
-                    textSize = 13f
-                    setTextColor(getM3OnSurfaceColor())
-                    setTypeface(null, Typeface.BOLD)
-                    setPadding(dpToPx(14), dpToPx(8), dpToPx(14), dpToPx(8))
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        LinearLayout.LayoutParams.WRAP_CONTENT
-                    ).apply {
-                        setMargins(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4))
-                    }
-                    background = GradientDrawable().apply {
-                        shape = GradientDrawable.RECTANGLE
-                        cornerRadius = dpToPx(16).toFloat()
-                        setColor(getM3ContainerColor())
-                        setStroke(dpToPx(1), Color.parseColor("#49454F"))
-                    }
-                    setOnClickListener {
-                        requestAuthThenInsert(item)
-                    }
-                }
-                chipRow.addView(chip)
-            }
-            scroll.addView(chipRow)
-            layout.addView(scroll)
-        }
-
-        val keyRow = LinearLayout(this).apply {
+    private fun buildKeyRow(keys: List<String>, isBottomLetters: Boolean): LinearLayout {
+        return LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dpToPx(4), dpToPx(4), dpToPx(4), dpToPx(4))
-        }
-
-        val backspaceBtn = actionKey("Del") {
-            currentInputConnection?.deleteSurroundingText(1, 0)
-        }
-        val spaceBtn = actionKey("Space", weight = 2f) {
-            currentInputConnection?.commitText(" ", 1)
-        }
-        val enterBtn = actionKey("Enter", primary = true) {
-            currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
-            currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
-        }
-
-        keyRow.addView(backspaceBtn)
-        keyRow.addView(spaceBtn)
-        keyRow.addView(enterBtn)
-        layout.addView(keyRow)
-
-        return layout
-    }
-
-    private fun requestAuthThenInsert(item: PinnedItem) {
-        if (!SecurePinStore.isSessionUnlocked(this)) {
-            Toast.makeText(this, "Unlock Vaulet first", Toast.LENGTH_SHORT).show()
-            return
-        }
-        PinAuthActivity.pendingAction = {
-            val inputConn = currentInputConnection
-            if (inputConn != null) {
-                inputConn.commitText(item.value, 1)
-                Toast.makeText(this@VauletKeyboardService, "Inserted ${item.label}", Toast.LENGTH_SHORT).show()
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(48)
+            )
+            if (isBottomLetters) {
+                addView(specialKey("⇧", weight = 1.3f) {
+                    shiftEnabled = !shiftEnabled
+                    rebuildKeyboard()
+                })
+            }
+            for (key in keys) {
+                val label = if (!symbolsMode && shiftEnabled) key.uppercase() else key
+                addView(charKey(label, key))
+            }
+            if (isBottomLetters) {
+                addView(specialKey("⌫", weight = 1.3f) {
+                    currentInputConnection?.deleteSurroundingText(1, 0)
+                    refreshSuggestions()
+                })
             }
         }
-        val intent = Intent(this, PinAuthActivity::class.java).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            putExtra(PinAuthActivity.EXTRA_LABEL, item.label)
-        }
-        startActivity(intent)
     }
 
-    private fun actionKey(
+    private fun buildBottomRow(): LinearLayout {
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(50)
+            )
+            addView(specialKey(if (symbolsMode) "ABC" else "?123", weight = 1.4f) {
+                symbolsMode = !symbolsMode
+                shiftEnabled = false
+                rebuildKeyboard()
+            })
+            addView(specialKey(",", weight = 1f) {
+                commitChar(",")
+            })
+            addView(specialKey("space", weight = 4f) {
+                commitChar(" ")
+            })
+            addView(specialKey(".", weight = 1f) {
+                commitChar(".")
+            })
+            addView(specialKey("↵", weight = 1.4f, primary = true) {
+                currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER))
+                currentInputConnection?.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER))
+                refreshSuggestions()
+            })
+        }
+    }
+
+    private fun charKey(label: String, base: String): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 17f
+            setTextColor(kbOnSurface())
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
+            }
+            background = keyBg(kbKey())
+            setOnClickListener {
+                val out = if (!symbolsMode && shiftEnabled) base.uppercase() else base
+                commitChar(out)
+                if (shiftEnabled && !symbolsMode) {
+                    shiftEnabled = false
+                    rebuildKeyboard()
+                } else {
+                    refreshSuggestions()
+                }
+            }
+        }
+    }
+
+    private fun specialKey(
         label: String,
         weight: Float = 1f,
         primary: Boolean = false,
@@ -232,28 +223,142 @@ class VauletKeyboardService : InputMethodService() {
     ): Button {
         return Button(this).apply {
             text = label
-            textSize = 13f
-            setTextColor(if (primary) Color.WHITE else getM3OnSurfaceColor())
-            if (primary) setTypeface(null, Typeface.BOLD)
-            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, weight).apply {
-                setMargins(dpToPx(2), 0, dpToPx(2), 0)
+            textSize = if (label == "space") 14f else 15f
+            setTextColor(if (primary) Color.WHITE else kbOnSurface())
+            isAllCaps = false
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, weight).apply {
+                setMargins(dp(2), dp(3), dp(2), dp(3))
             }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.RECTANGLE
-                cornerRadius = dpToPx(12).toFloat()
-                setColor(if (primary) getM3PrimaryColor() else getM3ContainerColor())
-            }
+            background = keyBg(if (primary) kbAccent() else kbSpecial())
             setOnClickListener { onClick() }
         }
     }
 
-    private fun getPinnedItems(): List<PinnedItem> {
+    private fun commitChar(text: String) {
+        currentInputConnection?.commitText(text, 1)
+        refreshSuggestions()
+    }
+
+    private fun currentQuery(): String {
+        val before = currentInputConnection?.getTextBeforeCursor(80, 0)?.toString().orEmpty()
+        if (before.isEmpty()) return ""
+        val token = before.split(Regex("\\s+")).lastOrNull().orEmpty()
+        return token.trim()
+    }
+
+    private fun updateStatus() {
+        statusLabel?.text = when {
+            !KeyboardCredentialStore.hasPin(this) ->
+                "Set a keyboard PIN in Vaulet Settings"
+            else ->
+                "Type to search vault entries"
+        }
+    }
+
+    private fun refreshSuggestions() {
+        val row = suggestionsRow ?: return
+        row.removeAllViews()
+        updateStatus()
+
+        if (!KeyboardCredentialStore.hasPin(this)) {
+            row.addView(hintChip("Enable keyboard PIN in Settings"))
+            return
+        }
+
+        val query = currentQuery()
+        val items = getKeyboardItems()
+        if (items.isEmpty()) {
+            row.addView(hintChip("Open Vaulet once to sync entries"))
+            return
+        }
+
+        val matches = if (query.isEmpty()) {
+            emptyList()
+        } else {
+            items.filter {
+                it.label.contains(query, ignoreCase = true) ||
+                    it.value.contains(query, ignoreCase = true)
+            }.take(8)
+        }
+
+        if (query.isEmpty()) {
+            row.addView(hintChip("Keep typing…"))
+            return
+        }
+        if (matches.isEmpty()) {
+            row.addView(hintChip("No matches for \"$query\""))
+            return
+        }
+
+        for (item in matches) {
+            row.addView(suggestionChip(item, query))
+        }
+    }
+
+    private fun hintChip(text: String): TextView {
+        return TextView(this).apply {
+            this.text = text
+            textSize = 12f
+            setTextColor(kbMuted())
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+        }
+    }
+
+    private fun suggestionChip(item: PinnedItem, query: String): Button {
+        return Button(this).apply {
+            text = item.label
+            textSize = 13f
+            setTextColor(kbOnSurface())
+            isAllCaps = false
+            setTypeface(null, Typeface.BOLD)
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                setMargins(dp(4), 0, dp(4), 0)
+            }
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.RECTANGLE
+                cornerRadius = dp(18).toFloat()
+                setColor(kbKey())
+                setStroke(dp(1), Color.parseColor("#F5F5F0"))
+            }
+            setOnClickListener { requestAuthThenInsert(item, query) }
+        }
+    }
+
+    private fun requestAuthThenInsert(item: PinnedItem, query: String) {
+        if (!KeyboardCredentialStore.hasPin(this)) {
+            Toast.makeText(this, "Set up a keyboard PIN in Vaulet Settings", Toast.LENGTH_LONG).show()
+            return
+        }
+        val deleteLen = query.length
+        KeyboardPinActivity.pendingAction = {
+            val inputConn = currentInputConnection
+            if (inputConn != null) {
+                if (deleteLen > 0) {
+                    inputConn.deleteSurroundingText(deleteLen, 0)
+                }
+                inputConn.commitText(item.value, 1)
+                Toast.makeText(this@VauletKeyboardService, "Inserted ${item.label}", Toast.LENGTH_SHORT).show()
+            }
+            refreshSuggestions()
+        }
+        val intent = Intent(this, KeyboardPinActivity::class.java).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            putExtra(KeyboardPinActivity.EXTRA_LABEL, item.label)
+        }
+        startActivity(intent)
+    }
+
+    private fun getKeyboardItems(): List<PinnedItem> {
         val list = mutableListOf<PinnedItem>()
         try {
-            val array = JSONArray(SecurePinStore.loadPinsJson(this))
+            val array = JSONArray(KeyboardCredentialStore.loadCredentialsJson(this))
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
-                val label = obj.optString("label", "Vaulet Secret")
+                val label = obj.optString("label", "Vaulet")
                 val value = obj.optString("value", "")
                 if (value.isNotEmpty()) {
                     list.add(PinnedItem(label, value))
@@ -265,59 +370,18 @@ class VauletKeyboardService : InputMethodService() {
         return list
     }
 
-    private fun getM3PrimaryColor(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                getColor(android.R.color.system_accent1_300)
-            } catch (e: Exception) {
-                Color.parseColor("#6750A4")
-            }
-        } else {
-            Color.parseColor("#6750A4")
-        }
+    private fun keyBg(color: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.RECTANGLE
+        cornerRadius = dp(8).toFloat()
+        setColor(color)
     }
 
-    private fun getM3SurfaceColor(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                getColor(android.R.color.system_neutral1_900)
-            } catch (e: Exception) {
-                Color.parseColor("#1C1B1F")
-            }
-        } else {
-            Color.parseColor("#1C1B1F")
-        }
-    }
+    private fun kbSurface() = Color.parseColor("#121212")
+    private fun kbKey() = Color.parseColor("#2A2A2A")
+    private fun kbSpecial() = Color.parseColor("#1E1E1E")
+    private fun kbAccent() = Color.parseColor("#3A3A3A")
+    private fun kbOnSurface() = Color.parseColor("#F5F5F0")
+    private fun kbMuted() = Color.parseColor("#A8A89E")
 
-    private fun getM3ContainerColor(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                getColor(android.R.color.system_neutral1_800)
-            } catch (e: Exception) {
-                Color.parseColor("#2B2930")
-            }
-        } else {
-            Color.parseColor("#2B2930")
-        }
-    }
-
-    private fun getM3OnSurfaceColor(): Int {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                getColor(android.R.color.system_neutral1_10)
-            } catch (e: Exception) {
-                Color.WHITE
-            }
-        } else {
-            Color.WHITE
-        }
-    }
-
-    private fun getM3OnSurfaceVariantColor(): Int {
-        return Color.parseColor("#CAC4D0")
-    }
-
-    private fun dpToPx(dp: Int): Int {
-        return (dp * resources.displayMetrics.density).toInt()
-    }
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }

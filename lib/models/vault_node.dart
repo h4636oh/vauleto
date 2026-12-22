@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 /// Represents a value node in KeyVault.
 /// Enforces a maximum nesting depth of 2 (Depth 0: Root Key -> Depth 1 -> Depth 2).
 sealed class VaultNode {
@@ -35,9 +33,6 @@ sealed class VaultNode {
 
   /// Exports formatted YAML representation of this node.
   String toYamlString([int indent = 0]);
-
-  /// Exports formatted JSON representation of this node.
-  String toJsonString() => const JsonEncoder.withIndent('  ').convert(toJson());
 }
 
 /// Depth 1: Direct Scalar Text Value

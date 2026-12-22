@@ -1,11 +1,15 @@
 import 'dart:convert';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../services/document_scanner_service.dart';
+import '../services/entry_templates.dart';
+import '../widgets/entry_icon.dart';
 import '../widgets/media_viewer_dialog.dart';
 import '../widgets/motion.dart';
 import '../widgets/ocr_text_selector_dialog.dart';
@@ -16,12 +20,16 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   final VaultEntry? existingEntry;
   final bool isEmbedded;
   final VoidCallback? onSaveSuccess;
+  final bool startWithScan;
+  final bool startFromClipboard;
 
   const EntryEditorScreen({
     super.key,
     this.existingEntry,
     this.isEmbedded = false,
     this.onSaveSuccess,
+    this.startWithScan = false,
+    this.startFromClipboard = false,
   });
 
   @override
@@ -46,9 +54,16 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _contentController = TextEditingController();
+  final TextEditingController _tagsController = TextEditingController();
   final List<_LabeledField> _fields = [];
-  String? _attachedImageBase64;
+  final List<VaultAttachment> _attachments = [];
   bool _isScanning = false;
+  bool _isFavorite = false;
+  bool _isMarkdown = false;
+  String? _accentColor;
+  String? _iconName;
+  DateTime? _expiresAt;
+  DateTime? _remindAt;
   _EntryContentMode _mode = _EntryContentMode.simpleText;
 
   bool get _isEditing => widget.existingEntry != null;
@@ -56,11 +71,33 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   @override
   void initState() {
     super.initState();
-    if (widget.existingEntry != null) {
-      _titleController.text = widget.existingEntry!.rootKey;
-      _attachedImageBase64 = widget.existingEntry!.attachedImageBase64;
-      _loadPayload(widget.existingEntry!.payload);
+    final existing = widget.existingEntry;
+    if (existing != null) {
+      _titleController.text = existing.rootKey;
+      _attachments.addAll(existing.resolvedAttachments);
+      _isFavorite = existing.isFavorite;
+      _isMarkdown = existing.isMarkdown;
+      _accentColor = existing.accentColor;
+      _iconName = existing.iconName;
+      _tagsController.text = existing.tags.join(', ');
+      if (existing.expiresAt != null) {
+        _expiresAt = DateTime.fromMillisecondsSinceEpoch(existing.expiresAt!);
+      }
+      if (existing.remindAt != null) {
+        _remindAt = DateTime.fromMillisecondsSinceEpoch(existing.remindAt!);
+      }
+      _loadPayload(existing.payload);
     }
+    WidgetsBinding.instance.addPostFrameCallback((_) async {
+      if (!mounted) return;
+      if (widget.startFromClipboard) {
+        await _pasteFromClipboard();
+      } else if (widget.startWithScan && !_isEditing) {
+        _showScanOptionsModal();
+      } else if (!_isEditing && existing == null) {
+        // Offer templates once when creating blank embedded entries.
+      }
+    });
   }
 
   void _loadPayload(VaultNode node) {
@@ -73,10 +110,11 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     } else if (node is MapNode) {
       _mode = _EntryContentMode.multiFields;
       node.entries.forEach((key, child) {
+        final label = key.replaceAll('\u200b', '').trim().isEmpty ? '' : key;
         if (child is ChildScalarNode) {
-          _fields.add(_LabeledField(keyText: key, valueText: child.value));
+          _fields.add(_LabeledField(keyText: label, valueText: child.value));
         } else if (child is ChildListNode) {
-          _fields.add(_LabeledField(keyText: key, valueText: child.items.join('\n')));
+          _fields.add(_LabeledField(keyText: label, valueText: child.items.join('\n')));
         }
       });
       if (_fields.isEmpty) {
@@ -89,10 +127,19 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   void dispose() {
     _titleController.dispose();
     _contentController.dispose();
+    _tagsController.dispose();
     for (final field in _fields) {
       field.dispose();
     }
     super.dispose();
+  }
+
+  List<String> _parseTags() {
+    return _tagsController.text
+        .split(RegExp(r'[,#]+'))
+        .map((t) => t.trim())
+        .where((t) => t.isNotEmpty)
+        .toList();
   }
 
   void _setMode(_EntryContentMode mode) {
@@ -117,6 +164,53 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   void _addLabeledField() {
     VauletMotion.selectionHaptic();
     setState(() => _fields.add(_LabeledField()));
+  }
+
+  void _applyTemplate(EntryTemplate template) {
+    VauletMotion.selectionHaptic();
+    setState(() {
+      if (_titleController.text.trim().isEmpty) {
+        _titleController.text = template.suggestedTitle;
+      }
+      _isMarkdown = template.isMarkdown;
+      _iconName = template.iconName;
+      if (_tagsController.text.trim().isEmpty) {
+        _tagsController.text = template.tags.join(', ');
+      }
+      for (final field in _fields) {
+        field.dispose();
+      }
+      _fields.clear();
+      _contentController.clear();
+      _loadPayload(template.payload);
+    });
+  }
+
+  Future<void> _pasteFromClipboard() async {
+    final data = await Clipboard.getData(Clipboard.kTextPlain);
+    final text = data?.text?.trim();
+    if (text == null || text.isEmpty) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Clipboard is empty')),
+        );
+      }
+      return;
+    }
+    setState(() {
+      if (_titleController.text.trim().isEmpty) {
+        _titleController.text = 'Clipboard';
+      }
+      if (_mode == _EntryContentMode.simpleText) {
+        if (_contentController.text.trim().isEmpty) {
+          _contentController.text = text;
+        } else {
+          _contentController.text = '${_contentController.text.trim()}\n$text';
+        }
+      } else {
+        _fields.add(_LabeledField(keyText: 'Note', valueText: text));
+      }
+    });
   }
 
   InputDecoration _roundedDecoration({
@@ -172,61 +266,28 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                title,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
+              Text(title, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
               const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
+              Text(subtitle, style: theme.textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant)),
               const SizedBox(height: 20),
               ListTile(
-                leading: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colorScheme.primaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(Icons.camera_alt_rounded, color: colorScheme.onPrimaryContainer),
-                ),
+                leading: Icon(Icons.camera_alt_rounded, color: colorScheme.primary),
                 title: const Text('Take photo'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   onCamera();
                 },
               ),
-              const Divider(height: 12),
               ListTile(
-                leading: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colorScheme.secondaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(Icons.photo_library_rounded, color: colorScheme.onSecondaryContainer),
-                ),
+                leading: Icon(Icons.photo_library_rounded, color: colorScheme.primary),
                 title: const Text('Choose photo'),
                 onTap: () {
                   Navigator.of(ctx).pop();
                   onPhoto();
                 },
               ),
-              const Divider(height: 12),
               ListTile(
-                leading: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: colorScheme.tertiaryContainer,
-                    shape: BoxShape.circle,
-                  ),
-                  child: Icon(Icons.picture_as_pdf_rounded, color: colorScheme.onTertiaryContainer),
-                ),
+                leading: Icon(Icons.picture_as_pdf_rounded, color: colorScheme.primary),
                 title: const Text('Choose PDF'),
                 onTap: () {
                   Navigator.of(ctx).pop();
@@ -253,11 +314,24 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   void _showAttachOptionsModal() {
     _showMediaSheet(
       title: 'Attach file',
-      subtitle: 'Store a photo or PDF for later — no text extraction',
+      subtitle: 'Add a photo or PDF — keep existing attachments',
       onCamera: () => _handleAttach(DocumentScannerService.attachCameraPhoto),
       onPhoto: () => _handleAttach(DocumentScannerService.attachGalleryPhoto),
       onPdf: () => _handleAttach(DocumentScannerService.attachPdf),
     );
+  }
+
+  void _addAttachment(String dataBase64, {String? name}) {
+    setState(() {
+      _attachments.add(
+        VaultAttachment(
+          id: DateTime.now().microsecondsSinceEpoch.toString(),
+          dataBase64: dataBase64,
+          name: name,
+          createdAt: DateTime.now().millisecondsSinceEpoch,
+        ),
+      );
+    });
   }
 
   Future<void> _handleAttach(Future<AttachedMediaResult?> Function() attachAction) async {
@@ -269,19 +343,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         setState(() => _isScanning = false);
         return;
       }
-      setState(() {
-        _attachedImageBase64 = result.imageBase64;
-        if (_titleController.text.trim().isEmpty) {
-          _titleController.text = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
-        }
-      });
+      if (_titleController.text.trim().isEmpty) {
+        _titleController.text = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+      }
+      _addAttachment(result.imageBase64, name: result.sourceName);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Attach failed: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
+          SnackBar(content: Text('Attach failed: $e'), backgroundColor: Colors.redAccent),
         );
       }
     } finally {
@@ -291,11 +360,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
   Future<void> _handleDocumentScan(Future<ExtractedDocumentResult?> Function() scanAction) async {
     setState(() => _isScanning = true);
-
     try {
       final result = await scanAction();
       if (!mounted) return;
-
       if (result == null) {
         setState(() => _isScanning = false);
         ScaffoldMessenger.of(context).showSnackBar(
@@ -304,11 +371,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         return;
       }
 
-      final selectionResult = await OcrTextSelectorDialog.show(
-        context,
-        result: result,
-      );
-
+      final selectionResult = await OcrTextSelectorDialog.show(context, result: result);
       if (!mounted || selectionResult == null) {
         setState(() => _isScanning = false);
         return;
@@ -316,16 +379,21 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
       setState(() {
         if (selectionResult.imageBase64 != null) {
-          _attachedImageBase64 = selectionResult.imageBase64;
+          _attachments.add(
+            VaultAttachment(
+              id: DateTime.now().microsecondsSinceEpoch.toString(),
+              dataBase64: selectionResult.imageBase64!,
+              name: selectionResult.sourceName,
+              createdAt: DateTime.now().millisecondsSinceEpoch,
+            ),
+          );
         }
-
         final selectedLines = selectionResult.selectedLines;
         if (selectedLines.isNotEmpty) {
           if (_titleController.text.trim().isEmpty) {
             _titleController.text =
                 selectionResult.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
           }
-
           if (_mode == _EntryContentMode.multiFields) {
             _mergeScannedLinesIntoFields(selectedLines);
           } else {
@@ -341,10 +409,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Document error: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
+          SnackBar(content: Text('Document error: $e'), backgroundColor: Colors.redAccent),
         );
       }
     } finally {
@@ -368,9 +433,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       } else {
         final blank = _fields.where((f) => f.value.text.trim().isEmpty).toList();
         if (blank.isNotEmpty) {
-          if (blank.first.key.text.trim().isEmpty) {
-            blank.first.key.text = 'Note';
-          }
+          if (blank.first.key.text.trim().isEmpty) blank.first.key.text = 'Note';
           blank.first.value.text = line;
         } else {
           _fields.add(_LabeledField(keyText: 'Note', valueText: line));
@@ -382,15 +445,55 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   VaultNode _buildPayload() {
     if (_mode == _EntryContentMode.multiFields) {
       final labeled = <String, ChildNode>{};
+      final unlabeled = <String>[];
       for (final field in _fields) {
-        final key = field.key.text.trim();
         final value = field.value.text.trim();
-        if (key.isEmpty || value.isEmpty) continue;
+        if (value.isEmpty) continue;
+        final key = field.key.text.trim();
+        if (key.isEmpty) {
+          unlabeled.add(value);
+        } else {
+          labeled[key] = ChildScalarNode(value);
+        }
+      }
+      if (labeled.isEmpty) {
+        if (unlabeled.isEmpty) return const MapNode({});
+        if (unlabeled.length == 1) return ScalarNode(unlabeled.first);
+        return ListNode(unlabeled);
+      }
+      var zw = 0;
+      for (final value in unlabeled) {
+        zw += 1;
+        var key = zw == 1 ? '\u200b' : '\u200b$zw';
+        while (labeled.containsKey(key)) {
+          zw += 1;
+          key = '\u200b$zw';
+        }
         labeled[key] = ChildScalarNode(value);
       }
       return MapNode(labeled);
     }
-    return ScalarNode(_contentController.text.trim());
+    final text = _contentController.text.trim();
+    if (text.isEmpty) return const MapNode({});
+    return ScalarNode(text);
+  }
+
+  Future<void> _pickDate({required bool isExpiry}) async {
+    final initial = isExpiry ? (_expiresAt ?? DateTime.now()) : (_remindAt ?? DateTime.now());
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: initial,
+      firstDate: DateTime(2000),
+      lastDate: DateTime(2100),
+    );
+    if (picked == null || !mounted) return;
+    setState(() {
+      if (isExpiry) {
+        _expiresAt = DateTime(picked.year, picked.month, picked.day, 23, 59);
+      } else {
+        _remindAt = DateTime(picked.year, picked.month, picked.day, 9);
+      }
+    });
   }
 
   Future<void> _saveEntry() async {
@@ -409,13 +512,21 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
     final rootKey = _titleController.text.trim();
     final now = DateTime.now().millisecondsSinceEpoch;
+    final tags = _parseTags();
 
     if (widget.existingEntry == null) {
       final newEntry = VaultEntry(
         id: DateTime.now().microsecondsSinceEpoch.toString(),
         rootKey: rootKey,
         payload: payload,
-        attachedImageBase64: _attachedImageBase64,
+        attachments: List.of(_attachments),
+        tags: tags,
+        isFavorite: _isFavorite,
+        expiresAt: _expiresAt?.millisecondsSinceEpoch,
+        remindAt: _remindAt?.millisecondsSinceEpoch,
+        accentColor: _accentColor,
+        iconName: _iconName,
+        isMarkdown: _isMarkdown && _mode == _EntryContentMode.simpleText,
         createdAt: now,
         updatedAt: now,
       );
@@ -424,8 +535,19 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       final updatedEntry = widget.existingEntry!.copyWith(
         rootKey: rootKey,
         payload: payload,
-        attachedImageBase64: _attachedImageBase64,
-        clearAttachedImage: _attachedImageBase64 == null,
+        attachments: List.of(_attachments),
+        clearAttachments: _attachments.isEmpty,
+        tags: tags,
+        isFavorite: _isFavorite,
+        expiresAt: _expiresAt?.millisecondsSinceEpoch,
+        clearExpiresAt: _expiresAt == null,
+        remindAt: _remindAt?.millisecondsSinceEpoch,
+        clearRemindAt: _remindAt == null,
+        accentColor: _accentColor,
+        clearAccentColor: _accentColor == null,
+        iconName: _iconName,
+        clearIconName: _iconName == null,
+        isMarkdown: _isMarkdown && _mode == _EntryContentMode.simpleText,
         updatedAt: now,
       );
       await ref.read(vaultProvider.notifier).updateEntry(updatedEntry);
@@ -446,6 +568,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final dateFmt = DateFormat.yMMMd();
 
     return Scaffold(
       appBar: widget.isEmbedded
@@ -453,6 +576,11 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
           : AppBar(
               title: Text(_isEditing ? 'Edit' : 'New'),
               actions: [
+                IconButton(
+                  icon: Icon(_isFavorite ? Icons.star_rounded : Icons.star_outline_rounded),
+                  tooltip: _isFavorite ? 'Unfavorite' : 'Favorite',
+                  onPressed: () => setState(() => _isFavorite = !_isFavorite),
+                ),
                 IconButton(
                   icon: Icon(_isEditing ? Icons.check_rounded : Icons.add_rounded),
                   tooltip: _isEditing ? 'Update entry' : 'Create entry',
@@ -479,26 +607,43 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                     child: ListView(
                       padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
                       children: [
+                        if (!_isEditing) ...[
+                          Text(
+                            'Templates',
+                            style: theme.textTheme.labelLarge?.copyWith(color: colorScheme.primary),
+                          ),
+                          const SizedBox(height: 8),
+                          SizedBox(
+                            height: 40,
+                            child: ListView.separated(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: EntryTemplates.all.length,
+                              separatorBuilder: (_, __) => const SizedBox(width: 8),
+                              itemBuilder: (ctx, i) {
+                                final t = EntryTemplates.all[i];
+                                return ActionChip(
+                                  avatar: Icon(entryIconData(t.iconName), size: 16),
+                                  label: Text(t.label),
+                                  onPressed: () => _applyTemplate(t),
+                                );
+                              },
+                            ),
+                          ),
+                          const SizedBox(height: 12),
+                        ],
                         TextFormField(
                           controller: _titleController,
                           autofocus: !_isEditing,
                           textInputAction: TextInputAction.next,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                            fontWeight: FontWeight.w600,
-                          ),
-                          decoration: _roundedDecoration(
-                            colorScheme: colorScheme,
-                            hintText: 'Name',
-                          ),
+                          scrollPadding: EdgeInsets.zero,
+                          style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
+                          decoration: _roundedDecoration(colorScheme: colorScheme, hintText: 'Name'),
                           validator: (val) {
-                            if (val == null || val.trim().isEmpty) {
-                              return 'Name required';
-                            }
+                            if (val == null || val.trim().isEmpty) return 'Name required';
                             return null;
                           },
                         ),
                         const SizedBox(height: 12),
-
                         SizedBox(
                           width: double.infinity,
                           child: SegmentedButton<_EntryContentMode>(
@@ -518,19 +663,26 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                           ),
                         ),
                         const SizedBox(height: 12),
-
-                        if (_mode == _EntryContentMode.simpleText)
+                        if (_mode == _EntryContentMode.simpleText) ...[
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Markdown'),
+                            subtitle: const Text('Render formatting when viewing'),
+                            value: _isMarkdown,
+                            onChanged: (v) => setState(() => _isMarkdown = v),
+                          ),
                           TextField(
                             controller: _contentController,
                             minLines: 4,
                             maxLines: 12,
+                            scrollPadding: EdgeInsets.zero,
                             decoration: _roundedDecoration(
                               colorScheme: colorScheme,
-                              hintText: 'Text to save…',
+                              hintText: _isMarkdown ? '# Heading\n\nWrite markdown…' : 'Text to save…',
                               contentPadding: const EdgeInsets.all(16),
                             ),
-                          )
-                        else ...[
+                          ),
+                        ] else ...[
                           ..._fields.asMap().entries.map((e) {
                             final idx = e.key;
                             final field = e.value;
@@ -543,6 +695,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                     flex: 2,
                                     child: TextField(
                                       controller: field.key,
+                                      scrollPadding: EdgeInsets.zero,
                                       decoration: _roundedDecoration(
                                         colorScheme: colorScheme,
                                         hintText: 'Label',
@@ -558,6 +711,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                     flex: 3,
                                     child: TextField(
                                       controller: field.value,
+                                      scrollPadding: EdgeInsets.zero,
                                       decoration: _roundedDecoration(
                                         colorScheme: colorScheme,
                                         hintText: 'Value',
@@ -574,9 +728,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                     onPressed: () {
                                       setState(() {
                                         _fields.removeAt(idx).dispose();
-                                        if (_fields.isEmpty) {
-                                          _fields.add(_LabeledField());
-                                        }
+                                        if (_fields.isEmpty) _fields.add(_LabeledField());
                                       });
                                     },
                                   ),
@@ -593,12 +745,116 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                             ),
                           ),
                         ],
-
-                        if (_attachedImageBase64 != null) ...[
-                          const SizedBox(height: 12),
-                          _buildAttachedPreviewCard(context),
+                        const SizedBox(height: 12),
+                        TextField(
+                          controller: _tagsController,
+                          scrollPadding: EdgeInsets.zero,
+                          decoration: _roundedDecoration(
+                            colorScheme: colorScheme,
+                            hintText: 'Tags (comma separated)',
+                          ),
+                        ),
+                        const SizedBox(height: 12),
+                        Text('Icon', style: theme.textTheme.labelLarge),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: kEntryIconNames.map((name) {
+                            final selected = _iconName == name;
+                            return ChoiceChip(
+                              selected: selected,
+                              label: Icon(entryIconData(name), size: 18),
+                              onSelected: (_) => setState(() => _iconName = selected ? null : name),
+                            );
+                          }).toList(),
+                        ),
+                        const SizedBox(height: 12),
+                        Text('Accent', style: theme.textTheme.labelLarge),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          spacing: 8,
+                          runSpacing: 8,
+                          children: [
+                            ChoiceChip(
+                              selected: _accentColor == null,
+                              label: const Text('None'),
+                              onSelected: (_) => setState(() => _accentColor = null),
+                            ),
+                            ...kEntryAccentPresets.map((hex) {
+                              final color = parseAccentColor(hex)!;
+                              final selected = _accentColor == hex;
+                              return ChoiceChip(
+                                selected: selected,
+                                label: Container(
+                                  width: 16,
+                                  height: 16,
+                                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+                                ),
+                                onSelected: (_) => setState(() => _accentColor = selected ? null : hex),
+                              );
+                            }),
+                          ],
+                        ),
+                        const SizedBox(height: 12),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.event_rounded),
+                          title: Text(
+                            _expiresAt == null ? 'Expiry date' : 'Expires ${dateFmt.format(_expiresAt!)}',
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_expiresAt != null)
+                                IconButton(
+                                  icon: const Icon(Icons.clear_rounded),
+                                  onPressed: () => setState(() => _expiresAt = null),
+                                ),
+                              IconButton(
+                                icon: const Icon(Icons.edit_calendar_rounded),
+                                onPressed: () => _pickDate(isExpiry: true),
+                              ),
+                            ],
+                          ),
+                        ),
+                        ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.alarm_rounded),
+                          title: Text(
+                            _remindAt == null ? 'Reminder date' : 'Remind ${dateFmt.format(_remindAt!)}',
+                          ),
+                          trailing: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              if (_remindAt != null)
+                                IconButton(
+                                  icon: const Icon(Icons.clear_rounded),
+                                  onPressed: () => setState(() => _remindAt = null),
+                                ),
+                              IconButton(
+                                icon: const Icon(Icons.edit_calendar_rounded),
+                                onPressed: () => _pickDate(isExpiry: false),
+                              ),
+                            ],
+                          ),
+                        ),
+                        if (widget.isEmbedded)
+                          SwitchListTile(
+                            contentPadding: EdgeInsets.zero,
+                            title: const Text('Favorite'),
+                            value: _isFavorite,
+                            onChanged: (v) => setState(() => _isFavorite = v),
+                          ),
+                        if (_attachments.isNotEmpty) ...[
+                          const SizedBox(height: 8),
+                          ..._attachments.asMap().entries.map((e) {
+                            return Padding(
+                              padding: const EdgeInsets.only(bottom: 10),
+                              child: _buildAttachedPreviewCard(context, e.key, e.value),
+                            );
+                          }),
                         ],
-
                         const SizedBox(height: 8),
                         Wrap(
                           spacing: 8,
@@ -611,8 +867,13 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                             ),
                             ActionChip(
                               avatar: Icon(LucideIcons.paperclip, size: 18, color: colorScheme.primary),
-                              label: Text(_attachedImageBase64 == null ? 'Attach' : 'Replace'),
+                              label: Text(_attachments.isEmpty ? 'Attach' : 'Add attachment'),
                               onPressed: _showAttachOptionsModal,
+                            ),
+                            ActionChip(
+                              avatar: Icon(Icons.content_paste_rounded, size: 18, color: colorScheme.primary),
+                              label: const Text('Clipboard'),
+                              onPressed: _pasteFromClipboard,
                             ),
                           ],
                         ),
@@ -624,9 +885,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                     decoration: BoxDecoration(
                       color: colorScheme.surface,
                       border: Border(
-                        top: BorderSide(
-                          color: colorScheme.outlineVariant.withValues(alpha: 0.5),
-                        ),
+                        top: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
                       ),
                     ),
                     child: SafeArea(
@@ -634,15 +893,11 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                       child: SizedBox(
                         width: double.infinity,
                         child: FilledButton.icon(
-                          icon: Icon(
-                            _isEditing ? Icons.check_rounded : Icons.add_rounded,
-                          ),
+                          icon: Icon(_isEditing ? Icons.check_rounded : Icons.add_rounded),
                           label: Text(_isEditing ? 'Update entry' : 'Create entry'),
                           style: FilledButton.styleFrom(
                             padding: const EdgeInsets.symmetric(vertical: 16),
-                            shape: RoundedRectangleBorder(
-                              borderRadius: BorderRadius.circular(16),
-                            ),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
                           ),
                           onPressed: _saveEntry,
                         ),
@@ -655,11 +910,11 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     );
   }
 
-  Widget _buildAttachedPreviewCard(BuildContext context) {
+  Widget _buildAttachedPreviewCard(BuildContext context, int index, VaultAttachment attachment) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final imageBase64 = _attachedImageBase64!;
-    final isPdf = imageBase64.startsWith('data:application/pdf');
+    final imageBase64 = attachment.dataBase64;
+    final isPdf = attachment.isPdf;
 
     Widget mediaWidget;
     if (isPdf) {
@@ -672,7 +927,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             Icon(Icons.picture_as_pdf_rounded, color: colorScheme.error, size: 32),
             const SizedBox(width: 8),
             Text(
-              'PDF attached',
+              attachment.name ?? 'PDF attached',
               style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
             ),
           ],
@@ -715,7 +970,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                     backgroundColor: Colors.black54,
                     foregroundColor: Colors.white,
                   ),
-                  onPressed: () => setState(() => _attachedImageBase64 = null),
+                  onPressed: () => setState(() => _attachments.removeAt(index)),
                 ),
               ),
             ],
@@ -723,22 +978,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             child: Row(
-              mainAxisAlignment: MainAxisAlignment.spaceBetween,
               children: [
+                Icon(Icons.lock_outlined, size: 14, color: colorScheme.primary),
+                const SizedBox(width: 4),
                 Expanded(
-                  child: Row(
-                    children: [
-                      Icon(Icons.lock_outlined, size: 14, color: colorScheme.primary),
-                      const SizedBox(width: 4),
-                      Expanded(
-                        child: Text(
-                          isPdf ? 'Encrypted PDF' : 'Encrypted photo',
-                          overflow: TextOverflow.ellipsis,
-                          textAlign: TextAlign.start,
-                          style: theme.textTheme.labelSmall?.copyWith(color: colorScheme.primary),
-                        ),
-                      ),
-                    ],
+                  child: Text(
+                    isPdf ? 'Encrypted PDF' : 'Encrypted photo',
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.labelSmall?.copyWith(color: colorScheme.primary),
                   ),
                 ),
                 TextButton.icon(
@@ -747,7 +994,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                   onPressed: () {
                     MediaViewerDialog.show(
                       context,
-                      imageBase64: _attachedImageBase64!,
+                      imageBase64: imageBase64,
                       title: _titleController.text.isEmpty ? 'Attachment' : _titleController.text,
                     );
                   },

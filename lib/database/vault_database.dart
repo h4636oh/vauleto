@@ -35,14 +35,27 @@ class VaultDatabase {
     );
   }
 
+  static Map<String, dynamic> _packageMap(VaultEntry entry) {
+    return {
+      'payload': entry.payload.toJson(),
+      if (entry.resolvedAttachments.isNotEmpty)
+        'attachments': entry.resolvedAttachments.map((a) => a.toJson()).toList(),
+      // Legacy single-attachment key for older readers / backups.
+      if (entry.attachedImageBase64 != null) 'attachedImageBase64': entry.attachedImageBase64,
+      if (entry.tags.isNotEmpty) 'tags': entry.tags,
+      'isFavorite': entry.isFavorite,
+      if (entry.expiresAt != null) 'expiresAt': entry.expiresAt,
+      if (entry.remindAt != null) 'remindAt': entry.remindAt,
+      if (entry.accentColor != null) 'accentColor': entry.accentColor,
+      if (entry.iconName != null) 'iconName': entry.iconName,
+      'isMarkdown': entry.isMarkdown,
+    };
+  }
+
   /// Inserts a new VaultEntry by encrypting its payload and attached media using AES-256-GCM.
   static Future<void> insertEntry(VaultEntry entry) async {
     final db = await instance;
-    final Map<String, dynamic> packageMap = {
-      'payload': entry.payload.toJson(),
-      if (entry.attachedImageBase64 != null) 'attachedImageBase64': entry.attachedImageBase64,
-    };
-    final jsonPayload = jsonEncode(packageMap);
+    final jsonPayload = jsonEncode(_packageMap(entry));
     final encryptedPayload = await CryptoService.encryptString(jsonPayload);
     final pinnedJson = _encodePinnedTargets(entry);
 
@@ -63,11 +76,7 @@ class VaultDatabase {
   /// Updates an existing VaultEntry by encrypting the updated payload and media.
   static Future<void> updateEntry(VaultEntry entry) async {
     final db = await instance;
-    final Map<String, dynamic> packageMap = {
-      'payload': entry.payload.toJson(),
-      if (entry.attachedImageBase64 != null) 'attachedImageBase64': entry.attachedImageBase64,
-    };
-    final jsonPayload = jsonEncode(packageMap);
+    final jsonPayload = jsonEncode(_packageMap(entry));
     final encryptedPayload = await CryptoService.encryptString(jsonPayload);
     final pinnedJson = _encodePinnedTargets(entry);
 
@@ -100,7 +109,6 @@ class VaultDatabase {
             .toList();
       }
       if (decoded is Map<String, dynamic>) {
-        // Legacy single-object format
         return [PinnedTarget.fromJson(decoded)];
       }
     } catch (_) {}
@@ -126,13 +134,9 @@ class VaultDatabase {
         final decoded = jsonDecode(decryptedJson) as Map<String, dynamic>;
 
         Map<String, dynamic> payloadMap;
-        String? attachedImageBase64;
-
         if (decoded.containsKey('payload')) {
           payloadMap = decoded['payload'] as Map<String, dynamic>;
-          attachedImageBase64 = decoded['attachedImageBase64'] as String?;
         } else {
-          // Backward compatibility for existing records stored directly as payload JSON
           payloadMap = decoded;
         }
 
@@ -142,7 +146,16 @@ class VaultDatabase {
           'id': map['id'],
           'rootKey': map['root_key'],
           'payload': payloadMap,
-          'attachedImageBase64': attachedImageBase64,
+          if (decoded['attachments'] != null) 'attachments': decoded['attachments'],
+          if (decoded['attachedImageBase64'] != null)
+            'attachedImageBase64': decoded['attachedImageBase64'],
+          if (decoded['tags'] != null) 'tags': decoded['tags'],
+          'isFavorite': decoded['isFavorite'] ?? false,
+          if (decoded['expiresAt'] != null) 'expiresAt': decoded['expiresAt'],
+          if (decoded['remindAt'] != null) 'remindAt': decoded['remindAt'],
+          if (decoded['accentColor'] != null) 'accentColor': decoded['accentColor'],
+          if (decoded['iconName'] != null) 'iconName': decoded['iconName'],
+          'isMarkdown': decoded['isMarkdown'] ?? false,
           if (pinnedTargets.isNotEmpty)
             'pinnedTileTargets': pinnedTargets.map((t) => t.toJson()).toList(),
           'createdAt': map['created_at'],
