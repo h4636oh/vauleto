@@ -5,7 +5,7 @@ class AppTheme {
   static ThemeData lightTheme(ColorScheme? dynamicLightScheme) {
     final colorScheme = dynamicLightScheme ??
         ColorScheme.fromSeed(
-          seedColor: const Color(0xFF6750A4),
+          seedColor: const Color(0xFFFA6E5A),
           brightness: Brightness.light,
         );
 
@@ -36,7 +36,7 @@ class AppTheme {
   static ThemeData darkTheme(ColorScheme? dynamicDarkScheme) {
     final colorScheme = dynamicDarkScheme ??
         ColorScheme.fromSeed(
-          seedColor: const Color(0xFFD0BCFF),
+          seedColor: const Color(0xFFFA6E5A),
           brightness: Brightness.dark,
         );
 
