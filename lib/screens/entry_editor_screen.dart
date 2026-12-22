@@ -8,7 +8,11 @@ import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../services/document_scanner_service.dart';
 import '../services/entry_templates.dart';
+import '../services/field_detector.dart';
+import '../security/native_bridge.dart';
+import '../widgets/detected_fields_sheet.dart';
 import '../widgets/entry_icon.dart';
+import '../widgets/icon_colour_picker.dart';
 import '../widgets/media_viewer_dialog.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/motion.dart';
@@ -26,6 +30,9 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   /// Pre-fills fields for a document type picked from the home "Add" sheet.
   final EntryTemplate? initialTemplate;
 
+  /// OCR result shared into the app; reviewed like a fresh scan.
+  final ExtractedDocumentResult? initialScan;
+
   const EntryEditorScreen({
     super.key,
     this.existingEntry,
@@ -34,6 +41,7 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
     this.startWithScan = false,
     this.startFromClipboard = false,
     this.initialTemplate,
+    this.initialScan,
   });
 
   @override
@@ -102,6 +110,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       if (!mounted) return;
       if (widget.startFromClipboard) {
         await _pasteFromClipboard();
+      } else if (widget.initialScan != null) {
+        await _processScanResult(widget.initialScan!);
       } else if (widget.startWithScan && !_isEditing) {
         _showScanOptionsModal();
       } else if (!_isEditing && existing == null) {
@@ -418,66 +428,145 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       final result = await scanAction();
       if (!mounted) return;
       if (result == null) {
-        setState(() => _isScanning = false);
         ScaffoldMessenger.of(context).showSnackBar(
           const SnackBar(content: Text('Cancelled or nothing found')),
         );
         return;
       }
-
-      final selectionResult = await OcrTextSelectorDialog.show(
-        context,
-        result: result,
-      );
-      if (!mounted || selectionResult == null) {
-        setState(() => _isScanning = false);
-        return;
-      }
-
-      setState(() {
-        if (selectionResult.imageBase64 != null) {
-          _attachments.add(
-            VaultAttachment(
-              id: DateTime.now().microsecondsSinceEpoch.toString(),
-              dataBase64: selectionResult.imageBase64!,
-              name: selectionResult.sourceName,
-              createdAt: DateTime.now().millisecondsSinceEpoch,
-            ),
-          );
-        }
-        final selectedLines = selectionResult.selectedLines;
-        if (selectedLines.isNotEmpty) {
-          if (_titleController.text.trim().isEmpty) {
-            _titleController.text = selectionResult.sourceName.replaceAll(
-              RegExp(r'\.[^.]+$'),
-              '',
-            );
-          }
-          if (_mode == _EntryContentMode.multiFields) {
-            _mergeScannedLinesIntoFields(selectedLines);
-          } else {
-            final text = selectedLines.join('\n');
-            if (_contentController.text.trim().isEmpty) {
-              _contentController.text = text;
-            } else {
-              _contentController.text =
-                  '${_contentController.text.trim()}\n$text';
-            }
-          }
-        }
-      });
+      await _processScanResult(result);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Document error: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
+          SnackBar(content: Text('Document error: $e'), backgroundColor: Colors.redAccent),
         );
       }
     } finally {
       if (mounted) setState(() => _isScanning = false);
     }
+  }
+
+  void _keepScannedFile(String? data, String name) {
+    if (data == null) return;
+    if (_attachments.any((a) => a.dataBase64 == data)) return;
+    _attachments.add(
+      VaultAttachment(
+        id: DateTime.now().microsecondsSinceEpoch.toString(),
+        dataBase64: data,
+        name: name,
+        createdAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+    );
+  }
+
+  /// Smart path: detect fields and let the user confirm; manual line picker
+  /// when nothing is recognised or the user prefers it.
+  Future<void> _processScanResult(ExtractedDocumentResult result) async {
+    final detection = FieldDetector.detect(result.extractedLines);
+    final baseName = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+    final title = _titleController.text.trim();
+    final genericTitle = title.isEmpty ||
+        title == baseName ||
+        EntryTemplates.all.any((t) => t.suggestedTitle == title);
+
+    if (!detection.isEmpty) {
+      final choice = await DetectedFieldsSheet.show(
+        context,
+        result: detection,
+        offerTitle: genericTitle && detection.suggestedTitle != null && detection.suggestedTitle != title,
+        offerExpiry: _expiresAt == null,
+      );
+      if (!mounted) return;
+      if (choice == null) {
+        setState(() => _keepScannedFile(result.imageBase64, result.sourceName));
+        return;
+      }
+      if (!choice.pickLines) {
+        _applyDetection(detection, choice, result);
+        return;
+      }
+    }
+
+    final selectionResult = await OcrTextSelectorDialog.show(context, result: result);
+    if (!mounted || selectionResult == null) return;
+    setState(() {
+      _keepScannedFile(selectionResult.imageBase64, selectionResult.sourceName);
+      final selectedLines = selectionResult.selectedLines;
+      if (selectedLines.isEmpty) return;
+      if (_titleController.text.trim().isEmpty) _titleController.text = baseName;
+      if (_mode == _EntryContentMode.multiFields) {
+        _mergeScannedLinesIntoFields(selectedLines);
+      } else {
+        final text = selectedLines.join('\n');
+        _contentController.text = _contentController.text.trim().isEmpty
+            ? text
+            : '${_contentController.text.trim()}\n$text';
+      }
+    });
+  }
+
+  void _applyDetection(DetectionResult detection, DetectionChoice choice, ExtractedDocumentResult result) {
+    VauletMotion.lightHaptic();
+    setState(() {
+      _keepScannedFile(result.imageBase64, result.sourceName);
+
+      final hasValues = _fields.any((f) => f.value.text.trim().isNotEmpty) ||
+          _contentController.text.trim().isNotEmpty;
+      final template = EntryTemplates.all.where((t) => t.id == detection.documentType).firstOrNull;
+      if (!hasValues && template != null && !_isEditing && widget.initialTemplate == null) {
+        _mode = _EntryContentMode.multiFields;
+        _applyTemplateFields(template);
+      } else if (_mode != _EntryContentMode.multiFields) {
+        // Notes keep their text; detected fields go below as lines.
+        final lines = choice.fields.map((f) => '${f.label}: ${f.value}').join('\n');
+        if (lines.isNotEmpty) {
+          _contentController.text = [_contentController.text.trim(), lines].where((t) => t.isNotEmpty).join('\n');
+        }
+      }
+
+      if (choice.useTitle && detection.suggestedTitle != null) {
+        _titleController.text = detection.suggestedTitle!;
+      } else if (_titleController.text.trim().isEmpty) {
+        _titleController.text = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+      }
+      if (choice.useExpiry && detection.expiry != null) {
+        final e = detection.expiry!;
+        _expiresAt = DateTime(e.year, e.month, e.day, 23, 59);
+        NativeBridge.requestNotificationPermission();
+      }
+
+      if (_mode == _EntryContentMode.multiFields) {
+        for (final f in choice.fields) {
+          _fillOrAdd(f);
+        }
+        // Drop rows the user never touched.
+        final blanks = _fields.where((f) => f.key.text.trim().isEmpty && f.value.text.trim().isEmpty).toList();
+        for (final b in blanks) {
+          if (_fields.length > 1) {
+            _fields.remove(b);
+            b.dispose();
+          }
+        }
+      }
+    });
+    final n = choice.fields.length;
+    if (n > 0) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Added $n ${n == 1 ? 'field' : 'fields'} from the scan')),
+      );
+    }
+  }
+
+  void _fillOrAdd(DetectedField f) {
+    bool sameLabel(_LabeledField x, String label) => x.key.text.trim().toLowerCase() == label.toLowerCase();
+    for (final label in [...f.templateLabels, f.label]) {
+      final slot = _fields.where((x) => sameLabel(x, label) && x.value.text.trim().isEmpty).firstOrNull;
+      if (slot != null) {
+        slot.value.text = f.value;
+        return;
+      }
+    }
+    if (_fields.any((x) => x.value.text.trim() == f.value)) return;
+    _fields.add(_LabeledField(keyText: f.label, valueText: f.value));
   }
 
   void _mergeScannedLinesIntoFields(List<String> lines) {
@@ -563,6 +652,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         _remindAt = DateTime(picked.year, picked.month, picked.day, 9);
       }
     });
+    // Ask once a date matters; Android shows the prompt only if needed.
+    NativeBridge.requestNotificationPermission();
   }
 
   Future<void> _saveEntry() async {
@@ -638,81 +729,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   Future<void> _pickIconAndColour() async {
     await VauletMotion.selectionHaptic();
     if (!mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          final theme = Theme.of(ctx);
-          final cs = theme.colorScheme;
-          final accent = parseAccentColor(_accentColor) ?? cs.primary;
-          void update(VoidCallback fn) {
-            VauletMotion.selectionHaptic();
-            setState(fn);
-            setSheet(() {});
-          }
-
-          return SafeArea(
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Icon',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  GridView.count(
-                    crossAxisCount: 6,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    children: [
-                      for (final name in kEntryIconNames)
-                        _SelectableTile(
-                          selected: (_iconName ?? 'wallet') == name,
-                          color: accent,
-                          onTap: () => update(() => _iconName = name),
-                          child: Icon(entryIconData(name), size: 22),
-                        ),
-                    ],
-                  ),
-                  const SizedBox(height: 20),
-                  Text(
-                    'Colour',
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      fontWeight: FontWeight.w700,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Wrap(
-                    spacing: 10,
-                    runSpacing: 10,
-                    children: [
-                      _ColourDot(
-                        color: cs.primary,
-                        selected: _accentColor == null,
-                        onTap: () => update(() => _accentColor = null),
-                      ),
-                      for (final hex in kEntryAccentPresets)
-                        _ColourDot(
-                          color: parseAccentColor(hex)!,
-                          selected: _accentColor == hex,
-                          onTap: () => update(() => _accentColor = hex),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
+    await IconColourPicker.show(
+      context,
+      iconName: _iconName,
+      accentHex: _accentColor,
+      onChanged: (icon, hex) => setState(() {
+        _iconName = icon;
+        _accentColor = hex;
+      }),
     );
   }
 
@@ -920,12 +944,16 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                               ),
                             ),
                             Positioned(
-                              right: 4,
-                              bottom: 4,
-                              child: Icon(
-                                Icons.expand_more_rounded,
-                                size: 14,
-                                color: accent,
+                              right: 3,
+                              bottom: 3,
+                              child: Container(
+                                padding: const EdgeInsets.all(3),
+                                decoration: BoxDecoration(
+                                  color: accent,
+                                  shape: BoxShape.circle,
+                                  border: Border.all(color: cs.surface, width: 1.5),
+                                ),
+                                child: const Icon(Icons.edit_rounded, size: 10, color: Colors.white),
                               ),
                             ),
                           ],
@@ -1368,80 +1396,4 @@ class _AddTile extends StatelessWidget {
   }
 }
 
-class _SelectableTile extends StatelessWidget {
-  final bool selected;
-  final Color color;
-  final VoidCallback onTap;
-  final Widget child;
-  const _SelectableTile({
-    required this.selected,
-    required this.color,
-    required this.onTap,
-    required this.child,
-  });
 
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return AnimatedContainer(
-      duration: VauletMotion.fast,
-      curve: Curves.easeOutCubic,
-      decoration: BoxDecoration(
-        color: selected
-            ? color.withValues(alpha: 0.18)
-            : cs.surfaceContainerHigh,
-        borderRadius: BorderRadius.circular(selected ? 14 : 22),
-        border: Border.all(
-          color: selected ? color : Colors.transparent,
-          width: 1.5,
-        ),
-      ),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: onTap,
-        child: IconTheme(
-          data: IconThemeData(color: selected ? color : cs.onSurfaceVariant),
-          child: Center(child: child),
-        ),
-      ),
-    );
-  }
-}
-
-class _ColourDot extends StatelessWidget {
-  final Color color;
-  final bool selected;
-  final VoidCallback onTap;
-  const _ColourDot({
-    required this.color,
-    required this.selected,
-    required this.onTap,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return GestureDetector(
-      onTap: onTap,
-      child: AnimatedContainer(
-        duration: VauletMotion.fast,
-        curve: Curves.easeOutCubic,
-        width: 36,
-        height: 36,
-        padding: EdgeInsets.all(selected ? 4 : 0),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(
-            color: selected ? color : Colors.transparent,
-            width: 2,
-          ),
-        ),
-        child: Container(
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-          child: selected
-              ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
-              : null,
-        ),
-      ),
-    );
-  }
-}

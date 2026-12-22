@@ -137,6 +137,7 @@ class VaultNotifier extends StateNotifier<VaultState> {
       state = state.copyWith(entries: list, isLoading: false);
       await NativeBridge.updateAllPinnedTargets(list);
       await NativeBridge.syncKeyboardCredentials(list);
+      await NativeBridge.syncReminders(list);
       await _syncWidgetFavorites(list);
     } catch (e) {
       state = state.copyWith(

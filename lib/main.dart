@@ -1,4 +1,6 @@
+import 'dart:math' as math;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'lifecycle/app_lifecycle_manager.dart';
@@ -8,6 +10,7 @@ import 'theme/app_theme.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   runApp(
     const ProviderScope(
       child: KeyVaultApp(),
@@ -33,10 +36,54 @@ class KeyVaultApp extends ConsumerWidget {
             theme: AppTheme.lightTheme(lightDynamic),
             darkTheme: AppTheme.darkTheme(darkDynamic),
             themeMode: ThemeMode.system,
+            builder: (context, child) => _SolidNavigationBar(child: child!),
             home: const VaultHomeScreen(),
           ),
         );
       },
+    );
+  }
+}
+
+/// Keeps app content above the system navigation bar and paints the bar in
+/// the app background colour, instead of drawing content underneath it.
+class _SolidNavigationBar extends StatelessWidget {
+  final Widget child;
+  const _SolidNavigationBar({required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final dark = theme.brightness == Brightness.dark;
+    final mq = MediaQuery.of(context);
+    final navBar = mq.viewPadding.bottom;
+    final style = SystemUiOverlayStyle(
+      statusBarColor: Colors.transparent,
+      statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+      statusBarBrightness: dark ? Brightness.dark : Brightness.light,
+      systemNavigationBarColor: theme.scaffoldBackgroundColor,
+      systemNavigationBarDividerColor: Colors.transparent,
+      systemNavigationBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+      systemNavigationBarContrastEnforced: false,
+    );
+    return AnnotatedRegion<SystemUiOverlayStyle>(
+      value: style,
+      child: ColoredBox(
+        color: theme.scaffoldBackgroundColor,
+        child: Padding(
+          padding: EdgeInsets.only(bottom: navBar),
+          child: MediaQuery(
+            data: mq.copyWith(
+              padding: mq.padding.copyWith(bottom: 0),
+              viewPadding: mq.viewPadding.copyWith(bottom: 0),
+              // The keyboard covers the bar too; only the part above it counts.
+              viewInsets: mq.viewInsets.copyWith(bottom: math.max(0, mq.viewInsets.bottom - navBar)),
+              systemGestureInsets: mq.systemGestureInsets,
+            ),
+            child: child,
+          ),
+        ),
+      ),
     );
   }
 }

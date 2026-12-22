@@ -133,6 +133,18 @@ class MainActivity : FlutterFragmentActivity() {
                     KeyboardCredentialStore.saveCredentialsJson(this, credentialsJson)
                     result.success(true)
                 }
+                "syncReminders" -> {
+                    ReminderWorker.sync(this, call.argument<String>("json") ?: "[]")
+                    result.success(true)
+                }
+                "requestNotificationPermission" -> {
+                    if (!ReminderWorker.canNotify(this) && android.os.Build.VERSION.SDK_INT >= 33) {
+                        androidx.core.app.ActivityCompat.requestPermissions(
+                            this, arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 77,
+                        )
+                    }
+                    result.success(ReminderWorker.canNotify(this))
+                }
                 "isAutofillEnabled" -> {
                     result.success(isAutofillEnabled())
                 }

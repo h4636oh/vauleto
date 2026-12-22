@@ -48,6 +48,29 @@ class NativeBridge {
     } on PlatformException catch (_) {}
   }
 
+  /// Names and dates of documents with an expiry or reminder, for the
+  /// daily notification check.
+  static Future<void> syncReminders(List<VaultEntry> entries) async {
+    try {
+      final items = [
+        for (final e in entries)
+          if (e.expiresAt != null || e.remindAt != null)
+            {'id': e.id, 'title': e.rootKey, 'expiresAt': e.expiresAt, 'remindAt': e.remindAt},
+      ];
+      await _channel.invokeMethod('syncReminders', {'json': jsonEncode(items)});
+    } on PlatformException catch (_) {}
+  }
+
+  /// Asks for notification permission (Android 13+). Returns whether granted
+  /// at the time of the call.
+  static Future<bool> requestNotificationPermission() async {
+    try {
+      return await _channel.invokeMethod<bool>('requestNotificationPermission') ?? false;
+    } on PlatformException catch (_) {
+      return false;
+    }
+  }
+
   /// Gates Quick Settings tile until the Flutter vault session is unlocked.
   static Future<void> setVaultSessionUnlocked(bool unlocked) async {
     try {

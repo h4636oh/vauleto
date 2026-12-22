@@ -10,7 +10,9 @@ void main() {
       ),
     );
 
-    expect(find.text('Vaulet is Locked'), findsOneWidget);
-    expect(find.text('Unlock Vaulet'), findsOneWidget);
+    expect(find.text('Vaulet is locked'), findsOneWidget);
+    expect(find.text('Unlock'), findsOneWidget);
+    // Let the delayed auto-unlock prompt timer run out.
+    await tester.pump(const Duration(seconds: 1));
   });
 }

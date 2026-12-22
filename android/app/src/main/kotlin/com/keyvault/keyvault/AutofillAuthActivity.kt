@@ -128,7 +128,25 @@ class AutofillAuthActivity : FragmentActivity() {
         return if (label.isNullOrBlank()) "Confirm it's you" else "Insert “${AutofillItems.shortLabel(label)}”"
     }
 
+    private var retriedAuth = false
+
     private fun onAuthenticated() {
+        try {
+            deliverOrPick()
+        } catch (_: KeyboardCredentialStore.AuthRequired) {
+            // Grace window outlived the key's auth window: ask once more.
+            lastAuthAt = 0L
+            if (retriedAuth) cancel() else {
+                retriedAuth = true
+                authenticate()
+            }
+        } catch (_: Exception) {
+            Toast.makeText(this, "Couldn't read Vaulet. Open the app once and try again.", Toast.LENGTH_LONG).show()
+            cancel()
+        }
+    }
+
+    private fun deliverOrPick() {
         if (intent.getStringExtra(EXTRA_MODE) == MODE_ITEM) {
             val item = AutofillItems.find(
                 this,
@@ -167,7 +185,7 @@ class AutofillAuthActivity : FragmentActivity() {
     // ---- Search picker -------------------------------------------------
 
     private fun showPicker() {
-        val all = AutofillItems.load(this)
+        val all = AutofillItems.load(this, withValues = true)
         val surface = Color.parseColor("#FFF8F2")
         val onSurface = Color.parseColor("#2B1D1A")
         val muted = Color.parseColor("#7A615B")
@@ -316,7 +334,7 @@ class AutofillAuthActivity : FragmentActivity() {
         private const val MODE_ITEM = "item"
         private const val MODE_SEARCH = "search"
         private const val REQ_CONFIRM = 41
-        private const val GRACE_MS = 60_000L
+        private const val GRACE_MS = 25_000L
 
         @Volatile
         private var lastAuthAt = 0L

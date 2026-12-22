@@ -3,7 +3,6 @@ import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/vault_entry.dart';
-import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/document_scanner_service.dart';
@@ -12,7 +11,6 @@ import '../services/share_service.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/entry_icon.dart';
 import '../widgets/motion.dart';
-import '../widgets/ocr_text_selector_dialog.dart';
 import '../widgets/vaulet_app_icon.dart';
 import 'credential_detail_screen.dart';
 import 'entry_editor_screen.dart';
@@ -141,27 +139,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       return;
     }
 
-    final selectionResult = await OcrTextSelectorScreen.show(
-      context,
-      result: result,
-    );
-    if (selectionResult != null && mounted) {
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final newEntry = VaultEntry(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        rootKey: selectionResult.sourceName.replaceAll(RegExp(r'\.[^.]+$'), ''),
-        payload: selectionResult.selectedLines.isNotEmpty
-            ? ListNode(selectionResult.selectedLines)
-            : const ScalarNode(''),
-        attachedImageBase64: selectionResult.imageBase64,
-        createdAt: now,
-        updatedAt: now,
-      );
-      VauletMotion.pushSheet(
-        context,
-        EntryEditorScreen(existingEntry: newEntry),
-      );
-    }
+    VauletMotion.pushSheet(context, EntryEditorScreen(initialScan: result));
   }
 
   // ------------------------------------------------------------ navigation

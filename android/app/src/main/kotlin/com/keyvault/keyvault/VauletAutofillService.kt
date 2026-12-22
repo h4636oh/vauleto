@@ -223,33 +223,26 @@ object AutofillItems {
         val documentTitle: String,
     )
 
-    fun load(context: Context): List<Item> {
-        val list = mutableListOf<Item>()
-        try {
-            val array = JSONArray(KeyboardCredentialStore.loadCredentialsJson(context))
-            for (i in 0 until array.length()) {
-                val obj = array.getJSONObject(i)
-                val label = obj.optString("label", "")
-                val value = obj.optString("value", "")
-                if (label.isBlank() || value.isBlank()) continue
-                // Long free-text notes are not useful as field suggestions.
-                if (value.length > 200) continue
-                list.add(
-                    Item(
-                        label = label,
-                        value = value,
-                        entryId = obj.optString("entryId", ""),
-                        documentTitle = label.substringBefore(" > ").trim(),
-                    )
-                )
-            }
-        } catch (_: Exception) {
+    /**
+     * Labels only unless [withValues]; values need a recent user confirmation
+     * and throw [KeyboardCredentialStore.AuthRequired] otherwise.
+     */
+    fun load(context: Context, withValues: Boolean = false): List<Item> {
+        val labels = KeyboardCredentialStore.loadLabels(context)
+        val values = if (withValues) KeyboardCredentialStore.loadValues(context) else emptyList()
+        return labels.mapIndexedNotNull { i, l ->
+            if (l.label.isBlank()) return@mapIndexedNotNull null
+            Item(
+                label = l.label,
+                value = values.getOrElse(i) { "" },
+                entryId = l.entryId,
+                documentTitle = l.label.substringBefore(" > ").trim(),
+            )
         }
-        return list
     }
 
     fun find(context: Context, entryId: String, label: String): Item? =
-        load(context).firstOrNull { it.entryId == entryId && it.label == label }
+        load(context, withValues = true).firstOrNull { it.entryId == entryId && it.label == label }
 
     fun shortLabel(label: String): String {
         val leaf = label.substringAfterLast(" > ").trim()
