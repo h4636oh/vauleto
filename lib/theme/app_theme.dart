@@ -2,6 +2,12 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 
 class AppTheme {
+  static const _transitions = PageTransitionsTheme(
+    builders: {
+      TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
+    },
+  );
+
   static ThemeData lightTheme(ColorScheme? dynamicLightScheme) {
     final colorScheme = dynamicLightScheme ??
         ColorScheme.fromSeed(
@@ -14,6 +20,7 @@ class AppTheme {
       colorScheme: colorScheme,
       brightness: Brightness.light,
       fontFamily: GoogleFonts.outfit().fontFamily,
+      pageTransitionsTheme: _transitions,
       cardTheme: CardThemeData(
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
@@ -45,6 +52,7 @@ class AppTheme {
       colorScheme: colorScheme,
       brightness: Brightness.dark,
       fontFamily: GoogleFonts.outfit().fontFamily,
+      pageTransitionsTheme: _transitions,
       cardTheme: CardThemeData(
         elevation: 0,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),

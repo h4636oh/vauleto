@@ -24,11 +24,16 @@ List<DocField> documentFields(VaultEntry entry) {
   }).toList();
 }
 
-final _numberish = RegExp(r'(number|no\.?$|\bid\b|account|policy|registration|licence|license|passport|card)', caseSensitive: false);
+final _numberish = RegExp(
+  r'(number|no\.?$|\bid\b|account|policy|registration|licence|license|passport|card)',
+  caseSensitive: false,
+);
 
 /// The field most people want to copy: the document number if there is one.
 DocField? primaryField(VaultEntry entry) {
-  final fields = documentFields(entry).where((f) => f.value.length <= 60).toList();
+  final fields = documentFields(
+    entry,
+  ).where((f) => f.value.length <= 60).toList();
   if (fields.isEmpty) return null;
   for (final f in fields) {
     if (_numberish.hasMatch(f.label)) return f;
@@ -36,7 +41,11 @@ DocField? primaryField(VaultEntry entry) {
   return fields.first;
 }
 
-Future<void> copyField(BuildContext context, DocField field, {String? documentName}) async {
+Future<void> copyField(
+  BuildContext context,
+  DocField field, {
+  String? documentName,
+}) async {
   final label = field.label.isEmpty ? (documentName ?? 'text') : field.label;
   await NativeBridge.copySensitiveText(label: label, text: field.value);
   await VauletMotion.selectionHaptic();
@@ -118,7 +127,12 @@ class DocumentThumb extends StatelessWidget {
   final double size;
   final double radius;
 
-  const DocumentThumb({super.key, required this.entry, this.size = 56, this.radius = 14});
+  const DocumentThumb({
+    super.key,
+    required this.entry,
+    this.size = 56,
+    this.radius = 14,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -143,7 +157,11 @@ class DocumentThumb extends StatelessWidget {
       child = Container(
         color: cs.errorContainer,
         alignment: Alignment.center,
-        child: Icon(Icons.picture_as_pdf_rounded, color: cs.onErrorContainer, size: size * 0.45),
+        child: Icon(
+          Icons.picture_as_pdf_rounded,
+          color: cs.onErrorContainer,
+          size: size * 0.45,
+        ),
       );
     } else {
       child = _iconTile(cs, accent);
@@ -159,7 +177,11 @@ class DocumentThumb extends StatelessWidget {
     return Container(
       color: accent.withValues(alpha: 0.14),
       alignment: Alignment.center,
-      child: Icon(entryIconData(entry.iconName), color: accent, size: size * 0.45),
+      child: Icon(
+        entryIconData(entry.iconName),
+        color: accent,
+        size: size * 0.45,
+      ),
     );
   }
 }
@@ -167,8 +189,14 @@ class DocumentThumb extends StatelessWidget {
 /// Full-width image strip for the detail page.
 class AttachmentImage extends StatelessWidget {
   final VaultAttachment attachment;
-  final double height;
-  const AttachmentImage({super.key, required this.attachment, this.height = 200});
+
+  /// Null fills the parent (used inside hero flights).
+  final double? height;
+  const AttachmentImage({
+    super.key,
+    required this.attachment,
+    this.height = 200,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -180,9 +208,150 @@ class AttachmentImage extends StatelessWidget {
     return Image.memory(
       bytes,
       height: height,
+      width: height == null ? double.infinity : null,
       fit: BoxFit.cover,
-      cacheHeight: (height * MediaQuery.devicePixelRatioOf(context)).round(),
+      cacheHeight: ((height ?? 240) * MediaQuery.devicePixelRatioOf(context))
+          .round(),
       gaplessPlayback: true,
+    );
+  }
+}
+
+/// Copy button whose glyph morphs into a check for a moment after copying.
+class CopyIconButton extends StatefulWidget {
+  final Future<void> Function() onCopy;
+  final String tooltip;
+  final Color? color;
+  const CopyIconButton({
+    super.key,
+    required this.onCopy,
+    this.tooltip = 'Copy',
+    this.color,
+  });
+
+  @override
+  State<CopyIconButton> createState() => _CopyIconButtonState();
+}
+
+class _CopyIconButtonState extends State<CopyIconButton> {
+  bool _copied = false;
+
+  Future<void> _tap() async {
+    await widget.onCopy();
+    if (!mounted) return;
+    setState(() => _copied = true);
+    await Future<void>.delayed(const Duration(milliseconds: 1400));
+    if (mounted) setState(() => _copied = false);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final color = widget.color ?? Theme.of(context).colorScheme.primary;
+    return IconButton(
+      tooltip: widget.tooltip,
+      onPressed: _tap,
+      icon: CopyGlyph(copied: _copied, color: color),
+    );
+  }
+}
+
+/// Copy ↔ check icon with a springy swap.
+class CopyGlyph extends StatelessWidget {
+  final bool copied;
+  final Color color;
+  final double size;
+  const CopyGlyph({
+    super.key,
+    required this.copied,
+    required this.color,
+    this.size = 22,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: VauletMotion.normal,
+      switchInCurve: Curves.easeOutBack,
+      switchOutCurve: Curves.easeIn,
+      transitionBuilder: (child, a) => ScaleTransition(
+        scale: a,
+        child: RotationTransition(
+          turns: Tween<double>(begin: -0.1, end: 0).animate(a),
+          child: child,
+        ),
+      ),
+      child: Icon(
+        copied ? Icons.check_rounded : Icons.copy_rounded,
+        key: ValueKey(copied),
+        size: size,
+        color: color,
+      ),
+    );
+  }
+}
+
+/// One-shot fade + rise. [delay] lets siblings cascade.
+class Reveal extends StatefulWidget {
+  final Widget child;
+  final Duration delay;
+  final double offsetY;
+
+  /// When false the child shows immediately (already seen before).
+  final bool animate;
+  const Reveal({
+    super.key,
+    required this.child,
+    this.delay = Duration.zero,
+    this.offsetY = 14,
+    this.animate = true,
+  });
+
+  @override
+  State<Reveal> createState() => _RevealState();
+}
+
+class _RevealState extends State<Reveal> with SingleTickerProviderStateMixin {
+  late final AnimationController _c = AnimationController(
+    vsync: this,
+    duration: VauletMotion.normal,
+  );
+  late final Animation<double> _t = CurvedAnimation(
+    parent: _c,
+    curve: Curves.easeOutCubic,
+  );
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.animate) {
+      _c.value = 1;
+    } else if (widget.delay == Duration.zero) {
+      _c.forward();
+    } else {
+      Future<void>.delayed(widget.delay, () {
+        if (mounted) _c.forward();
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _c.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedBuilder(
+      animation: _t,
+      builder: (context, child) => Opacity(
+        opacity: _t.value,
+        child: Transform.translate(
+          offset: Offset(0, (1 - _t.value) * widget.offsetY),
+          child: child,
+        ),
+      ),
+      child: widget.child,
     );
   }
 }

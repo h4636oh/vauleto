@@ -2,9 +2,11 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
+import 'document_widgets.dart';
 import 'motion.dart';
 
-class LeafValueWidget extends StatelessWidget {
+/// A label/value row: tap copies (icon morphs to a check), long-press for more.
+class LeafValueWidget extends StatefulWidget {
   final String label;
   final String value;
   final bool isPinned;
@@ -20,48 +22,41 @@ class LeafValueWidget extends StatelessWidget {
     this.compact = false,
   });
 
-  Future<void> _copy(BuildContext context) async {
+  @override
+  State<LeafValueWidget> createState() => _LeafValueWidgetState();
+}
+
+class _LeafValueWidgetState extends State<LeafValueWidget> {
+  bool _copied = false;
+
+  String get _label => widget.label;
+
+  Future<void> _copy() async {
     await NativeBridge.copySensitiveText(
-      label: label.isEmpty ? 'Vaulet' : label,
-      text: value,
+      label: _label.isEmpty ? 'Vaulet' : _label,
+      text: widget.value,
     );
     await VauletMotion.selectionHaptic();
-    if (!context.mounted) return;
+    if (!mounted) return;
+    setState(() => _copied = true);
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(
         SnackBar(
-          content: Text(
-            'Copied ${label.isEmpty ? 'text' : label} · clears in 30 s',
-          ),
+          content: Text('Copied ${_label.isEmpty ? 'text' : _label} · clears in 30 s'),
           duration: const Duration(seconds: 2),
         ),
       );
+    await Future<void>.delayed(const Duration(milliseconds: 1400));
+    if (mounted) setState(() => _copied = false);
   }
 
-  Future<void> _onMenuSelected(BuildContext context, String val) async {
-    if (val == 'copy') {
-      await _copy(context);
-    } else if (val == 'share') {
-      final ok = await ShareService.shareFieldText(label, value);
-      if (!ok && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Share failed')));
-      }
-    } else if (val == 'pin') {
-      onPinTap?.call();
-    }
-  }
-
-  Future<void> _showFieldMenu(BuildContext context) async {
+  Future<void> _showFieldMenu() async {
     await VauletMotion.mediumHaptic();
-    if (!context.mounted) return;
+    if (!mounted) return;
     final selected = await showModalBottomSheet<String>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      showDragHandle: true,
       builder: (ctx) {
         final colorScheme = Theme.of(ctx).colorScheme;
         return SafeArea(
@@ -78,15 +73,14 @@ class LeafValueWidget extends StatelessWidget {
                 title: const Text('Share field'),
                 onTap: () => Navigator.pop(ctx, 'share'),
               ),
-              if (onPinTap != null)
+              if (widget.onPinTap != null)
                 ListTile(
                   leading: Icon(
-                    isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                    color: isPinned ? colorScheme.primary : null,
+                    widget.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
+                    color: widget.isPinned ? colorScheme.primary : null,
                   ),
-                  title: Text(
-                    isPinned ? 'Unpin from tile' : 'Pin to Quick Tile',
-                  ),
+                  title: Text(widget.isPinned ? 'Remove from Quick copy' : 'Add to Quick copy'),
+                  subtitle: const Text('Home strip and Quick Settings tile'),
                   onTap: () => Navigator.pop(ctx, 'pin'),
                 ),
               const SizedBox(height: 8),
@@ -95,37 +89,51 @@ class LeafValueWidget extends StatelessWidget {
         );
       },
     );
-    if (selected != null && context.mounted) {
-      await _onMenuSelected(context, selected);
+    if (!mounted || selected == null) return;
+    switch (selected) {
+      case 'copy':
+        await _copy();
+      case 'share':
+        final ok = await ShareService.shareFieldText(_label, widget.value);
+        if (!ok && mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Share failed')),
+          );
+        }
+      case 'pin':
+        widget.onPinTap?.call();
     }
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final cs = theme.colorScheme;
+    final compact = widget.compact;
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(12),
-        onTap: () => _copy(context),
-        onLongPress: () => _showFieldMenu(context),
-        child: Container(
+        borderRadius: BorderRadius.circular(14),
+        onTap: _copy,
+        onLongPress: _showFieldMenu,
+        child: AnimatedContainer(
+          duration: VauletMotion.normal,
+          curve: Curves.easeOutCubic,
           width: double.infinity,
-          margin: EdgeInsets.symmetric(vertical: compact ? 3 : 5),
+          margin: EdgeInsets.symmetric(vertical: compact ? 3 : 4),
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 10 : 12,
-            vertical: compact ? 6 : 10,
+            horizontal: compact ? 12 : 14,
+            vertical: compact ? 8 : 12,
           ),
           decoration: BoxDecoration(
-            color: colorScheme.surfaceContainerLowest,
-            borderRadius: BorderRadius.circular(12),
+            color: _copied ? cs.primaryContainer.withValues(alpha: 0.55) : cs.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isPinned
-                  ? colorScheme.primary.withValues(alpha: 0.6)
-                  : colorScheme.outlineVariant.withValues(alpha: 0.4),
-              width: isPinned ? 1.5 : 1.0,
+              color: widget.isPinned
+                  ? cs.primary.withValues(alpha: 0.6)
+                  : cs.outlineVariant.withValues(alpha: 0.35),
+              width: widget.isPinned ? 1.5 : 1.0,
             ),
           ),
           child: Row(
@@ -135,50 +143,44 @@ class LeafValueWidget extends StatelessWidget {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    if (label.isNotEmpty) ...[
+                    if (_label.isNotEmpty) ...[
                       Row(
                         children: [
-                          if (isPinned)
+                          if (widget.isPinned)
                             Padding(
                               padding: const EdgeInsets.only(right: 4),
-                              child: Icon(
-                                Icons.push_pin_rounded,
-                                size: 14,
-                                color: colorScheme.primary,
-                              ),
+                              child: Icon(Icons.push_pin_rounded, size: 13, color: cs.primary),
                             ),
                           Expanded(
                             child: Text(
-                              label,
-                              textAlign: TextAlign.start,
+                              _label,
                               overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelSmall?.copyWith(
-                                color: colorScheme.onSurfaceVariant,
+                              style: theme.textTheme.labelMedium?.copyWith(
+                                color: cs.onSurfaceVariant,
                                 fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
                         ],
                       ),
-                      const SizedBox(height: 4),
+                      const SizedBox(height: 3),
                     ],
                     Text(
-                      value,
-                      textAlign: TextAlign.start,
+                      widget.value,
                       style: GoogleFonts.firaCode(
-                        fontSize: compact ? 13 : 15,
+                        fontSize: compact ? 13 : 16,
                         fontWeight: FontWeight.w500,
-                        color: colorScheme.onSurface,
+                        color: cs.onSurface,
                       ),
                     ),
                   ],
                 ),
               ),
-              const SizedBox(width: 8),
-              Icon(
-                Icons.copy_rounded,
-                size: compact ? 16 : 18,
-                color: colorScheme.onSurfaceVariant,
+              const SizedBox(width: 10),
+              CopyGlyph(
+                copied: _copied,
+                color: _copied ? cs.primary : cs.onSurfaceVariant,
+                size: compact ? 16 : 20,
               ),
             ],
           ),

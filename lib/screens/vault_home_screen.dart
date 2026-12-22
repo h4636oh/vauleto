@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../models/vault_entry.dart';
@@ -35,6 +36,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   /// Local-only filter on top of the provider's favorites/tag filter.
   bool _expiringOnly = false;
+
+  /// FAB label collapses while scrolling down through the list.
+  bool _fabExtended = true;
+
+  /// Cards that already played their entrance; scrolling back never replays it.
+  final Set<String> _introduced = {};
 
   @override
   void initState() {
@@ -83,7 +90,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
     _unlockInFlight = true;
     try {
-      final ok = await ref.read(vaultProvider.notifier).authenticateAndUnlockApp();
+      final ok = await ref
+          .read(vaultProvider.notifier)
+          .authenticateAndUnlockApp();
       if (!ok || !mounted) return;
       await VauletMotion.mediumHaptic();
       if (!mounted) return;
@@ -110,7 +119,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         _searchFocus.requestFocus();
       case 'open':
         if (entryId == null) return;
-        final match = ref.read(vaultProvider).entries.where((e) => e.id == entryId).firstOrNull;
+        final match = ref
+            .read(vaultProvider)
+            .entries
+            .where((e) => e.id == entryId)
+            .firstOrNull;
         if (match != null) _openDocument(match);
     }
   }
@@ -128,7 +141,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       return;
     }
 
-    final selectionResult = await OcrTextSelectorScreen.show(context, result: result);
+    final selectionResult = await OcrTextSelectorScreen.show(
+      context,
+      result: result,
+    );
     if (selectionResult != null && mounted) {
       final now = DateTime.now().millisecondsSinceEpoch;
       final newEntry = VaultEntry(
@@ -141,7 +157,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         createdAt: now,
         updatedAt: now,
       );
-      VauletMotion.push(context, EntryEditorScreen(existingEntry: newEntry));
+      VauletMotion.pushSheet(
+        context,
+        EntryEditorScreen(existingEntry: newEntry),
+      );
     }
   }
 
@@ -160,7 +179,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     EntryTemplate? template,
   }) {
     _unfocusThen(() {
-      VauletMotion.push(
+      VauletMotion.pushSheet(
         context,
         EntryEditorScreen(
           startWithScan: startWithScan,
@@ -177,7 +196,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         context,
         entry: entry,
         onPinTarget: (target) async {
-          await ref.read(vaultProvider.notifier).togglePinQuickTile(entry, target);
+          await ref
+              .read(vaultProvider.notifier)
+              .togglePinQuickTile(entry, target);
         },
       );
     });
@@ -205,7 +226,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) {
-        Widget bigAction(IconData icon, String label, String sub, Object value) {
+        Widget bigAction(
+          IconData icon,
+          String label,
+          String sub,
+          Object value,
+        ) {
           return Expanded(
             child: Material(
               color: cs.primaryContainer,
@@ -214,19 +240,29 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 borderRadius: BorderRadius.circular(20),
                 onTap: () => Navigator.pop(ctx, value),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+                  padding: const EdgeInsets.symmetric(
+                    vertical: 16,
+                    horizontal: 12,
+                  ),
                   child: Column(
                     children: [
                       Icon(icon, color: cs.onPrimaryContainer, size: 28),
                       const SizedBox(height: 8),
-                      Text(label,
-                          style: theme.textTheme.titleSmall?.copyWith(
-                              color: cs.onPrimaryContainer, fontWeight: FontWeight.w700)),
+                      Text(
+                        label,
+                        style: theme.textTheme.titleSmall?.copyWith(
+                          color: cs.onPrimaryContainer,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
                       const SizedBox(height: 2),
-                      Text(sub,
-                          textAlign: TextAlign.center,
-                          style: theme.textTheme.bodySmall
-                              ?.copyWith(color: cs.onPrimaryContainer.withValues(alpha: 0.8))),
+                      Text(
+                        sub,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodySmall?.copyWith(
+                          color: cs.onPrimaryContainer.withValues(alpha: 0.8),
+                        ),
+                      ),
                     ],
                   ),
                 ),
@@ -237,25 +273,45 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
         return SafeArea(
           child: ConstrainedBox(
-            constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(ctx).height * 0.85),
+            constraints: BoxConstraints(
+              maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
+            ),
             child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text('Add a document',
-                      style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+                  Text(
+                    'Add a document',
+                    style: theme.textTheme.titleLarge?.copyWith(
+                      fontWeight: FontWeight.bold,
+                    ),
+                  ),
                   const SizedBox(height: 16),
                   Row(
                     children: [
-                      bigAction(LucideIcons.scanLine, 'Scan', 'Photo or PDF,\nreads the text', 'scan'),
+                      bigAction(
+                        LucideIcons.scanLine,
+                        'Scan',
+                        'Photo or PDF,\nreads the text',
+                        'scan',
+                      ),
                       const SizedBox(width: 12),
-                      bigAction(LucideIcons.clipboardPaste, 'Paste', 'From\nclipboard', 'paste'),
+                      bigAction(
+                        LucideIcons.clipboardPaste,
+                        'Paste',
+                        'From\nclipboard',
+                        'paste',
+                      ),
                     ],
                   ),
                   const SizedBox(height: 24),
-                  Text('Or pick a type',
-                      style: theme.textTheme.labelLarge?.copyWith(color: cs.onSurfaceVariant)),
+                  Text(
+                    'Or pick a type',
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
                   const SizedBox(height: 8),
                   GridView.count(
                     crossAxisCount: 3,
@@ -277,7 +333,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                               child: Column(
                                 mainAxisAlignment: MainAxisAlignment.center,
                                 children: [
-                                  Icon(entryIconData(t.iconName), color: cs.primary),
+                                  Icon(
+                                    entryIconData(t.iconName),
+                                    color: cs.primary,
+                                  ),
                                   const SizedBox(height: 8),
                                   Text(
                                     t.label,
@@ -338,11 +397,13 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   mode == VaultSortMode.recent
                       ? LucideIcons.clock
                       : mode == VaultSortMode.alphabetical
-                          ? LucideIcons.aLargeSmall
-                          : LucideIcons.star,
+                      ? LucideIcons.aLargeSmall
+                      : LucideIcons.star,
                 ),
                 title: Text(_sortLabel(mode)),
-                trailing: mode == current ? const Icon(LucideIcons.check) : null,
+                trailing: mode == current
+                    ? const Icon(LucideIcons.check)
+                    : null,
                 onTap: () => Navigator.pop(ctx, mode),
               ),
             const SizedBox(height: 8),
@@ -370,8 +431,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               onTap: () => Navigator.pop(ctx, 'edit'),
             ),
             ListTile(
-              leading: Icon(entry.isFavorite ? Icons.star_rounded : Icons.star_outline_rounded),
-              title: Text(entry.isFavorite ? 'Remove from favorites' : 'Add to favorites'),
+              leading: Icon(
+                entry.isFavorite
+                    ? Icons.star_rounded
+                    : Icons.star_outline_rounded,
+              ),
+              title: Text(
+                entry.isFavorite ? 'Remove from favorites' : 'Add to favorites',
+              ),
               onTap: () => Navigator.pop(ctx, 'favorite'),
             ),
             ListTile(
@@ -391,8 +458,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               onTap: () => Navigator.pop(ctx, 'duplicate'),
             ),
             ListTile(
-              leading: Icon(Icons.delete_outline, color: Theme.of(ctx).colorScheme.error),
-              title: Text('Delete', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+              leading: Icon(
+                Icons.delete_outline,
+                color: Theme.of(ctx).colorScheme.error,
+              ),
+              title: Text(
+                'Delete',
+                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ),
               onTap: () => Navigator.pop(ctx, 'delete'),
             ),
             const SizedBox(height: 8),
@@ -404,7 +477,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
     switch (selected) {
       case 'edit':
-        VauletMotion.push(context, EntryEditorScreen(existingEntry: entry));
+        VauletMotion.pushSheet(
+          context,
+          EntryEditorScreen(existingEntry: entry),
+        );
       case 'favorite':
         await notifier.toggleFavorite(entry);
       case 'share_text':
@@ -415,14 +491,16 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         if (!ok && mounted) _snack('Could not share attachment');
       case 'duplicate':
         final now = DateTime.now().millisecondsSinceEpoch;
-        await notifier.addEntry(entry.copyWith(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          rootKey: '${entry.rootKey} (copy)',
-          clearPinnedTarget: true,
-          isFavorite: false,
-          createdAt: now,
-          updatedAt: now,
-        ));
+        await notifier.addEntry(
+          entry.copyWith(
+            id: DateTime.now().microsecondsSinceEpoch.toString(),
+            rootKey: '${entry.rootKey} (copy)',
+            clearPinnedTarget: true,
+            isFavorite: false,
+            createdAt: now,
+            updatedAt: now,
+          ),
+        );
         if (mounted) _snack('Duplicated');
       case 'delete':
         await _deleteWithUndo(entry);
@@ -430,7 +508,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 
   Future<void> _deleteWithUndo(VaultEntry entry) async {
-    final removed = await ref.read(vaultProvider.notifier).deleteEntry(entry.id);
+    final removed = await ref
+        .read(vaultProvider.notifier)
+        .deleteEntry(entry.id);
     if (!mounted || removed == null) return;
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
@@ -439,7 +519,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           content: Text('Deleted “${entry.rootKey}”'),
           action: SnackBarAction(
             label: 'Undo',
-            onPressed: () => ref.read(vaultProvider.notifier).undoDelete(removed),
+            onPressed: () =>
+                ref.read(vaultProvider.notifier).undoDelete(removed),
           ),
         ),
       );
@@ -460,13 +541,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     ref.listen<VaultState>(vaultProvider, (prev, next) {
       final msg = next.errorMessage;
       if (msg != null && msg != prev?.errorMessage && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(msg), backgroundColor: cs.error),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: cs.error));
       }
       if (prev?.isAppUnlocked == true && next.isAppUnlocked == false) {
         _autoUnlockAttempted = false;
         _searchController.clear();
+        _introduced.clear();
       }
     });
 
@@ -487,8 +569,23 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           floatingActionButton: state.isAppUnlocked
               ? FloatingActionButton.extended(
                   onPressed: _showAddSheet,
-                  icon: const Icon(LucideIcons.plus),
-                  label: const Text('Add'),
+                  extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      const Icon(LucideIcons.plus),
+                      AnimatedSize(
+                        duration: VauletMotion.normal,
+                        curve: Curves.easeOutCubic,
+                        child: _fabExtended
+                            ? const Padding(
+                                padding: EdgeInsets.only(left: 10),
+                                child: Text('Add'),
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ],
+                  ),
                 )
               : null,
         ),
@@ -531,7 +628,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               Expanded(
                 child: Text(
                   'Vaulet',
-                  style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800),
+                  style: theme.textTheme.headlineSmall?.copyWith(
+                    fontWeight: FontWeight.w800,
+                  ),
                 ),
               ),
               IconButton(
@@ -557,7 +656,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             hintText: 'Search names, numbers, text…',
             elevation: const WidgetStatePropertyAll(0),
             backgroundColor: WidgetStatePropertyAll(cs.surfaceContainerHigh),
-            padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 16)),
+            padding: const WidgetStatePropertyAll(
+              EdgeInsets.symmetric(horizontal: 16),
+            ),
             leading: Icon(LucideIcons.search, color: cs.onSurfaceVariant),
             trailing: [
               ListenableBuilder(
@@ -583,10 +684,24 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       slivers.addAll(_buildBrowse(context, state));
     }
 
-    slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 104)));
-    return CustomScrollView(
-      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-      slivers: slivers,
+    final empty = state.entries.isEmpty && !searching;
+    // Clearance for the FAB — only when there is a list to scroll past it.
+    if (!empty) {
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 104)));
+    }
+    return NotificationListener<UserScrollNotification>(
+      onNotification: (n) {
+        final extend = n.direction != ScrollDirection.reverse;
+        if (n.direction != ScrollDirection.idle && extend != _fabExtended) {
+          setState(() => _fabExtended = extend);
+        }
+        return false;
+      },
+      child: CustomScrollView(
+        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+        physics: empty ? const NeverScrollableScrollPhysics() : null,
+        slivers: slivers,
+      ),
     );
   }
 
@@ -601,8 +716,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     for (final e in state.entries) {
       for (final p in e.resolveAllPinnedTargets()) {
         final full = p['label'] ?? '';
-        final leaf = full.contains(' > ') ? full.substring(full.lastIndexOf(' > ') + 3) : full;
-        pins.add((entry: e, label: '${e.rootKey} · $leaf', value: p['value'] ?? ''));
+        final leaf = full.contains(' > ')
+            ? full.substring(full.lastIndexOf(' > ') + 3)
+            : full;
+        pins.add((
+          entry: e,
+          label: '${e.rootKey} · $leaf',
+          value: p['value'] ?? '',
+        ));
       }
     }
     final expiringCount = state.entries.where(needsAttention).length;
@@ -614,9 +735,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         ..sort((a, b) => (a.expiresAt ?? 0).compareTo(b.expiresAt ?? 0));
     }
 
-    final selectedAll = !_expiringOnly && !state.favoritesOnly && state.selectedTag == null;
+    final selectedAll =
+        !_expiringOnly && !state.favoritesOnly && state.selectedTag == null;
 
-    Future<void> selectCategory({bool fav = false, String? tag, bool expiring = false}) async {
+    Future<void> selectCategory({
+      bool fav = false,
+      String? tag,
+      bool expiring = false,
+    }) async {
       await VauletMotion.selectionHaptic();
       setState(() => _expiringOnly = expiring);
       await notifier.setFavoritesOnly(fav);
@@ -654,29 +780,46 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
             children: [
               _categoryChip('All', selectedAll, () => selectCategory()),
-              _categoryChip('Favorites', state.favoritesOnly && !_expiringOnly,
-                  () => selectCategory(fav: true),
-                  icon: Icons.star_rounded),
+              _categoryChip(
+                'Favorites',
+                state.favoritesOnly && !_expiringOnly,
+                () => selectCategory(fav: true),
+                icon: Icons.star_rounded,
+              ),
               if (expiringCount > 0)
-                _categoryChip('Expiring · $expiringCount', _expiringOnly,
-                    () => selectCategory(expiring: true),
-                    icon: Icons.event_busy_rounded, warn: true),
+                _categoryChip(
+                  'Expiring · $expiringCount',
+                  _expiringOnly,
+                  () => selectCategory(expiring: true),
+                  icon: Icons.event_busy_rounded,
+                  warn: true,
+                ),
               for (final t in tags)
-                _categoryChip(tagLabel(t), !_expiringOnly && state.selectedTag == t,
-                    () => selectCategory(tag: t)),
+                _categoryChip(
+                  tagLabel(t),
+                  !_expiringOnly && state.selectedTag == t,
+                  () => selectCategory(tag: t),
+                ),
             ],
           ),
         ),
       ),
       if (state.entries.isEmpty)
-        SliverFillRemaining(hasScrollBody: false, child: _buildEmptyState(context))
+        SliverFillRemaining(
+          hasScrollBody: false,
+          child: _buildEmptyState(context),
+        )
       else if (docs.isEmpty)
         SliverToBoxAdapter(
           child: Padding(
             padding: const EdgeInsets.all(40),
-            child: Text('Nothing in this category',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant)),
+            child: Text(
+              'Nothing in this category',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyLarge?.copyWith(
+                color: cs.onSurfaceVariant,
+              ),
+            ),
           ),
         )
       else
@@ -684,19 +827,32 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
           sliver: SliverList.builder(
             itemCount: docs.length,
-            itemBuilder: (ctx, i) => _DocumentCard(
-              key: ValueKey(docs[i].id),
-              entry: docs[i],
-              onOpen: () => _openDocument(docs[i]),
-              onMore: () => _showDocumentActions(docs[i]),
-            ),
+            itemBuilder: (ctx, i) {
+              final e = docs[i];
+              final isNew = _introduced.add(e.id);
+              return Reveal(
+                key: ValueKey('r-${e.id}'),
+                animate: isNew,
+                delay: Duration(milliseconds: 45 * i.clamp(0, 6)),
+                child: _DocumentCard(
+                  entry: e,
+                  onOpen: () => _openDocument(e),
+                  onMore: () => _showDocumentActions(e),
+                ),
+              );
+            },
           ),
         ),
     ];
   }
 
-  Widget _categoryChip(String label, bool selected, VoidCallback onTap,
-      {IconData? icon, bool warn = false}) {
+  Widget _categoryChip(
+    String label,
+    bool selected,
+    VoidCallback onTap, {
+    IconData? icon,
+    bool warn = false,
+  }) {
     final cs = Theme.of(context).colorScheme;
     return Padding(
       padding: const EdgeInsets.only(right: 8),
@@ -724,9 +880,13 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               Icon(icon, size: 16, color: cs.primary),
               const SizedBox(width: 6),
             ],
-            Text(text,
-                style: theme.textTheme.labelLarge
-                    ?.copyWith(color: cs.primary, fontWeight: FontWeight.w700)),
+            Text(
+              text,
+              style: theme.textTheme.labelLarge?.copyWith(
+                color: cs.primary,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ],
         ),
       ),
@@ -735,7 +895,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   // --------------------------------------------------------------- search
 
-  List<Widget> _buildSearchResults(BuildContext context, VaultState state, String query) {
+  List<Widget> _buildSearchResults(
+    BuildContext context,
+    VaultState state,
+    String query,
+  ) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final q = query.toLowerCase();
@@ -743,11 +907,17 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     final fieldHits = <({VaultEntry entry, DocField field})>[];
     final docHits = <VaultEntry>[];
     for (final e in state.entries) {
-      final titleHit = e.rootKey.toLowerCase().contains(q) ||
-          e.tags.any((t) => t.toLowerCase().contains(q) || tagLabel(t).toLowerCase().contains(q));
+      final titleHit =
+          e.rootKey.toLowerCase().contains(q) ||
+          e.tags.any(
+            (t) =>
+                t.toLowerCase().contains(q) ||
+                tagLabel(t).toLowerCase().contains(q),
+          );
       var anyField = false;
       for (final f in documentFields(e)) {
-        if (f.label.toLowerCase().contains(q) || f.value.toLowerCase().contains(q)) {
+        if (f.label.toLowerCase().contains(q) ||
+            f.value.toLowerCase().contains(q)) {
           fieldHits.add((entry: e, field: f));
           anyField = true;
         }
@@ -764,8 +934,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               children: [
                 Icon(LucideIcons.searchX, size: 40, color: cs.onSurfaceVariant),
                 const SizedBox(height: 12),
-                Text('Nothing matches “$query”',
-                    style: theme.textTheme.titleMedium?.copyWith(color: cs.onSurfaceVariant)),
+                Text(
+                  'Nothing matches “$query”',
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
               ],
             ),
           ),
@@ -786,12 +960,22 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 margin: const EdgeInsets.only(bottom: 8),
                 color: cs.surfaceContainerLow,
                 child: ListTile(
-                  shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-                  leading: DocumentThumb(entry: hit.entry, size: 40, radius: 10),
-                  title: Text(hit.field.value,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w600)),
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  leading: DocumentThumb(
+                    entry: hit.entry,
+                    size: 40,
+                    radius: 10,
+                  ),
+                  title: Text(
+                    hit.field.value,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
                   subtitle: Text(
                     hit.field.label.isEmpty
                         ? hit.entry.rootKey
@@ -799,8 +983,19 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis,
                   ),
-                  trailing: Icon(Icons.copy_rounded, color: cs.primary),
-                  onTap: () => copyField(ctx, hit.field, documentName: hit.entry.rootKey),
+                  trailing: CopyIconButton(
+                    tooltip: 'Copy',
+                    onCopy: () => copyField(
+                      ctx,
+                      hit.field,
+                      documentName: hit.entry.rootKey,
+                    ),
+                  ),
+                  onTap: () => copyField(
+                    ctx,
+                    hit.field,
+                    documentName: hit.entry.rootKey,
+                  ),
                   onLongPress: () => _openDocument(hit.entry),
                 ),
               );
@@ -838,18 +1033,31 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         children: [
           Container(
             padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
-            child: Icon(LucideIcons.scanLine, size: 36, color: cs.onPrimaryContainer),
+            decoration: BoxDecoration(
+              color: cs.primaryContainer,
+              shape: BoxShape.circle,
+            ),
+            child: Icon(
+              LucideIcons.scanLine,
+              size: 36,
+              color: cs.onPrimaryContainer,
+            ),
           ),
           const SizedBox(height: 20),
-          Text('Keep your documents handy',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+          Text(
+            'Keep your documents handy',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.titleLarge?.copyWith(
+              fontWeight: FontWeight.bold,
+            ),
+          ),
           const SizedBox(height: 8),
           Text(
             'Scan an ID, bill or certificate. Vaulet reads the text so you can find and copy numbers in a tap — all stored only on this phone.',
             textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
           ),
           const SizedBox(height: 24),
           FilledButton.icon(
@@ -858,7 +1066,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             onPressed: () => _openEditor(startWithScan: true),
           ),
           const SizedBox(height: 8),
-          TextButton(onPressed: _showAddSheet, child: const Text('More ways to add')),
+          TextButton(
+            onPressed: _showAddSheet,
+            child: const Text('More ways to add'),
+          ),
         ],
       ),
     );
@@ -866,7 +1077,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   // ----------------------------------------------------------------- lock
 
-  Widget _buildLockScreen(BuildContext context, ThemeData theme, ColorScheme cs) {
+  Widget _buildLockScreen(
+    BuildContext context,
+    ThemeData theme,
+    ColorScheme cs,
+  ) {
     const lockBg = Color(0xFF1C1412);
     final error = ref.watch(vaultProvider).errorMessage;
     return Scaffold(
@@ -884,8 +1099,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 index: 0,
                 child: Text(
                   'Vaulet is locked',
-                  style: theme.textTheme.headlineMedium
-                      ?.copyWith(fontWeight: FontWeight.bold, color: Colors.white),
+                  style: theme.textTheme.headlineMedium?.copyWith(
+                    fontWeight: FontWeight.bold,
+                    color: Colors.white,
+                  ),
                 ),
               ),
               const SizedBox(height: 8),
@@ -894,14 +1111,18 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 child: Text(
                   'Your documents are encrypted on this phone.',
                   textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(color: Colors.white70),
+                  style: theme.textTheme.bodyMedium?.copyWith(
+                    color: Colors.white70,
+                  ),
                 ),
               ),
               if (error != null) ...[
                 const SizedBox(height: 16),
-                Text(error,
-                    textAlign: TextAlign.center,
-                    style: theme.textTheme.bodySmall?.copyWith(color: cs.error)),
+                Text(
+                  error,
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.bodySmall?.copyWith(color: cs.error),
+                ),
               ],
               const SizedBox(height: 32),
               StaggeredEntrance(
@@ -912,8 +1133,13 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   style: FilledButton.styleFrom(
                     backgroundColor: VauletAppIcon.coral,
                     foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(horizontal: 28, vertical: 14),
-                    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 28,
+                      vertical: 14,
+                    ),
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16),
+                    ),
                   ),
                   onPressed: () async {
                     await VauletMotion.selectionHaptic();
@@ -953,21 +1179,27 @@ class _DocumentCard extends StatelessWidget {
     final meta = <Widget>[];
     if (days != null && days <= 60) {
       final urgent = days <= 30;
-      meta.add(_Badge(
-        text: expiryText(days),
-        color: urgent ? cs.error : cs.tertiary,
-        icon: Icons.event_rounded,
-      ));
+      meta.add(
+        _Badge(
+          text: expiryText(days),
+          color: urgent ? cs.error : cs.tertiary,
+          icon: Icons.event_rounded,
+        ),
+      );
     }
     if (attachments > 0) {
-      meta.add(_Badge(
-        text: attachments == 1 ? '1 file' : '$attachments files',
-        color: cs.onSurfaceVariant,
-        icon: Icons.attach_file_rounded,
-      ));
+      meta.add(
+        _Badge(
+          text: attachments == 1 ? '1 file' : '$attachments files',
+          color: cs.onSurfaceVariant,
+          icon: Icons.attach_file_rounded,
+        ),
+      );
     }
     if (entry.tags.isNotEmpty) {
-      meta.add(_Badge(text: tagLabel(entry.tags.first), color: cs.onSurfaceVariant));
+      meta.add(
+        _Badge(text: tagLabel(entry.tags.first), color: cs.onSurfaceVariant),
+      );
     }
 
     return Padding(
@@ -981,11 +1213,16 @@ class _DocumentCard extends StatelessWidget {
           decoration: BoxDecoration(
             color: cs.surfaceContainerLow,
             borderRadius: BorderRadius.circular(20),
-            border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
+            border: Border.all(
+              color: cs.outlineVariant.withValues(alpha: 0.35),
+            ),
           ),
           child: Row(
             children: [
-              DocumentThumb(entry: entry),
+              Hero(
+                tag: 'doc-thumb-${entry.id}',
+                child: DocumentThumb(entry: entry),
+              ),
               const SizedBox(width: 14),
               Expanded(
                 child: Column(
@@ -998,7 +1235,9 @@ class _DocumentCard extends StatelessWidget {
                             entry.rootKey,
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
                         ),
                         if (entry.isFavorite) ...[
@@ -1010,10 +1249,14 @@ class _DocumentCard extends StatelessWidget {
                     if (primary != null) ...[
                       const SizedBox(height: 2),
                       Text(
-                        primary.label.isEmpty ? primary.value : '${primary.label}  ${primary.value}',
+                        primary.label.isEmpty
+                            ? primary.value
+                            : '${primary.label}  ${primary.value}',
                         maxLines: 1,
                         overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
                       ),
                     ],
                     if (meta.isNotEmpty) ...[
@@ -1024,10 +1267,11 @@ class _DocumentCard extends StatelessWidget {
                 ),
               ),
               if (primary != null)
-                IconButton(
-                  tooltip: 'Copy ${primary.label.isEmpty ? 'text' : primary.label}',
-                  icon: Icon(Icons.copy_rounded, color: cs.primary),
-                  onPressed: () => copyField(context, primary, documentName: entry.rootKey),
+                CopyIconButton(
+                  tooltip:
+                      'Copy ${primary.label.isEmpty ? 'text' : primary.label}',
+                  onCopy: () =>
+                      copyField(context, primary, documentName: entry.rootKey),
                 )
               else
                 const SizedBox(width: 8),
@@ -1060,8 +1304,13 @@ class _Badge extends StatelessWidget {
             Icon(icon, size: 12, color: color),
             const SizedBox(width: 4),
           ],
-          Text(text,
-              style: Theme.of(context).textTheme.labelSmall?.copyWith(color: color, fontWeight: FontWeight.w600)),
+          Text(
+            text,
+            style: Theme.of(context).textTheme.labelSmall?.copyWith(
+              color: color,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
         ],
       ),
     );

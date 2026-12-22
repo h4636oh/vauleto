@@ -1,4 +1,3 @@
-import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -11,6 +10,7 @@ import '../services/document_scanner_service.dart';
 import '../services/entry_templates.dart';
 import '../widgets/entry_icon.dart';
 import '../widgets/media_viewer_dialog.dart';
+import '../widgets/document_widgets.dart';
 import '../widgets/motion.dart';
 import '../widgets/ocr_text_selector_dialog.dart';
 
@@ -45,8 +45,8 @@ class _LabeledField {
   final TextEditingController value;
 
   _LabeledField({String keyText = '', String valueText = ''})
-      : key = TextEditingController(text: keyText),
-        value = TextEditingController(text: valueText);
+    : key = TextEditingController(text: keyText),
+      value = TextEditingController(text: valueText);
 
   void dispose() {
     key.dispose();
@@ -93,6 +93,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       _loadPayload(existing.payload);
     } else if (widget.initialTemplate != null) {
       _applyTemplateFields(widget.initialTemplate!);
+    } else {
+      // Documents are mostly label/value pairs; start there.
+      _mode = _EntryContentMode.multiFields;
+      _fields.add(_LabeledField());
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
@@ -120,7 +124,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         if (child is ChildScalarNode) {
           _fields.add(_LabeledField(keyText: label, valueText: child.value));
         } else if (child is ChildListNode) {
-          _fields.add(_LabeledField(keyText: label, valueText: child.items.join('\n')));
+          _fields.add(
+            _LabeledField(keyText: label, valueText: child.items.join('\n')),
+          );
         }
       });
       if (_fields.isEmpty) {
@@ -154,15 +160,33 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     setState(() {
       _mode = mode;
       if (mode == _EntryContentMode.multiFields) {
+        // Keep what was typed: "Label: value" lines become fields.
+        final lines = _contentController.text
+            .split('\n')
+            .map((l) => l.trim())
+            .where((l) => l.isNotEmpty)
+            .toList();
         _contentController.clear();
-        if (_fields.isEmpty) {
-          _fields.add(_LabeledField());
+        for (final f in _fields) {
+          f.dispose();
         }
+        _fields.clear();
+        _mergeScannedLinesIntoFields(lines);
+        if (_fields.isEmpty) _fields.add(_LabeledField());
       } else {
+        final text = _fields
+            .where((f) => f.value.text.trim().isNotEmpty)
+            .map((f) {
+              final k = f.key.text.trim();
+              final v = f.value.text.trim();
+              return k.isEmpty ? v : '$k: $v';
+            })
+            .join('\n');
         for (final field in _fields) {
           field.dispose();
         }
         _fields.clear();
+        if (text.isNotEmpty) _contentController.text = text;
       }
     });
   }
@@ -199,9 +223,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final text = data?.text?.trim();
     if (text == null || text.isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Clipboard is empty')),
-        );
+        ScaffoldMessenger.of(
+          context,
+        ).showSnackBar(const SnackBar(content: Text('Clipboard is empty')));
       }
       return;
     }
@@ -231,7 +255,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       filled: true,
       fillColor: colorScheme.surfaceContainerHigh,
       alignLabelWithHint: true,
-      contentPadding: contentPadding ??
+      contentPadding:
+          contentPadding ??
           const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
       border: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
@@ -243,7 +268,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       ),
       focusedBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
-        borderSide: BorderSide(color: colorScheme.primary.withValues(alpha: 0.4)),
+        borderSide: BorderSide(
+          color: colorScheme.primary.withValues(alpha: 0.4),
+        ),
       ),
       errorBorder: OutlineInputBorder(
         borderRadius: BorderRadius.circular(16),
@@ -274,12 +301,25 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(title, style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+              Text(
+                title,
+                style: theme.textTheme.titleLarge?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
+              ),
               const SizedBox(height: 4),
-              Text(subtitle, style: theme.textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant)),
+              Text(
+                subtitle,
+                style: theme.textTheme.bodyMedium?.copyWith(
+                  color: colorScheme.onSurfaceVariant,
+                ),
+              ),
               const SizedBox(height: 20),
               ListTile(
-                leading: Icon(Icons.camera_alt_rounded, color: colorScheme.primary),
+                leading: Icon(
+                  Icons.camera_alt_rounded,
+                  color: colorScheme.primary,
+                ),
                 title: const Text('Take photo'),
                 onTap: () {
                   Navigator.of(ctx).pop();
@@ -287,7 +327,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                 },
               ),
               ListTile(
-                leading: Icon(Icons.photo_library_rounded, color: colorScheme.primary),
+                leading: Icon(
+                  Icons.photo_library_rounded,
+                  color: colorScheme.primary,
+                ),
                 title: const Text('Choose photo'),
                 onTap: () {
                   Navigator.of(ctx).pop();
@@ -295,7 +338,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                 },
               ),
               ListTile(
-                leading: Icon(Icons.picture_as_pdf_rounded, color: colorScheme.primary),
+                leading: Icon(
+                  Icons.picture_as_pdf_rounded,
+                  color: colorScheme.primary,
+                ),
                 title: const Text('Choose PDF'),
                 onTap: () {
                   Navigator.of(ctx).pop();
@@ -319,16 +365,6 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     );
   }
 
-  void _showAttachOptionsModal() {
-    _showMediaSheet(
-      title: 'Attach file',
-      subtitle: 'Add a photo or PDF — keep existing attachments',
-      onCamera: () => _handleAttach(DocumentScannerService.attachCameraPhoto),
-      onPhoto: () => _handleAttach(DocumentScannerService.attachGalleryPhoto),
-      onPdf: () => _handleAttach(DocumentScannerService.attachPdf),
-    );
-  }
-
   void _addAttachment(String dataBase64, {String? name}) {
     setState(() {
       _attachments.add(
@@ -342,7 +378,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     });
   }
 
-  Future<void> _handleAttach(Future<AttachedMediaResult?> Function() attachAction) async {
+  Future<void> _handleAttach(
+    Future<AttachedMediaResult?> Function() attachAction,
+  ) async {
     setState(() => _isScanning = true);
     try {
       final result = await attachAction();
@@ -352,13 +390,19 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         return;
       }
       if (_titleController.text.trim().isEmpty) {
-        _titleController.text = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+        _titleController.text = result.sourceName.replaceAll(
+          RegExp(r'\.[^.]+$'),
+          '',
+        );
       }
       _addAttachment(result.imageBase64, name: result.sourceName);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Attach failed: $e'), backgroundColor: Colors.redAccent),
+          SnackBar(
+            content: Text('Attach failed: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
         );
       }
     } finally {
@@ -366,7 +410,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
   }
 
-  Future<void> _handleDocumentScan(Future<ExtractedDocumentResult?> Function() scanAction) async {
+  Future<void> _handleDocumentScan(
+    Future<ExtractedDocumentResult?> Function() scanAction,
+  ) async {
     setState(() => _isScanning = true);
     try {
       final result = await scanAction();
@@ -379,7 +425,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         return;
       }
 
-      final selectionResult = await OcrTextSelectorDialog.show(context, result: result);
+      final selectionResult = await OcrTextSelectorDialog.show(
+        context,
+        result: result,
+      );
       if (!mounted || selectionResult == null) {
         setState(() => _isScanning = false);
         return;
@@ -399,8 +448,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         final selectedLines = selectionResult.selectedLines;
         if (selectedLines.isNotEmpty) {
           if (_titleController.text.trim().isEmpty) {
-            _titleController.text =
-                selectionResult.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+            _titleController.text = selectionResult.sourceName.replaceAll(
+              RegExp(r'\.[^.]+$'),
+              '',
+            );
           }
           if (_mode == _EntryContentMode.multiFields) {
             _mergeScannedLinesIntoFields(selectedLines);
@@ -409,7 +460,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             if (_contentController.text.trim().isEmpty) {
               _contentController.text = text;
             } else {
-              _contentController.text = '${_contentController.text.trim()}\n$text';
+              _contentController.text =
+                  '${_contentController.text.trim()}\n$text';
             }
           }
         }
@@ -417,7 +469,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Document error: $e'), backgroundColor: Colors.redAccent),
+          SnackBar(
+            content: Text('Document error: $e'),
+            backgroundColor: Colors.redAccent,
+          ),
         );
       }
     } finally {
@@ -439,9 +494,13 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
           _fields.add(_LabeledField(keyText: k, valueText: v));
         }
       } else {
-        final blank = _fields.where((f) => f.value.text.trim().isEmpty).toList();
+        final blank = _fields
+            .where((f) => f.value.text.trim().isEmpty)
+            .toList();
         if (blank.isNotEmpty) {
-          if (blank.first.key.text.trim().isEmpty) blank.first.key.text = 'Note';
+          if (blank.first.key.text.trim().isEmpty) {
+            blank.first.key.text = 'Note';
+          }
           blank.first.value.text = line;
         } else {
           _fields.add(_LabeledField(keyText: 'Note', valueText: line));
@@ -487,7 +546,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   }
 
   Future<void> _pickDate({required bool isExpiry}) async {
-    final initial = isExpiry ? (_expiresAt ?? DateTime.now()) : (_remindAt ?? DateTime.now());
+    final initial = isExpiry
+        ? (_expiresAt ?? DateTime.now())
+        : (_remindAt ?? DateTime.now());
     final picked = await showDatePicker(
       context: context,
       initialDate: initial,
@@ -572,178 +633,451 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
   }
 
+  // ------------------------------------------------------------------ UI
+
+  Future<void> _pickIconAndColour() async {
+    await VauletMotion.selectionHaptic();
+    if (!mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final theme = Theme.of(ctx);
+          final cs = theme.colorScheme;
+          final accent = parseAccentColor(_accentColor) ?? cs.primary;
+          void update(VoidCallback fn) {
+            VauletMotion.selectionHaptic();
+            setState(fn);
+            setSheet(() {});
+          }
+
+          return SafeArea(
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Icon',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  GridView.count(
+                    crossAxisCount: 6,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 8,
+                    crossAxisSpacing: 8,
+                    children: [
+                      for (final name in kEntryIconNames)
+                        _SelectableTile(
+                          selected: (_iconName ?? 'wallet') == name,
+                          color: accent,
+                          onTap: () => update(() => _iconName = name),
+                          child: Icon(entryIconData(name), size: 22),
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 20),
+                  Text(
+                    'Colour',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  Wrap(
+                    spacing: 10,
+                    runSpacing: 10,
+                    children: [
+                      _ColourDot(
+                        color: cs.primary,
+                        selected: _accentColor == null,
+                        onTap: () => update(() => _accentColor = null),
+                      ),
+                      for (final hex in kEntryAccentPresets)
+                        _ColourDot(
+                          color: parseAccentColor(hex)!,
+                          selected: _accentColor == hex,
+                          onTap: () => update(() => _accentColor = hex),
+                        ),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _showAddFileSheet() async {
+    await VauletMotion.selectionHaptic();
+    if (!mounted) return;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        Widget tile(IconData icon, String label, String value) => Expanded(
+          child: Material(
+            color: cs.surfaceContainerHigh,
+            borderRadius: BorderRadius.circular(16),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(16),
+              onTap: () => Navigator.pop(ctx, value),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 14),
+                child: Column(
+                  children: [
+                    Icon(icon, color: cs.primary),
+                    const SizedBox(height: 6),
+                    Text(label, style: theme.textTheme.labelLarge),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        Widget row(String prefix) => Row(
+          children: [
+            tile(Icons.camera_alt_rounded, 'Camera', '$prefix:camera'),
+            const SizedBox(width: 8),
+            tile(Icons.photo_library_rounded, 'Photo', '$prefix:photo'),
+            const SizedBox(width: 8),
+            tile(Icons.picture_as_pdf_rounded, 'PDF', '$prefix:pdf'),
+          ],
+        );
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(
+                  'Scan and read text',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  'Keeps the file and lets you pick lines to turn into fields',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                row('scan'),
+                const SizedBox(height: 20),
+                Text(
+                  'Only attach',
+                  style: theme.textTheme.titleSmall?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                const SizedBox(height: 12),
+                row('attach'),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+    switch (choice) {
+      case 'scan:camera':
+        await _handleDocumentScan(DocumentScannerService.takePhoto);
+      case 'scan:photo':
+        await _handleDocumentScan(DocumentScannerService.uploadPhoto);
+      case 'scan:pdf':
+        await _handleDocumentScan(DocumentScannerService.uploadPdf);
+      case 'attach:camera':
+        await _handleAttach(DocumentScannerService.attachCameraPhoto);
+      case 'attach:photo':
+        await _handleAttach(DocumentScannerService.attachGalleryPhoto);
+      case 'attach:pdf':
+        await _handleAttach(DocumentScannerService.attachPdf);
+    }
+  }
+
+  void _removeField(_LabeledField field) {
+    VauletMotion.selectionHaptic();
+    setState(() {
+      _fields.remove(field);
+      field.dispose();
+      if (_fields.isEmpty) _fields.add(_LabeledField());
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
+    final cs = theme.colorScheme;
     final dateFmt = DateFormat.yMMMd();
+    final accent = parseAccentColor(_accentColor) ?? cs.primary;
+    final isNote = _mode == _EntryContentMode.simpleText;
 
     return Scaffold(
-      appBar: widget.isEmbedded
-          ? null
-          : AppBar(
-              title: Text(_isEditing ? 'Edit document' : (widget.initialTemplate?.label ?? 'New document')),
-              actions: [
-                IconButton(
-                  icon: Icon(_isFavorite ? Icons.star_rounded : Icons.star_outline_rounded),
-                  tooltip: _isFavorite ? 'Unfavorite' : 'Favorite',
-                  onPressed: () => setState(() => _isFavorite = !_isFavorite),
-                ),
-                IconButton(
-                  icon: Icon(_isEditing ? Icons.check_rounded : Icons.add_rounded),
-                  tooltip: _isEditing ? 'Update entry' : 'Create entry',
-                  onPressed: _saveEntry,
-                ),
-              ],
+      appBar: AppBar(
+        leading: IconButton(
+          tooltip: 'Close',
+          icon: const Icon(Icons.close_rounded),
+          onPressed: () => Navigator.of(context).maybePop(),
+        ),
+        title: Text(
+          _isEditing
+              ? 'Edit'
+              : (widget.initialTemplate?.label ?? 'New document'),
+        ),
+        actions: [
+          IconButton(
+            tooltip: _isFavorite ? 'Remove from favorites' : 'Add to favorites',
+            icon: AnimatedSwitcher(
+              duration: VauletMotion.fast,
+              transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
+              child: Icon(
+                _isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+                key: ValueKey(_isFavorite),
+                color: _isFavorite ? accent : null,
+              ),
             ),
-      body: _isScanning
-          ? const Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
+            onPressed: () {
+              VauletMotion.selectionHaptic();
+              setState(() => _isFavorite = !_isFavorite);
+            },
+          ),
+          PopupMenuButton<String>(
+            onSelected: (v) {
+              if (v == 'paste') _pasteFromClipboard();
+            },
+            itemBuilder: (_) => const [
+              PopupMenuItem(
+                value: 'paste',
+                child: Text('Paste from clipboard'),
+              ),
+            ],
+          ),
+          Padding(
+            padding: const EdgeInsets.only(right: 12, left: 4),
+            child: FilledButton(
+              onPressed: _isScanning ? null : _saveEntry,
+              child: const Text('Save'),
+            ),
+          ),
+        ],
+        bottom: _isScanning
+            ? const PreferredSize(
+                preferredSize: Size.fromHeight(3),
+                child: LinearProgressIndicator(minHeight: 3),
+              )
+            : null,
+      ),
+      body: AbsorbPointer(
+        absorbing: _isScanning,
+        child: Form(
+          key: _formKey,
+          child: ListView(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
+            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+            children: [
+              // Icon + name
+              Row(
                 children: [
-                  CircularProgressIndicator(),
-                  SizedBox(height: 16),
-                  Text('Working…'),
+                  Tooltip(
+                    message: 'Change icon and colour',
+                    child: InkWell(
+                      borderRadius: BorderRadius.circular(18),
+                      onTap: _pickIconAndColour,
+                      child: AnimatedContainer(
+                        duration: VauletMotion.normal,
+                        curve: Curves.easeOutCubic,
+                        width: 56,
+                        height: 56,
+                        decoration: BoxDecoration(
+                          color: accent.withValues(alpha: 0.15),
+                          borderRadius: BorderRadius.circular(18),
+                        ),
+                        child: Stack(
+                          children: [
+                            Center(
+                              child: AnimatedSwitcher(
+                                duration: VauletMotion.normal,
+                                switchInCurve: Curves.easeOutBack,
+                                transitionBuilder: (c, a) =>
+                                    ScaleTransition(scale: a, child: c),
+                                child: Icon(
+                                  entryIconData(_iconName),
+                                  key: ValueKey(_iconName),
+                                  color: accent,
+                                  size: 26,
+                                ),
+                              ),
+                            ),
+                            Positioned(
+                              right: 4,
+                              bottom: 4,
+                              child: Icon(
+                                Icons.expand_more_rounded,
+                                size: 14,
+                                color: accent,
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: TextFormField(
+                      controller: _titleController,
+                      autofocus:
+                          !_isEditing &&
+                          widget.initialTemplate == null &&
+                          !widget.startWithScan,
+                      textInputAction: TextInputAction.next,
+                      textCapitalization: TextCapitalization.sentences,
+                      style: theme.textTheme.headlineSmall?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                      decoration: const InputDecoration(
+                        hintText: 'Document name',
+                        filled: false,
+                        border: InputBorder.none,
+                        enabledBorder: InputBorder.none,
+                        focusedBorder: InputBorder.none,
+                        contentPadding: EdgeInsets.symmetric(vertical: 8),
+                      ),
+                      validator: (val) => (val == null || val.trim().isEmpty)
+                          ? 'Give it a name'
+                          : null,
+                    ),
+                  ),
                 ],
               ),
-            )
-          : Form(
-              key: _formKey,
-              child: Column(
+
+              if (!_isEditing && widget.initialTemplate == null) ...[
+                const SizedBox(height: 12),
+                SizedBox(
+                  height: 40,
+                  child: ListView.separated(
+                    scrollDirection: Axis.horizontal,
+                    itemCount: EntryTemplates.all.length,
+                    separatorBuilder: (_, _) => const SizedBox(width: 8),
+                    itemBuilder: (ctx, i) {
+                      final t = EntryTemplates.all[i];
+                      return ActionChip(
+                        avatar: Icon(entryIconData(t.iconName), size: 16),
+                        label: Text(t.label),
+                        onPressed: () => _applyTemplate(t),
+                      );
+                    },
+                  ),
+                ),
+              ],
+
+              // Photos & files
+              _sectionTitle(context, 'Photos & files'),
+              SizedBox(
+                height: 96,
+                child: ListView(
+                  scrollDirection: Axis.horizontal,
+                  children: [
+                    for (var i = 0; i < _attachments.length; i++)
+                      Padding(
+                        padding: const EdgeInsets.only(right: 10),
+                        child: _AttachmentTile(
+                          key: ValueKey(_attachments[i].id),
+                          attachment: _attachments[i],
+                          onOpen: () => MediaViewerDialog.show(
+                            context,
+                            imageBase64: _attachments[i].dataBase64,
+                            title: _titleController.text.isEmpty
+                                ? 'Attachment'
+                                : _titleController.text,
+                          ),
+                          onRemove: () =>
+                              setState(() => _attachments.removeAt(i)),
+                        ),
+                      ),
+                    _AddTile(
+                      onTap: _showAddFileSheet,
+                      label: _attachments.isEmpty ? 'Scan or add' : 'Add',
+                    ),
+                  ],
+                ),
+              ),
+
+              // Details
+              Row(
                 children: [
-                  Expanded(
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                      children: [
-                        if (!_isEditing && widget.initialTemplate == null) ...[
-                          Text(
-                            'Document type',
-                            style: theme.textTheme.labelLarge?.copyWith(color: colorScheme.primary),
-                          ),
-                          const SizedBox(height: 8),
-                          SizedBox(
-                            height: 40,
-                            child: ListView.separated(
-                              scrollDirection: Axis.horizontal,
-                              itemCount: EntryTemplates.all.length,
-                              separatorBuilder: (_, _) => const SizedBox(width: 8),
-                              itemBuilder: (ctx, i) {
-                                final t = EntryTemplates.all[i];
-                                return ActionChip(
-                                  avatar: Icon(entryIconData(t.iconName), size: 16),
-                                  label: Text(t.label),
-                                  onPressed: () => _applyTemplate(t),
-                                );
-                              },
-                            ),
-                          ),
-                          const SizedBox(height: 12),
-                        ],
-                        TextFormField(
-                          controller: _titleController,
-                          autofocus: !_isEditing,
-                          textInputAction: TextInputAction.next,
-                          scrollPadding: EdgeInsets.zero,
-                          style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w600),
-                          decoration: _roundedDecoration(colorScheme: colorScheme, hintText: 'Document name'),
-                          validator: (val) {
-                            if (val == null || val.trim().isEmpty) return 'Name required';
-                            return null;
-                          },
+                  Expanded(child: _sectionTitle(context, 'Details')),
+                  Padding(
+                    padding: const EdgeInsets.only(top: 16),
+                    child: SegmentedButton<_EntryContentMode>(
+                      showSelectedIcon: false,
+                      style: const ButtonStyle(
+                        visualDensity: VisualDensity.compact,
+                      ),
+                      segments: const [
+                        ButtonSegment(
+                          value: _EntryContentMode.multiFields,
+                          label: Text('Fields'),
                         ),
-                        const SizedBox(height: 12),
-                        SizedBox(
-                          width: double.infinity,
-                          child: SegmentedButton<_EntryContentMode>(
-                            showSelectedIcon: false,
-                            segments: const [
-                              ButtonSegment(
-                                value: _EntryContentMode.simpleText,
-                                label: Text('Note'),
-                              ),
-                              ButtonSegment(
-                                value: _EntryContentMode.multiFields,
-                                label: Text('Fields'),
-                              ),
-                            ],
-                            selected: {_mode},
-                            onSelectionChanged: (set) => _setMode(set.first),
-                          ),
+                        ButtonSegment(
+                          value: _EntryContentMode.simpleText,
+                          label: Text('Note'),
                         ),
-                        const SizedBox(height: 12),
-                        if (_mode == _EntryContentMode.simpleText) ...[
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Markdown'),
-                            subtitle: const Text('Render formatting when viewing'),
-                            value: _isMarkdown,
-                            onChanged: (v) => setState(() => _isMarkdown = v),
-                          ),
+                      ],
+                      selected: {_mode},
+                      onSelectionChanged: (set) => _setMode(set.first),
+                    ),
+                  ),
+                ],
+              ),
+              AnimatedSize(
+                duration: VauletMotion.normal,
+                curve: Curves.easeOutCubic,
+                alignment: Alignment.topCenter,
+                child: isNote
+                    ? Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
                           TextField(
                             controller: _contentController,
-                            minLines: 4,
-                            maxLines: 12,
-                            scrollPadding: EdgeInsets.zero,
+                            minLines: 5,
+                            maxLines: 14,
+                            textCapitalization: TextCapitalization.sentences,
                             decoration: _roundedDecoration(
-                              colorScheme: colorScheme,
-                              hintText: _isMarkdown ? '# Heading\n\nWrite markdown…' : 'Text to save…',
+                              colorScheme: cs,
+                              hintText: _isMarkdown
+                                  ? '# Heading\n\nWrite markdown…'
+                                  : 'Write anything…',
                               contentPadding: const EdgeInsets.all(16),
                             ),
                           ),
-                        ] else ...[
-                          ..._fields.asMap().entries.map((e) {
-                            final idx = e.key;
-                            final field = e.value;
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    flex: 2,
-                                    child: TextField(
-                                      controller: field.key,
-                                      scrollPadding: EdgeInsets.zero,
-                                      decoration: _roundedDecoration(
-                                        colorScheme: colorScheme,
-                                        hintText: 'Label',
-                                        contentPadding: const EdgeInsets.symmetric(
-                                          horizontal: 14,
-                                          vertical: 12,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  const SizedBox(width: 8),
-                                  Expanded(
-                                    flex: 3,
-                                    child: TextField(
-                                      controller: field.value,
-                                      scrollPadding: EdgeInsets.zero,
-                                      decoration: _roundedDecoration(
-                                        colorScheme: colorScheme,
-                                        hintText: 'Value',
-                                        contentPadding: const EdgeInsets.symmetric(
-                                          horizontal: 14,
-                                          vertical: 12,
-                                        ),
-                                      ),
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: 'Remove',
-                                    icon: const Icon(Icons.close_rounded, size: 20),
-                                    onPressed: () {
-                                      setState(() {
-                                        _fields.removeAt(idx).dispose();
-                                        if (_fields.isEmpty) _fields.add(_LabeledField());
-                                      });
-                                    },
-                                  ),
-                                ],
-                              ),
-                            );
-                          }),
+                          const SizedBox(height: 8),
+                          FilterChip(
+                            label: const Text('Markdown formatting'),
+                            selected: _isMarkdown,
+                            onSelected: (v) => setState(() => _isMarkdown = v),
+                          ),
+                        ],
+                      )
+                    : Column(
+                        children: [
+                          for (final field in _fields)
+                            _FieldCard(
+                              key: ValueKey(field),
+                              field: field,
+                              onRemove: () => _removeField(field),
+                            ),
                           Align(
                             alignment: Alignment.centerLeft,
                             child: TextButton.icon(
@@ -753,264 +1087,360 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                             ),
                           ),
                         ],
-                        const SizedBox(height: 12),
-                        TextField(
-                          controller: _tagsController,
-                          scrollPadding: EdgeInsets.zero,
-                          decoration: _roundedDecoration(
-                            colorScheme: colorScheme,
-                            hintText: 'Tags (comma separated)',
-                          ),
-                        ),
-                        const SizedBox(height: 12),
-                        Text('Icon', style: theme.textTheme.labelLarge),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: kEntryIconNames.map((name) {
-                            final selected = _iconName == name;
-                            return ChoiceChip(
-                              selected: selected,
-                              label: Icon(entryIconData(name), size: 18),
-                              onSelected: (_) => setState(() => _iconName = selected ? null : name),
-                            );
-                          }).toList(),
-                        ),
-                        const SizedBox(height: 12),
-                        Text('Accent', style: theme.textTheme.labelLarge),
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            ChoiceChip(
-                              selected: _accentColor == null,
-                              label: const Text('None'),
-                              onSelected: (_) => setState(() => _accentColor = null),
-                            ),
-                            ...kEntryAccentPresets.map((hex) {
-                              final color = parseAccentColor(hex)!;
-                              final selected = _accentColor == hex;
-                              return ChoiceChip(
-                                selected: selected,
-                                label: Container(
-                                  width: 16,
-                                  height: 16,
-                                  decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-                                ),
-                                onSelected: (_) => setState(() => _accentColor = selected ? null : hex),
-                              );
-                            }),
-                          ],
-                        ),
-                        const SizedBox(height: 12),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.event_rounded),
-                          title: Text(
-                            _expiresAt == null ? 'Expiry date' : 'Expires ${dateFmt.format(_expiresAt!)}',
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_expiresAt != null)
-                                IconButton(
-                                  icon: const Icon(Icons.clear_rounded),
-                                  onPressed: () => setState(() => _expiresAt = null),
-                                ),
-                              IconButton(
-                                icon: const Icon(Icons.edit_calendar_rounded),
-                                onPressed: () => _pickDate(isExpiry: true),
-                              ),
-                            ],
-                          ),
-                        ),
-                        ListTile(
-                          contentPadding: EdgeInsets.zero,
-                          leading: const Icon(Icons.alarm_rounded),
-                          title: Text(
-                            _remindAt == null ? 'Reminder date' : 'Remind ${dateFmt.format(_remindAt!)}',
-                          ),
-                          trailing: Row(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              if (_remindAt != null)
-                                IconButton(
-                                  icon: const Icon(Icons.clear_rounded),
-                                  onPressed: () => setState(() => _remindAt = null),
-                                ),
-                              IconButton(
-                                icon: const Icon(Icons.edit_calendar_rounded),
-                                onPressed: () => _pickDate(isExpiry: false),
-                              ),
-                            ],
-                          ),
-                        ),
-                        if (widget.isEmbedded)
-                          SwitchListTile(
-                            contentPadding: EdgeInsets.zero,
-                            title: const Text('Favorite'),
-                            value: _isFavorite,
-                            onChanged: (v) => setState(() => _isFavorite = v),
-                          ),
-                        if (_attachments.isNotEmpty) ...[
-                          const SizedBox(height: 8),
-                          ..._attachments.asMap().entries.map((e) {
-                            return Padding(
-                              padding: const EdgeInsets.only(bottom: 10),
-                              child: _buildAttachedPreviewCard(context, e.key, e.value),
-                            );
-                          }),
-                        ],
-                        const SizedBox(height: 8),
-                        Wrap(
-                          spacing: 8,
-                          runSpacing: 8,
-                          children: [
-                            ActionChip(
-                              avatar: Icon(LucideIcons.scanLine, size: 18, color: colorScheme.primary),
-                              label: const Text('Scan'),
-                              onPressed: _showScanOptionsModal,
-                            ),
-                            ActionChip(
-                              avatar: Icon(LucideIcons.paperclip, size: 18, color: colorScheme.primary),
-                              label: Text(_attachments.isEmpty ? 'Attach' : 'Add attachment'),
-                              onPressed: _showAttachOptionsModal,
-                            ),
-                            ActionChip(
-                              avatar: Icon(Icons.content_paste_rounded, size: 18, color: colorScheme.primary),
-                              label: const Text('Clipboard'),
-                              onPressed: _pasteFromClipboard,
-                            ),
-                          ],
-                        ),
-                      ],
-                    ),
+                      ),
+              ),
+
+              // Organize
+              _sectionTitle(context, 'Organize'),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  _dateChip(
+                    icon: Icons.event_rounded,
+                    emptyLabel: 'Expiry date',
+                    value: _expiresAt == null
+                        ? null
+                        : 'Expires ${dateFmt.format(_expiresAt!)}',
+                    onPick: () => _pickDate(isExpiry: true),
+                    onClear: () => setState(() => _expiresAt = null),
                   ),
-                  Container(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-                    decoration: BoxDecoration(
-                      color: colorScheme.surface,
-                      border: Border(
-                        top: BorderSide(color: colorScheme.outlineVariant.withValues(alpha: 0.5)),
-                      ),
+                  _dateChip(
+                    icon: Icons.alarm_rounded,
+                    emptyLabel: 'Reminder',
+                    value: _remindAt == null
+                        ? null
+                        : 'Remind ${dateFmt.format(_remindAt!)}',
+                    onPick: () => _pickDate(isExpiry: false),
+                    onClear: () => setState(() => _remindAt = null),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                controller: _tagsController,
+                decoration:
+                    _roundedDecoration(
+                      colorScheme: cs,
+                      hintText: 'Tags, e.g. ids, travel',
+                    ).copyWith(
+                      prefixIcon: const Icon(Icons.sell_outlined, size: 20),
                     ),
-                    child: SafeArea(
-                      top: false,
-                      child: SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                          icon: Icon(_isEditing ? Icons.check_rounded : Icons.add_rounded),
-                          label: Text(_isEditing ? 'Update entry' : 'Create entry'),
-                          style: FilledButton.styleFrom(
-                            padding: const EdgeInsets.symmetric(vertical: 16),
-                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-                          ),
-                          onPressed: _saveEntry,
-                        ),
-                      ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _sectionTitle(BuildContext context, String text) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(4, 24, 4, 10),
+      child: Text(
+        text,
+        style: theme.textTheme.labelLarge?.copyWith(
+          color: theme.colorScheme.primary,
+          fontWeight: FontWeight.w700,
+        ),
+      ),
+    );
+  }
+
+  Widget _dateChip({
+    required IconData icon,
+    required String emptyLabel,
+    required String? value,
+    required VoidCallback onPick,
+    required VoidCallback onClear,
+  }) {
+    if (value == null) {
+      return ActionChip(
+        avatar: Icon(icon, size: 18),
+        label: Text(emptyLabel),
+        onPressed: onPick,
+      );
+    }
+    return InputChip(
+      avatar: Icon(icon, size: 18),
+      label: Text(value),
+      onPressed: onPick,
+      onDeleted: onClear,
+    );
+  }
+}
+
+class _FieldCard extends StatelessWidget {
+  final _LabeledField field;
+  final VoidCallback onRemove;
+  const _FieldCard({super.key, required this.field, required this.onRemove});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    const bare = InputDecoration(
+      filled: false,
+      isDense: true,
+      border: InputBorder.none,
+      enabledBorder: InputBorder.none,
+      focusedBorder: InputBorder.none,
+      contentPadding: EdgeInsets.symmetric(vertical: 4),
+    );
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0, end: 1),
+      duration: VauletMotion.normal,
+      curve: Curves.easeOutCubic,
+      builder: (context, t, child) => Opacity(
+        opacity: t,
+        child: Transform.translate(
+          offset: Offset(0, (1 - t) * 8),
+          child: child,
+        ),
+      ),
+      child: Container(
+        margin: const EdgeInsets.only(bottom: 8),
+        padding: const EdgeInsets.fromLTRB(14, 6, 4, 8),
+        decoration: BoxDecoration(
+          color: cs.surfaceContainerHigh,
+          borderRadius: BorderRadius.circular(16),
+        ),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  TextField(
+                    controller: field.key,
+                    textCapitalization: TextCapitalization.sentences,
+                    style: theme.textTheme.labelLarge?.copyWith(
+                      color: cs.primary,
                     ),
+                    decoration: bare.copyWith(hintText: 'Label'),
+                  ),
+                  TextField(
+                    controller: field.value,
+                    minLines: 1,
+                    maxLines: 4,
+                    style: theme.textTheme.bodyLarge,
+                    decoration: bare.copyWith(hintText: 'Value'),
                   ),
                 ],
               ),
             ),
-    );
-  }
-
-  Widget _buildAttachedPreviewCard(BuildContext context, int index, VaultAttachment attachment) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final imageBase64 = attachment.dataBase64;
-    final isPdf = attachment.isPdf;
-
-    Widget mediaWidget;
-    if (isPdf) {
-      mediaWidget = Container(
-        height: 70,
-        color: colorScheme.surfaceContainerHighest,
-        child: Row(
-          mainAxisAlignment: MainAxisAlignment.center,
-          children: [
-            Icon(Icons.picture_as_pdf_rounded, color: colorScheme.error, size: 32),
-            const SizedBox(width: 8),
-            Text(
-              attachment.name ?? 'PDF attached',
-              style: theme.textTheme.labelMedium?.copyWith(fontWeight: FontWeight.bold),
+            IconButton(
+              tooltip: 'Remove field',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                Icons.close_rounded,
+                size: 18,
+                color: cs.onSurfaceVariant,
+              ),
+              onPressed: onRemove,
             ),
           ],
         ),
-      );
-    } else {
-      try {
-        final pureBase64 = imageBase64.contains(',') ? imageBase64.split(',').last : imageBase64;
-        final bytes = base64Decode(pureBase64);
-        mediaWidget = Image.memory(
-          bytes,
-          height: 120,
-          width: double.infinity,
-          fit: BoxFit.cover,
-          errorBuilder: (ctx, err, stack) => const Icon(Icons.broken_image_rounded, size: 48),
-        );
-      } catch (e) {
-        mediaWidget = const SizedBox.shrink();
-      }
-    }
+      ),
+    );
+  }
+}
 
-    return Card(
-      elevation: 0,
-      color: colorScheme.surfaceContainerHigh,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-      clipBehavior: Clip.antiAlias,
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Stack(
-            children: [
-              mediaWidget,
-              Positioned(
-                top: 8,
-                right: 8,
-                child: IconButton.filledTonal(
-                  icon: const Icon(Icons.delete_outline_rounded, size: 18),
-                  tooltip: 'Remove',
-                  style: IconButton.styleFrom(
-                    backgroundColor: Colors.black54,
-                    foregroundColor: Colors.white,
+class _AttachmentTile extends StatelessWidget {
+  final VaultAttachment attachment;
+  final VoidCallback onOpen;
+  final VoidCallback onRemove;
+  const _AttachmentTile({
+    super.key,
+    required this.attachment,
+    required this.onOpen,
+    required this.onRemove,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return TweenAnimationBuilder<double>(
+      tween: Tween(begin: 0.85, end: 1),
+      duration: VauletMotion.normal,
+      curve: Curves.easeOutBack,
+      builder: (context, s, child) => Transform.scale(scale: s, child: child),
+      child: SizedBox(
+        width: 96,
+        height: 96,
+        child: Stack(
+          children: [
+            Positioned.fill(
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(16),
+                child: GestureDetector(
+                  onTap: attachment.isPdf ? null : onOpen,
+                  child: attachment.isPdf
+                      ? Container(
+                          color: cs.errorContainer,
+                          padding: const EdgeInsets.all(8),
+                          child: Column(
+                            mainAxisAlignment: MainAxisAlignment.center,
+                            children: [
+                              Icon(
+                                Icons.picture_as_pdf_rounded,
+                                color: cs.onErrorContainer,
+                              ),
+                              const SizedBox(height: 4),
+                              Text(
+                                attachment.name ?? 'PDF',
+                                maxLines: 2,
+                                textAlign: TextAlign.center,
+                                overflow: TextOverflow.ellipsis,
+                                style: Theme.of(context).textTheme.labelSmall
+                                    ?.copyWith(color: cs.onErrorContainer),
+                              ),
+                            ],
+                          ),
+                        )
+                      : AttachmentImage(attachment: attachment, height: 96),
+                ),
+              ),
+            ),
+            Positioned(
+              top: 4,
+              right: 4,
+              child: Material(
+                color: Colors.black54,
+                shape: const CircleBorder(),
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: onRemove,
+                  child: const Padding(
+                    padding: EdgeInsets.all(4),
+                    child: Icon(
+                      Icons.close_rounded,
+                      size: 14,
+                      color: Colors.white,
+                    ),
                   ),
-                  onPressed: () => setState(() => _attachments.removeAt(index)),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+class _AddTile extends StatelessWidget {
+  final VoidCallback onTap;
+  final String label;
+  const _AddTile({required this.onTap, required this.label});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Material(
+      color: cs.primaryContainer.withValues(alpha: 0.5),
+      borderRadius: BorderRadius.circular(16),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: SizedBox(
+          width: 96,
+          height: 96,
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(LucideIcons.scanLine, color: cs.onPrimaryContainer),
+              const SizedBox(height: 6),
+              Text(
+                label,
+                style: theme.textTheme.labelMedium?.copyWith(
+                  color: cs.onPrimaryContainer,
                 ),
               ),
             ],
           ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-            child: Row(
-              children: [
-                Icon(Icons.lock_outlined, size: 14, color: colorScheme.primary),
-                const SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    isPdf ? 'Encrypted PDF' : 'Encrypted photo',
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.labelSmall?.copyWith(color: colorScheme.primary),
-                  ),
-                ),
-                TextButton.icon(
-                  icon: const Icon(Icons.fullscreen_rounded, size: 16),
-                  label: const Text('View'),
-                  onPressed: () {
-                    MediaViewerDialog.show(
-                      context,
-                      imageBase64: imageBase64,
-                      title: _titleController.text.isEmpty ? 'Attachment' : _titleController.text,
-                    );
-                  },
-                ),
-              ],
-            ),
+        ),
+      ),
+    );
+  }
+}
+
+class _SelectableTile extends StatelessWidget {
+  final bool selected;
+  final Color color;
+  final VoidCallback onTap;
+  final Widget child;
+  const _SelectableTile({
+    required this.selected,
+    required this.color,
+    required this.onTap,
+    required this.child,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AnimatedContainer(
+      duration: VauletMotion.fast,
+      curve: Curves.easeOutCubic,
+      decoration: BoxDecoration(
+        color: selected
+            ? color.withValues(alpha: 0.18)
+            : cs.surfaceContainerHigh,
+        borderRadius: BorderRadius.circular(selected ? 14 : 22),
+        border: Border.all(
+          color: selected ? color : Colors.transparent,
+          width: 1.5,
+        ),
+      ),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(14),
+        onTap: onTap,
+        child: IconTheme(
+          data: IconThemeData(color: selected ? color : cs.onSurfaceVariant),
+          child: Center(child: child),
+        ),
+      ),
+    );
+  }
+}
+
+class _ColourDot extends StatelessWidget {
+  final Color color;
+  final bool selected;
+  final VoidCallback onTap;
+  const _ColourDot({
+    required this.color,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: VauletMotion.fast,
+        curve: Curves.easeOutCubic,
+        width: 36,
+        height: 36,
+        padding: EdgeInsets.all(selected ? 4 : 0),
+        decoration: BoxDecoration(
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: selected ? color : Colors.transparent,
+            width: 2,
           ),
-        ],
+        ),
+        child: Container(
+          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          child: selected
+              ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
+              : null,
+        ),
       ),
     );
   }

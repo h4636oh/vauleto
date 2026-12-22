@@ -7,24 +7,43 @@ class VauletMotion {
   static const Duration normal = Duration(milliseconds: 320);
   static const Duration slow = Duration(milliseconds: 480);
 
+  /// Standard forward navigation. Uses the theme's page transition, which on
+  /// Android follows the system predictive-back gesture.
   static Future<T?> push<T extends Object?>(
     BuildContext context,
     Widget page, {
     bool fullscreenDialog = false,
   }) {
+    if (fullscreenDialog) return pushSheet<T>(context, page);
+    return Navigator.of(
+      context,
+    ).push<T>(MaterialPageRoute<T>(builder: (_) => page));
+  }
+
+  /// Creation flows rise from the bottom, like a sheet becoming a page.
+  static Future<T?> pushSheet<T extends Object?>(
+    BuildContext context,
+    Widget page,
+  ) {
     return Navigator.of(context).push<T>(
       PageRouteBuilder<T>(
-        fullscreenDialog: fullscreenDialog,
-        transitionDuration: normal,
-        reverseTransitionDuration: fast,
+        fullscreenDialog: true,
+        transitionDuration: const Duration(milliseconds: 420),
+        reverseTransitionDuration: const Duration(milliseconds: 260),
         pageBuilder: (context, animation, secondaryAnimation) => page,
         transitionsBuilder: (context, animation, secondaryAnimation, child) {
-          final curved = CurvedAnimation(parent: animation, curve: Curves.easeOutCubic);
+          final curved = CurvedAnimation(
+            parent: animation,
+            curve: Curves.easeOutQuart,
+            reverseCurve: Curves.easeInCubic,
+          );
           return FadeTransition(
-            opacity: curved,
+            opacity: Tween<double>(begin: 0, end: 1).animate(
+              CurvedAnimation(parent: animation, curve: const Interval(0, 0.6)),
+            ),
             child: SlideTransition(
               position: Tween<Offset>(
-                begin: const Offset(0.06, 0.02),
+                begin: const Offset(0, 0.12),
                 end: Offset.zero,
               ).animate(curved),
               child: child,
@@ -184,10 +203,7 @@ class _FloatingPulseState extends State<FloatingPulse>
         final t = _animation.value;
         return Transform.translate(
           offset: Offset(0, -widget.floatExtent * t),
-          child: Transform.scale(
-            scale: 1 + (0.03 * t),
-            child: child,
-          ),
+          child: Transform.scale(scale: 1 + (0.03 * t), child: child),
         );
       },
       child: widget.child,
