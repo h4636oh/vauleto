@@ -1,16 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Small glyph (QS tile, services): vault ring + keyhole, tinted by the system -->
+<!-- Small glyph (QS tile, notifications, autofill): the Vauleto mark, tinted by the system -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="24dp"
     android:height="24dp"
     android:viewportWidth="108"
     android:viewportHeight="108"
     android:tint="?android:attr/colorControlNormal">
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:fillType="evenOdd"
-        android:pathData="M54,4a50,50 0,1 1,0 100a50,50 0,1 1,0 -100z M54,18a36,36 0,1 0,0 72a36,36 0,1 0,0 -72z" />
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M54,34a12,12 0,0 1,6.2 22.3l3.2,18a2.5,2.5 0,0 1,-2.5 3h-13.8a2.5,2.5 0,0 1,-2.5 -3l3.2,-18a12,12 0,0 1,6.2 -22.3z" />
+    <group android:scaleX="1.55" android:scaleY="1.55" android:pivotX="54" android:pivotY="54">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M27.72,34.88L68.96,34.88L64.16,43.19L32.51,43.19ZM33.38,44.69L42.97,44.69L58.80,72.10L54.00,80.40ZM70.69,34.88L75.49,43.19L59.66,70.60L54.87,62.29Z" />
+    </group>
 </vector>

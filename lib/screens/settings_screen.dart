@@ -172,7 +172,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 24),
           Center(
             child: Text(
-              'Vaulet 1.0.0',
+              'Vauleto 1.0.0',
               style: theme.textTheme.bodySmall?.copyWith(color: muted),
             ),
           ),
@@ -209,7 +209,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               const VauletAppIcon(size: 56),
               const SizedBox(height: 16),
               Text(
-                'Vaulet',
+                'Vauleto',
                 style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
               ),
               const SizedBox(height: 6),
@@ -251,9 +251,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 Text('Use your documents while typing',
                     style: t.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 12),
-                const _Step(n: 1, text: 'Pick “Vaulet Autofill” as the autofill service on the next screen.'),
+                const _Step(n: 1, text: 'Pick “Vauleto Autofill” as the autofill service on the next screen.'),
                 const _Step(n: 2, text: 'Tap any text box in any app. Gboard shows your document fields as chips above the keys.'),
-                const _Step(n: 3, text: 'Type a few letters (e.g. “pass”, “aad”) to narrow the chips, or tap the Vaulet chip to search.'),
+                const _Step(n: 3, text: 'Type a few letters (e.g. “pass”, “aad”) to narrow the chips, or tap the Vauleto chip to search.'),
                 const _Step(n: 4, text: 'Confirm with fingerprint or screen lock and the value is filled in.'),
                 const SizedBox(height: 8),
                 Text(

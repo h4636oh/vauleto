@@ -12,7 +12,7 @@ class ShareService {
     return AppLifecycleManager.runWithPickerIgnore(() async {
       try {
         final buffer = StringBuffer();
-        buffer.writeln('Vaulet Vault Record');
+        buffer.writeln('Vauleto Vault Record');
         buffer.writeln('--------------------');
         buffer.writeln('Label: ${entry.rootKey}');
         if (entry.tags.isNotEmpty) {
@@ -23,7 +23,7 @@ class ShareService {
 
         await Share.share(
           buffer.toString(),
-          subject: 'Vaulet Record: ${entry.rootKey}',
+          subject: 'Vauleto Record: ${entry.rootKey}',
         );
         return true;
       } catch (e) {
@@ -40,7 +40,7 @@ class ShareService {
         final text = label.isNotEmpty ? '$label: $value' : value;
         await Share.share(
           text,
-          subject: label.isNotEmpty ? label : 'Vaulet Credential',
+          subject: label.isNotEmpty ? label : 'Vauleto Credential',
         );
         return true;
       } catch (e) {
@@ -79,7 +79,7 @@ class ShareService {
 
         await Share.shareXFiles(
           files,
-          text: 'Attached Document for "${entry.rootKey}" (Vaulet Encrypted Vault)',
+          text: 'Attached Document for "${entry.rootKey}" (Vauleto Encrypted Vault)',
           subject: 'Attachment: ${entry.rootKey}',
         );
         for (final file in created) {
@@ -104,8 +104,8 @@ class ShareService {
         await file.writeAsString(archiveJson, flush: true);
         await Share.shareXFiles(
           [XFile(file.path, mimeType: 'application/octet-stream', name: filename)],
-          subject: 'Vaulet encrypted backup',
-          text: 'Encrypted Vaulet .vault archive',
+          subject: 'Vauleto encrypted backup',
+          text: 'Encrypted Vauleto .vault archive',
         );
         try {
           if (await file.exists()) await file.delete();

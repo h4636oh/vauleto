@@ -50,7 +50,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
       'title': 'Scan once, find it forever',
       'subtitle': 'IDs, bills, certificates, policies',
       'description':
-          'Tap Add and scan a document or pick a photo or PDF. Vaulet reads the text on your phone so names and numbers become fields you can search and copy.',
+          'Tap Add and scan a document or pick a photo or PDF. Vauleto reads the text on your phone so names and numbers become fields you can search and copy.',
       'type': 'info',
     },
     {
@@ -66,7 +66,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
       'title': 'Fill forms from Gboard',
       'subtitle': 'Optional · works with your normal keyboard',
       'description':
-          'Turn on Vaulet Autofill and your document fields appear as chips above Gboard in any app. Confirm with fingerprint or screen lock to fill.',
+          'Turn on Vauleto Autofill and your document fields appear as chips above Gboard in any app. Confirm with fingerprint or screen lock to fill.',
       'type': 'autofill_setup',
     },
     {
@@ -163,7 +163,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        title: Text('Vaulet Guide (${_currentPage + 1}/${_pages.length})'),
+        title: Text('Vauleto Guide (${_currentPage + 1}/${_pages.length})'),
         actions: [
           TextButton(
             onPressed: _skipOrClose,
@@ -243,7 +243,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                         icon: Icons.code_rounded,
                                         title: '1. Free & Open Source (GNU GPL v2)',
                                         desc:
-                                            'Vaulet is licensed under the GNU General Public License v2. Free to use, inspect, and modify.',
+                                            'Vauleto is licensed under the GNU General Public License v2. Free to use, inspect, and modify.',
                                       ),
                                       const SizedBox(height: 12),
                                       _buildBulletPoint(
@@ -341,7 +341,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                 child: ListTile(
                                   leading: Icon(Icons.touch_app_rounded, color: colorScheme.primary),
                                   title: const Text('Turn on Gboard suggestions'),
-                                  subtitle: const Text('Pick “Vaulet Autofill” on the next screen'),
+                                  subtitle: const Text('Pick “Vauleto Autofill” on the next screen'),
                                   trailing: const Icon(Icons.chevron_right_rounded),
                                   onTap: () {
                                     NativeBridge.openAutofillSettings();

@@ -337,7 +337,7 @@ class VaultEntry {
     return list;
   }
 
-  /// All searchable leaf fields for the Vaulet Keyboard (not just pinned).
+  /// All searchable leaf fields for the Vauleto Keyboard (not just pinned).
   List<Map<String, String>> resolveAllSearchableFields() {
     final List<Map<String, String>> list = [];
 

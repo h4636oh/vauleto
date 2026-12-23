@@ -151,7 +151,7 @@ class VaultNotifier extends StateNotifier<VaultState> {
     if (state.isAppUnlocked) return true;
 
     final success = await BiometricService.authenticate(
-      reason: 'Authenticate biometrics or PIN to unlock Vaulet',
+      reason: 'Authenticate biometrics or PIN to unlock Vauleto',
     );
     if (success) {
       state = state.copyWith(isAppUnlocked: true);

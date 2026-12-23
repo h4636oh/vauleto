@@ -605,7 +605,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
-                  'Vaulet',
+                  'Vauleto',
                   style: theme.textTheme.headlineSmall?.copyWith(
                     fontWeight: FontWeight.w800,
                   ),
@@ -1031,7 +1031,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           ),
           const SizedBox(height: 8),
           Text(
-            'Scan an ID, bill or certificate. Vaulet reads the text so you can find and copy numbers in a tap — all stored only on this phone.',
+            'Scan an ID, bill or certificate. Vauleto reads the text so you can find and copy numbers in a tap — all stored only on this phone.',
             textAlign: TextAlign.center,
             style: theme.textTheme.bodyMedium?.copyWith(
               color: cs.onSurfaceVariant,
@@ -1076,7 +1076,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               StaggeredEntrance(
                 index: 0,
                 child: Text(
-                  'Vaulet is locked',
+                  'Vauleto is locked',
                   style: theme.textTheme.headlineMedium?.copyWith(
                     fontWeight: FontWeight.bold,
                     color: Colors.white,

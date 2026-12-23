@@ -1,6 +1,6 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application
-        android:label="Vaulet"
+        android:label="Vauleto"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -72,7 +72,7 @@
         <!-- Quick Settings Tile Service -->
         <service
             android:name=".KeyVaultTileService"
-            android:label="Vaulet Copy"
+            android:label="Vauleto Copy"
             android:icon="@drawable/ic_vaulet_wallet"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">
@@ -99,7 +99,7 @@
         <!-- Home screen favorites widget -->
         <receiver
             android:name=".VauletFavoritesWidget"
-            android:label="Vaulet Favorites"
+            android:label="Vauleto Favorites"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

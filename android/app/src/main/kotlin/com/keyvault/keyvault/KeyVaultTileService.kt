@@ -27,7 +27,7 @@ class KeyVaultTileService : TileService() {
     override fun onClick() {
         super.onClick()
         if (!SecurePinStore.isSessionUnlocked(this)) {
-            Toast.makeText(this, "Unlock Vaulet first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Unlock Vauleto first", Toast.LENGTH_SHORT).show()
             return
         }
 
@@ -94,7 +94,7 @@ class KeyVaultTileService : TileService() {
 
     private fun showActionDialog(item: PinnedItem) {
         try {
-            val actions = arrayOf("Copy", "Open in Vaulet")
+            val actions = arrayOf("Copy", "Open in Vauleto")
             val builder = AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
                 .setTitle(item.label)
                 .setItems(actions) { dialog, which ->
@@ -129,7 +129,7 @@ class KeyVaultTileService : TileService() {
             }
             startActivity(intent)
         } catch (e: Exception) {
-            Toast.makeText(this, "Could not open Vaulet: ${e.message}", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Could not open Vauleto: ${e.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -140,11 +140,11 @@ class KeyVaultTileService : TileService() {
 
         if (!sessionOk) {
             tile.state = Tile.STATE_INACTIVE
-            tile.label = "Vaulet Locked"
+            tile.label = "Vauleto Locked"
             tile.subtitle = "Unlock app first"
         } else if (items.isEmpty()) {
             tile.state = Tile.STATE_INACTIVE
-            tile.label = "Vaulet (No Pin)"
+            tile.label = "Vauleto (No Pin)"
             tile.subtitle = "Tap to setup"
         } else if (items.size == 1) {
             tile.state = Tile.STATE_ACTIVE
@@ -152,7 +152,7 @@ class KeyVaultTileService : TileService() {
             tile.subtitle = "Tap for actions"
         } else {
             tile.state = Tile.STATE_ACTIVE
-            tile.label = "Vaulet (${items.size} Pinned)"
+            tile.label = "Vauleto (${items.size} Pinned)"
             tile.subtitle = "Tap to choose"
         }
         tile.updateTile()
@@ -164,7 +164,7 @@ class KeyVaultTileService : TileService() {
             val array = JSONArray(SecurePinStore.loadPinsJson(this))
             for (i in 0 until array.length()) {
                 val obj = array.getJSONObject(i)
-                val label = obj.optString("label", "Vaulet Secret")
+                val label = obj.optString("label", "Vauleto Secret")
                 val value = obj.optString("value", "")
                 val entryId = obj.optString("entryId", "").ifEmpty { null }
                 if (value.isNotEmpty()) {

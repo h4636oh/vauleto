@@ -13,7 +13,7 @@ class PinAuthActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
 
         if (!SecurePinStore.isSessionUnlocked(this)) {
-            Toast.makeText(this, "Unlock Vaulet first", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Unlock Vauleto first", Toast.LENGTH_SHORT).show()
             finish()
             return
         }

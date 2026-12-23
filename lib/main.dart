@@ -31,7 +31,7 @@ class KeyVaultApp extends ConsumerWidget {
             ref.read(vaultProvider.notifier).lockVault();
           },
           child: MaterialApp(
-            title: 'Vaulet',
+            title: 'Vauleto',
             debugShowCheckedModeBanner: false,
             theme: AppTheme.lightTheme(lightDynamic),
             darkTheme: AppTheme.darkTheme(darkDynamic),

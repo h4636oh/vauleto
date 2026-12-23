@@ -234,7 +234,7 @@ class MainActivity : FlutterFragmentActivity() {
         }
     }
 
-    /** Opens the system "Autofill service" picker with Vaulet preselected where supported. */
+    /** Opens the system "Autofill service" picker with Vauleto preselected where supported. */
     private fun openAutofillSettings(): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
         val direct = Intent(android.provider.Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE)

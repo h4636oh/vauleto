@@ -26,7 +26,7 @@ import org.json.JSONArray
 import java.util.regex.Pattern
 
 /**
- * Offers Vaulet document fields (ID numbers, account numbers, addresses…) as
+ * Offers Vauleto document fields (ID numbers, account numbers, addresses…) as
  * autofill suggestions. On Android 11+ these show up as chips inside Gboard's
  * suggestion strip. Only field *labels* are shown; the value is released after
  * biometric / device-credential confirmation in [AutofillAuthActivity].
@@ -68,7 +68,7 @@ class VauletAutofillService : AutofillService() {
         val response = FillResponse.Builder()
         var requestCode = 0
 
-        // Inline (Gboard) has a hard cap; keep one slot for "Search Vaulet".
+        // Inline (Gboard) has a hard cap; keep one slot for "Search Vauleto".
         val maxInline = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
             (inlineRequest.maxSuggestionCount - 1).coerceAtLeast(0)
         } else {
@@ -107,13 +107,13 @@ class VauletAutofillService : AutofillService() {
         // Always-available entry that opens a searchable picker.
         val searchSender = pendingSender(AutofillAuthActivity.searchIntent(this, target.id), requestCode)
         val searchBuilder = Dataset.Builder()
-        val searchView = dropdownView("Search Vaulet…")
+        val searchView = dropdownView("Search Vauleto…")
         val matchAll = Pattern.compile("(?s).*")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && inlineRequest != null) {
             val inline = inlinePresentation(
                 inlineRequest.inlinePresentationSpecs,
                 shown.size.coerceAtMost(maxInline),
-                title = "Vaulet",
+                title = "Vauleto",
                 subtitle = null,
                 pinned = true,
             )
@@ -166,7 +166,7 @@ class VauletAutofillService : AutofillService() {
         val content = InlineSuggestionUi.newContentBuilder(attribution)
             .setTitle(title)
             .setStartIcon(Icon.createWithResource(this, R.drawable.ic_vaulet_wallet))
-            .setContentDescription("Vaulet: $title")
+            .setContentDescription("Vauleto: $title")
         if (!subtitle.isNullOrBlank() && !pinned) content.setSubtitle(subtitle)
         return InlinePresentation(content.build().slice, spec, pinned)
     }

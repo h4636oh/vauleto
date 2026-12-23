@@ -118,7 +118,7 @@ class NativeBridge {
     } on PlatformException catch (_) {}
   }
 
-  /// Whether any autofill service is enabled (Vaulet is the only one we can pick for).
+  /// Whether any autofill service is enabled (Vauleto is the only one we can pick for).
   static Future<bool> isAutofillEnabled() async {
     try {
       final ok = await _channel.invokeMethod<bool>('isAutofillEnabled');
@@ -128,7 +128,7 @@ class NativeBridge {
     }
   }
 
-  /// Opens the system autofill-service picker so Vaulet fields show up in Gboard.
+  /// Opens the system autofill-service picker so Vauleto fields show up in Gboard.
   static Future<bool> openAutofillSettings() async {
     try {
       final ok = await _channel.invokeMethod<bool>('openAutofillSettings');

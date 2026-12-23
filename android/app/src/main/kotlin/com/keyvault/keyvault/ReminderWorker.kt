@@ -109,7 +109,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : Worker(contex
                         val key = "$id|rem|$at"
                         keep.add(key)
                         if (key !in sent) {
-                            notify(context, key.hashCode(), id, "Reminder: $title", "Tap to open it in Vaulet.")
+                            notify(context, key.hashCode(), id, "Reminder: $title", "Tap to open it in Vauleto.")
                         }
                     }
                 }

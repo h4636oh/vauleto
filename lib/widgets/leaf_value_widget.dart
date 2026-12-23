@@ -33,7 +33,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
 
   Future<void> _copy() async {
     await NativeBridge.copySensitiveText(
-      label: _label.isEmpty ? 'Vaulet' : _label,
+      label: _label.isEmpty ? 'Vauleto' : _label,
       text: widget.value,
     );
     await VauletMotion.selectionHaptic();

@@ -35,7 +35,7 @@ import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
 
 /**
- * Confirms the user (biometric / screen lock) before a Vaulet value is filled
+ * Confirms the user (biometric / screen lock) before a Vauleto value is filled
  * into another app. In search mode it then shows a small searchable picker.
  */
 @RequiresApi(Build.VERSION_CODES.O)
@@ -69,7 +69,7 @@ class AutofillAuthActivity : FragmentActivity() {
     private fun authenticate() {
         val keyguard = getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
         if (!keyguard.isDeviceSecure) {
-            Toast.makeText(this, "Set a screen lock to use Vaulet suggestions", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Set a screen lock to use Vauleto suggestions", Toast.LENGTH_LONG).show()
             cancel()
             return
         }
@@ -90,7 +90,7 @@ class AutofillAuthActivity : FragmentActivity() {
                 },
             )
             val info = BiometricPrompt.PromptInfo.Builder()
-                .setTitle("Fill from Vaulet")
+                .setTitle("Fill from Vauleto")
                 .setSubtitle(subtitleText())
                 .setAllowedAuthenticators(
                     BiometricManager.Authenticators.BIOMETRIC_STRONG or
@@ -100,7 +100,7 @@ class AutofillAuthActivity : FragmentActivity() {
             prompt.authenticate(info)
         } else {
             @Suppress("DEPRECATION")
-            val confirm = keyguard.createConfirmDeviceCredentialIntent("Fill from Vaulet", subtitleText())
+            val confirm = keyguard.createConfirmDeviceCredentialIntent("Fill from Vauleto", subtitleText())
             if (confirm == null) {
                 cancel()
             } else {
@@ -141,7 +141,7 @@ class AutofillAuthActivity : FragmentActivity() {
                 authenticate()
             }
         } catch (_: Exception) {
-            Toast.makeText(this, "Couldn't read Vaulet. Open the app once and try again.", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Couldn't read Vauleto. Open the app once and try again.", Toast.LENGTH_LONG).show()
             cancel()
         }
     }
@@ -154,7 +154,7 @@ class AutofillAuthActivity : FragmentActivity() {
                 intent.getStringExtra(EXTRA_LABEL).orEmpty(),
             )
             if (item == null) {
-                Toast.makeText(this, "That field is no longer in Vaulet", Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "That field is no longer in Vauleto", Toast.LENGTH_SHORT).show()
                 cancel()
             } else {
                 deliver(item)
@@ -217,7 +217,7 @@ class AutofillAuthActivity : FragmentActivity() {
         )
 
         card.addView(TextView(this).apply {
-            text = "Insert from Vaulet"
+            text = "Insert from Vauleto"
             textSize = 18f
             setTypeface(typeface, Typeface.BOLD)
             setTextColor(onSurface)
@@ -252,7 +252,7 @@ class AutofillAuthActivity : FragmentActivity() {
         card.addView(list, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val empty = TextView(this).apply {
-            text = if (all.isEmpty()) "Open Vaulet once to make your documents available here." else "No matches"
+            text = if (all.isEmpty()) "Open Vauleto once to make your documents available here." else "No matches"
             setTextColor(muted)
             gravity = Gravity.CENTER
             setPadding(0, dp(24), 0, dp(24))
