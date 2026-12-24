@@ -21,7 +21,7 @@ import 'entry_editor_screen.dart';
 import 'present_mode_screen.dart';
 
 /// Items of the detail screen's 3-dot menu.
-enum _MenuAction { share, exportPdf, delete }
+enum _MenuAction { present, favorite, share, exportPdf, delete }
 
 /// One document: its photos, copyable fields and files.
 class CredentialDetailScreen extends ConsumerStatefulWidget {
@@ -112,6 +112,10 @@ class _CredentialDetailScreenState
 
   Future<void> _onMenu(_MenuAction action, VaultEntry entry) async {
     switch (action) {
+      case _MenuAction.present:
+        PresentModeScreen.open(context, entry);
+      case _MenuAction.favorite:
+        ref.read(vaultProvider.notifier).toggleFavorite(entry);
       case _MenuAction.share:
         await ShareEntrySheet.show(context, entry);
       case _MenuAction.exportPdf:
@@ -152,23 +156,6 @@ class _CredentialDetailScreenState
         title: Text(entry.rootKey, overflow: TextOverflow.ellipsis),
         actions: [
           IconButton(
-            tooltip: 'Present',
-            icon: const Icon(LucideIcons.presentation),
-            onPressed: () => PresentModeScreen.open(context, entry),
-          ),
-          IconButton(
-            tooltip: entry.isFavorite
-                ? 'Remove from favorites'
-                : 'Add to favorites',
-            icon: Icon(
-              entry.isFavorite
-                  ? Icons.star_rounded
-                  : Icons.star_outline_rounded,
-            ),
-            onPressed: () =>
-                ref.read(vaultProvider.notifier).toggleFavorite(entry),
-          ),
-          IconButton(
             tooltip: 'Edit',
             icon: const Icon(Icons.edit_outlined),
             onPressed: () => VauletoMotion.pushSheet(
@@ -177,6 +164,7 @@ class _CredentialDetailScreenState
             ),
           ),
           PopupMenuButton<_MenuAction>(
+            tooltip: 'More',
             onSelected: (action) => _onMenu(action, entry),
             itemBuilder: (ctx) {
               final error = Theme.of(ctx).colorScheme.error;
@@ -191,6 +179,12 @@ class _CredentialDetailScreenState
                   );
               // Add new actions to _MenuAction and here, in menu order.
               return [
+                item(_MenuAction.present, LucideIcons.presentation, 'Present'),
+                item(
+                  _MenuAction.favorite,
+                  entry.isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+                  entry.isFavorite ? 'Remove from favorites' : 'Add to favorites',
+                ),
                 item(_MenuAction.share, Icons.share_rounded, 'Share'),
                 item(_MenuAction.exportPdf, LucideIcons.fileText, 'Export as PDF'),
                 item(_MenuAction.delete, Icons.delete_outline_rounded, 'Delete', color: error),

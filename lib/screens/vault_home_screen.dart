@@ -577,7 +577,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     );
   }
 
-  /// The funnel at the end of the search bar: opens Filter & sort, with a
+  /// Filter & sort, beside Settings: a funnel with a small sort arrow, and a
   /// dot while a filter is on. Hidden when there is nothing to filter.
   Widget _filterButton(VaultState state, ColorScheme cs) {
     if (state.entries.isEmpty) return const SizedBox.shrink();
@@ -590,10 +590,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         isLabelVisible: filtering,
         smallSize: 8,
         backgroundColor: cs.primary,
-        child: Icon(
-          LucideIcons.funnel,
-          color: filtering ? cs.primary : cs.onSurfaceVariant,
-        ),
+        child: FilterSortIcon(color: filtering ? cs.primary : null),
       ),
     );
   }
@@ -620,6 +617,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   ),
                 ),
               ),
+              _filterButton(state, cs),
               IconButton(
                 tooltip: 'Settings',
                 icon: const Icon(LucideIcons.settings),
@@ -646,7 +644,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               ListenableBuilder(
                 listenable: _searchController,
                 builder: (context, _) => _searchController.text.isEmpty
-                    ? _filterButton(state, cs)
+                    ? const SizedBox.shrink()
                     : IconButton(
                         tooltip: 'Clear',
                         icon: const Icon(Icons.close_rounded),
@@ -1479,6 +1477,29 @@ class _Notice extends StatelessWidget {
               ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// A funnel with a small up/down arrow at its lower right: filter and sort
+/// in one glyph, at normal icon size.
+class FilterSortIcon extends StatelessWidget {
+  final Color? color;
+  const FilterSortIcon({super.key, this.color});
+
+  @override
+  Widget build(BuildContext context) {
+    final c = color ?? IconTheme.of(context).color;
+    return SizedBox(
+      width: 24,
+      height: 24,
+      child: Stack(
+        clipBehavior: Clip.none,
+        children: [
+          Positioned(left: 0, top: 0, child: Icon(LucideIcons.funnel, size: 19, color: c)),
+          Positioned(right: -2, bottom: -2, child: Icon(LucideIcons.arrowDownUp, size: 12, color: c)),
+        ],
       ),
     );
   }

@@ -16,53 +16,69 @@ class PageIndicator extends StatelessWidget {
   /// For pages on black (present mode): white on a faint white pill.
   final bool onDark;
 
-  const PageIndicator({super.key, required this.count, required this.current, this.onDark = false});
+  const PageIndicator({
+    super.key,
+    required this.count,
+    required this.current,
+    this.onDark = false,
+  });
 
   @override
   Widget build(BuildContext context) {
     if (count <= 1) return const SizedBox.shrink();
     final cs = Theme.of(context).colorScheme;
     final fg = onDark ? Colors.white : cs.onInverseSurface;
-    final bg = onDark ? Colors.white.withValues(alpha: 0.14) : cs.inverseSurface.withValues(alpha: 0.5);
+    final bg = onDark
+        ? Colors.white.withValues(alpha: 0.14)
+        : cs.inverseSurface.withValues(alpha: 0.5);
     final page = current.clamp(0, count - 1);
     final dots = count <= maxDots;
 
-    return IgnorePointer(
-      child: Semantics(
-        label: 'Page ${page + 1} of $count',
-        excludeSemantics: true,
-        child: Container(
-          height: 22,
-          padding: EdgeInsets.symmetric(horizontal: dots ? 7 : 9),
-          alignment: Alignment.center,
-          decoration: BoxDecoration(color: bg, borderRadius: BorderRadius.circular(11)),
-          child: dots
-              ? Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    for (var i = 0; i < count; i++)
-                      AnimatedContainer(
-                        duration: VauletoMotion.fast,
-                        margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                        width: i == page ? 14 : 5,
-                        height: 5,
-                        decoration: BoxDecoration(
-                          color: i == page ? fg : fg.withValues(alpha: 0.45),
-                          borderRadius: BorderRadius.circular(2.5),
+    // Center loosens the constraints so the pill only takes the width it
+    // needs, even when the parent stretches it across the screen.
+    return Center(
+      heightFactor: 1,
+      child: IgnorePointer(
+        child: Semantics(
+          label: 'Page ${page + 1} of $count',
+          excludeSemantics: true,
+          child: Container(
+            height: 22,
+            padding: EdgeInsets.symmetric(horizontal: dots ? 7 : 9),
+            alignment: Alignment.center,
+            constraints: const BoxConstraints(minWidth: 0),
+            decoration: BoxDecoration(
+              color: bg,
+              borderRadius: BorderRadius.circular(11),
+            ),
+            child: dots
+                ? Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < count; i++)
+                        AnimatedContainer(
+                          duration: VauletoMotion.fast,
+                          margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                          width: i == page ? 14 : 5,
+                          height: 5,
+                          decoration: BoxDecoration(
+                            color: i == page ? fg : fg.withValues(alpha: 0.45),
+                            borderRadius: BorderRadius.circular(2.5),
+                          ),
                         ),
-                      ),
-                  ],
-                )
-              : Text(
-                  '${page + 1} / $count',
-                  style: TextStyle(
-                    color: fg,
-                    fontSize: 12,
-                    height: 1,
-                    fontWeight: FontWeight.w600,
-                    fontFeatures: const [FontFeature.tabularFigures()],
+                    ],
+                  )
+                : Text(
+                    '${page + 1} / $count',
+                    style: TextStyle(
+                      color: fg,
+                      fontSize: 12,
+                      height: 1,
+                      fontWeight: FontWeight.w600,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
                   ),
-                ),
+          ),
         ),
       ),
     );

@@ -651,7 +651,7 @@ class MockSearch extends StatelessWidget {
   }
 }
 
-/// The search bar with the funnel at its end, above a short list.
+/// The top bar with the filter button beside Settings, above a short list.
 class MockFilterSort extends StatelessWidget {
   const MockFilterSort({super.key});
 
@@ -662,29 +662,37 @@ class MockFilterSort extends StatelessWidget {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
-        Container(
-          height: 48,
-          padding: const EdgeInsets.only(left: 16, right: 6),
-          decoration: ShapeDecoration(color: cs.surfaceContainerHigh, shape: const StadiumBorder()),
-          child: Row(
-            children: [
-              Icon(LucideIcons.search, size: 20, color: cs.onSurfaceVariant),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Text(
-                  'Search names, numbers, text…',
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant),
+        Row(
+          children: [
+            Expanded(
+              child: Text('Vauleto', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+            ),
+            Container(
+              width: 40,
+              height: 40,
+              decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
+              child: Center(
+                child: SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Stack(
+                    clipBehavior: Clip.none,
+                    children: [
+                      Icon(LucideIcons.funnel, size: 19, color: cs.onPrimaryContainer),
+                      Positioned(
+                        right: -2,
+                        bottom: -2,
+                        child: Icon(LucideIcons.arrowDownUp, size: 12, color: cs.onPrimaryContainer),
+                      ),
+                    ],
+                  ),
                 ),
               ),
-              Container(
-                width: 36,
-                height: 36,
-                decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
-                child: Icon(LucideIcons.funnel, size: 18, color: cs.onPrimaryContainer),
-              ),
-            ],
-          ),
+            ),
+            const SizedBox(width: 8),
+            Icon(LucideIcons.settings, color: cs.onSurfaceVariant),
+            const SizedBox(width: 8),
+          ],
         ),
         const SizedBox(height: 12),
         const MockDocCard(title: 'Driving licence', subtitle: 'Expires in 20 days', icon: LucideIcons.idCard),

@@ -4,7 +4,6 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
-import 'document_widgets.dart';
 import 'motion.dart';
 
 /// A label/value row: tap copies (icon morphs to a check), long-press for more.
@@ -109,27 +108,20 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        borderRadius: BorderRadius.circular(14),
         onTap: _copy,
         onLongPress: _showFieldMenu,
         child: AnimatedContainer(
           duration: VauletoMotion.normal,
           curve: Curves.easeOutCubic,
           width: double.infinity,
-          margin: EdgeInsets.symmetric(vertical: compact ? 3 : 4),
+          // A plain row inside the document's one card: no box of its own.
           padding: EdgeInsets.symmetric(
-            horizontal: compact ? 12 : 14,
+            horizontal: 16,
             vertical: compact ? 8 : 12,
           ),
-          decoration: BoxDecoration(
-            color: _copied
-                ? cs.primaryContainer.withValues(alpha: 0.55)
-                : cs.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(14),
-            border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.35),
-            ),
-          ),
+          color: _copied
+              ? cs.primaryContainer.withValues(alpha: 0.55)
+              : Colors.transparent,
           child: Row(
             children: [
               Expanded(
@@ -159,11 +151,20 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                   ],
                 ),
               ),
-              const SizedBox(width: 10),
-              CopyGlyph(
-                copied: _copied,
-                color: _copied ? cs.primary : cs.onSurfaceVariant,
-                size: compact ? 16 : 20,
+              // Tapping the row copies; a tick shows only while copied.
+              AnimatedSwitcher(
+                duration: VauletoMotion.fast,
+                child: _copied
+                    ? Padding(
+                        key: const ValueKey('copied'),
+                        padding: const EdgeInsets.only(left: 10),
+                        child: Icon(
+                          Icons.check_rounded,
+                          color: cs.primary,
+                          size: 20,
+                        ),
+                      )
+                    : const SizedBox.shrink(),
               ),
             ],
           ),

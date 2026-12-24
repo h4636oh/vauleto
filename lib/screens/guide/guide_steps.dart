@@ -60,7 +60,7 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _find,
     'Filter and sort',
-    'Tap the funnel at the end of the search bar to show only some documents, or to change the order, '
+    'Tap the funnel at the top, next to Settings, to show only some documents, or to change the order, '
         'for example *Expiring soon* first.',
     () => const MockFilterSort(),
   ),
@@ -117,7 +117,7 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _use,
     'Show it to someone',
-    'At a counter or a hotel desk, tap *Present* at the top. The document fills the screen, bright and large. '
+    'At a counter or a hotel desk, open the ⋮ menu at the top and tap *Present*. The document fills the screen, bright and large. '
         'To leave, press and hold, then use your fingerprint or PIN, so nobody can look through your other documents.',
     () => const MockPresent(),
   ),
