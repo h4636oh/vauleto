@@ -60,7 +60,7 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _find,
     'Filter and sort',
-    'Tap *Filter & sort* at the bottom left to show only some documents, or to change the order, '
+    'Tap the funnel at the end of the search bar to show only some documents, or to change the order, '
         'for example *Expiring soon* first.',
     () => const MockFilterSort(),
   ),
@@ -189,8 +189,9 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _link,
     'Pair your computer',
-    'Install the Vauleto Link extension in Chrome or Firefox. On the phone, go to *Settings*, then *Browser link*, '
-        'tap *Pair a browser* and scan the code the extension shows.',
+    'Install the Vauleto Link extension in Chrome or Firefox and choose *Pair with phone*. On the phone, go to '
+        '*Settings*, then *Browser link*, turn it on, tap *Pair a browser* and scan the code. That\'s all: the '
+        'extension finds your phone by itself.',
     () => const MockBrowserLink(pairing: true),
   ),
   GuideStep(

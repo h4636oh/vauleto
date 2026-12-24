@@ -47,6 +47,12 @@ void main() {
       expect(toHex(await ext.sealBytes(utf8.encode('{"type":"ping","rid":1}'))), toHex(frame));
     });
 
+    test('discovery tag and probe proof', () async {
+      expect(b64uEncode(await probeTag(seq(32, 200))), '-bi9oSUTRA2uH6OxJkIjvg');
+      expect(toHex(await probeProof(seq(32, 200), seq(16, 0))),
+          'f4ab768dd39bd604bf91762b954b900106231c7c1698f796b5cfb73031a8e590');
+    });
+
     test('X25519 matches RFC 7748', () async {
       final alice = await X25519().newKeyPairFromSeed(
           hex('77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51db92c2a'));

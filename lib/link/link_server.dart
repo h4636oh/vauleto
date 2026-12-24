@@ -73,7 +73,8 @@ class LinkRejectedEvent extends LinkEvent {
 class LinkServerInfo {
   final int port;
 
-  /// "host:port" strings to type into the browser, best first.
+  /// "host:port" of this phone, best first. The extension finds the phone
+  /// by itself; these are only shown under "Having trouble?".
   final List<String> addresses;
   const LinkServerInfo(this.port, this.addresses);
 }
@@ -209,6 +210,7 @@ class LinkServer {
     _http = null;
     _source = null;
     _trusted.clear();
+    _tags = null;
     for (final a in approvals.value) {
       a.deny();
     }
@@ -296,15 +298,105 @@ class LinkServer {
         origin.startsWith('safari-web-extension://');
   }
 
+  /// Drops the connection without a byte of HTTP: to a scanner the port
+  /// looks like something that accepts and hangs up, not like Vauleto.
+  static Future<void> _silent(HttpRequest req) async {
+    try {
+      final socket = await req.response.detachSocket(writeHeaders: false);
+      socket.destroy();
+    } catch (_) {}
+  }
+
+  List<(PairedBrowser, Uint8List)>? _tags;
+  Future<List<(PairedBrowser, Uint8List)>>? _tagsLoading;
+  DateTime _tagsAt = DateTime.fromMillisecondsSinceEpoch(0);
+
+  /// Call after pairing or removing a browser so the tag list is re-read
+  /// at once (a removed browser's tag otherwise works for up to 30 s; a new
+  /// one is picked up on its first probe anyway).
+  void pairingsChanged() => _tags = null;
+
+  /// Tags of all paired browsers, cached for up to [maxAge].
+  Future<List<(PairedBrowser, Uint8List)>> _probeTags(Duration maxAge) async {
+    final cached = _tags;
+    if (cached != null && DateTime.now().difference(_tagsAt) < maxAge) return cached;
+    return _tagsLoading ??= () async {
+      try {
+        final list = [
+          for (final b in await store.all()) (b, await probeTag(b64uDecode(b.secret, linkKeyLength))),
+        ];
+        _tags = list;
+        _tagsAt = DateTime.now();
+        return list;
+      } catch (_) {
+        return const <(PairedBrowser, Uint8List)>[];
+      } finally {
+        _tagsLoading = null;
+      }
+    }();
+  }
+
+  /// The paired browser whose discovery tag is [k], or null. A miss re-reads
+  /// the store (at most every 300 ms) so a browser paired a moment ago is
+  /// found on its next probe.
+  Future<PairedBrowser?> _browserForTag(String? k) async {
+    if (k == null || k.length != 22) return null;
+    final Uint8List got;
+    try {
+      got = b64uDecode(k, linkProbeTagLength);
+    } on LinkProtocolException {
+      return null;
+    }
+    PairedBrowser? match(List<(PairedBrowser, Uint8List)> tags) {
+      PairedBrowser? hit;
+      for (final (b, tag) in tags) {
+        if (constantTimeEquals(got, tag)) hit = b;
+      }
+      return hit;
+    }
+
+    return match(await _probeTags(const Duration(seconds: 30))) ??
+        match(await _probeTags(const Duration(milliseconds: 300)));
+  }
+
   Future<void> _onRequest(HttpRequest req) async {
     try {
-      if (req.uri.path != '/v1' ||
-          !WebSocketTransformer.isUpgradeRequest(req) ||
-          !_originAllowed(req.headers.value('origin'))) {
-        req.response.statusCode = HttpStatus.forbidden;
-        await req.response.close();
+      // Everything without a valid discovery tag gets no answer at all
+      // (PROTOCOL.md section 2), so the phone does not announce itself.
+      final Map<String, String> query;
+      try {
+        query = req.uri.queryParameters;
+      } catch (_) {
+        return await _silent(req);
+      }
+      final origin = req.headers.value('origin');
+      if (req.method != 'GET' || !_originAllowed(origin)) return await _silent(req);
+      final browser = await _browserForTag(query['k']);
+      if (browser == null || _http == null) return await _silent(req);
+      final upgrade = WebSocketTransformer.isUpgradeRequest(req);
+
+      if (req.uri.path == '/v1/probe' && !upgrade) {
+        final Uint8List nonce;
+        try {
+          nonce = b64uDecode(query['n'], linkProbeNonceLength);
+        } on LinkProtocolException {
+          return await _silent(req);
+        }
+        final proof = await probeProof(b64uDecode(browser.secret, linkKeyLength), nonce);
+        final r = req.response
+          ..statusCode = HttpStatus.ok
+          ..headers.contentType = ContentType.json
+          ..headers.set(HttpHeaders.cacheControlHeader, 'no-store');
+        if (origin != null && origin.isNotEmpty && origin != 'null') {
+          r.headers
+            ..set('access-control-allow-origin', origin)
+            ..set(HttpHeaders.varyHeader, 'Origin');
+        }
+        r.write(jsonEncode({'v': linkProtocolVersion, 'p': b64uEncode(proof)}));
+        await r.close();
         return;
       }
+      if (req.uri.path != '/v1' || !upgrade) return await _silent(req);
       if (_sessions.length >= maxSessions) {
         req.response.statusCode = HttpStatus.serviceUnavailable;
         await req.response.close();
@@ -317,7 +409,7 @@ class LinkServer {
         await ws.close(1001);
         return;
       }
-      final s = _Session(this, _nextSessionId++, ws);
+      final s = _Session(this, _nextSessionId++, ws, browser.id);
       _sessions.add(s);
       s.start();
     } catch (_) {
@@ -365,11 +457,15 @@ class LinkServer {
 enum _State { hello, confirm, approval, ready, closed }
 
 class _Session {
-  _Session(this.server, this.id, this.ws);
+  _Session(this.server, this.id, this.ws, this.taggedId);
 
   final LinkServer server;
   final int id;
   final WebSocket ws;
+
+  /// The browser whose discovery tag opened this socket; its hello must
+  /// name the same key.
+  final String taggedId;
   _State _state = _State.hello;
   PairedBrowser? browser;
   FrameCipher? _cipher;
@@ -479,7 +575,7 @@ class _Session {
     final extEph = b64uDecode(m['e'], linkKeyLength);
     final extNonce = b64uDecode(m['n'], linkNonceLength);
     final b = await server.store.find(b64uEncode(extLong));
-    if (b == null) throw const LinkProtocolException('unknown_browser');
+    if (b == null || b.id != taggedId) throw const LinkProtocolException('unknown_browser');
     browser = b;
     final SimpleKeyPair eph = await newX25519KeyPair();
     final ephPub = await x25519PublicBytes(eph);

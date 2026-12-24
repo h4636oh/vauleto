@@ -13,9 +13,10 @@ import '../link/link_qr_scan.dart';
 import '../link/link_server.dart';
 import '../providers/vault_provider.dart';
 
-/// Settings › Browser link: switch the phone↔browser link on or off, show the
-/// address the extension may ask for, pair and remove browsers. Pairing
-/// is only offered while the link is on.
+/// Settings › Browser link: switch the phone↔browser link on or off, pair
+/// and remove browsers. The extension finds the phone by itself; the address
+/// is only shown under "Having trouble?". Pairing is only offered while the
+/// link is on.
 class LinkScreen extends ConsumerStatefulWidget {
   const LinkScreen({super.key});
 
@@ -155,8 +156,9 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
         );
         if (ok != true) return;
         await _server.store.add(PairedBrowser.fromCode(code));
+        _server.pairingsChanged();
         await _loadPaired();
-        _snack('Paired with ${code.name}');
+        _snack('Paired with ${code.name}. It will find this phone in a moment.');
     }
   }
 
@@ -174,6 +176,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
     );
     if (ok != true) return;
     await _server.store.remove(b.id);
+    _server.pairingsChanged();
     for (final c in _server.connections.value) {
       if (c.browserId == b.id) _server.disconnect(c.sessionId);
     }
@@ -215,12 +218,30 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       ),
     );
 
-    final address = ValueListenableBuilder<LinkServerInfo?>(
+    // Only when the phone has no LAN address: then nothing can find it.
+    final wifiWarning = ValueListenableBuilder<LinkServerInfo?>(
       valueListenable: _server.info,
-      builder: (context, info, _) => _AddressCard(
-        info: info,
-        onRefresh: _server.refreshAddresses,
-        onCopied: () => _snack('Address copied'),
+      builder: (context, info, _) => info != null && info.addresses.isEmpty
+          ? _NoWifiCard(onRefresh: _server.refreshAddresses)
+          : const SizedBox.shrink(),
+    );
+
+    final trouble = Theme(
+      data: theme.copyWith(dividerColor: Colors.transparent),
+      child: ExpansionTile(
+        leading: const Icon(LucideIcons.lifeBuoy),
+        title: const Text('Having trouble?'),
+        childrenPadding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+        expandedCrossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ValueListenableBuilder<LinkServerInfo?>(
+            valueListenable: _server.info,
+            builder: (context, info, _) => _AddressCard(
+              info: info,
+              onCopied: () => _snack('Address copied'),
+            ),
+          ),
+        ],
       ),
     );
 
@@ -234,10 +255,12 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       ];
     } else if (!hasPaired) {
       content = [
-        address,
+        wifiWarning,
         const _Header('Pair your browser'),
-        const _Steps(_pairingSteps),
+        const _Steps(_howItWorks),
         privacy,
+        const SizedBox(height: 8),
+        trouble,
       ];
     } else {
       content = [
@@ -272,7 +295,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
             ),
           ),
         ),
-        address,
+        wifiWarning,
         Theme(
           data: theme.copyWith(dividerColor: Colors.transparent),
           child: const ExpansionTile(
@@ -282,6 +305,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
             children: [_Steps(_howItWorks)],
           ),
         ),
+        trouble,
         privacy,
       ];
     }
@@ -341,16 +365,9 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       ];
 
   static const _howItWorks = [
-    'Install the Vauleto Link extension in Chrome or Firefox on your computer.',
-    'Turn on Browser link here.',
-    'Pair: open the extension and it shows a QR code. Tap "Pair a browser" here and scan it.',
-    'Open the extension to copy fields or scans. Approve the connection on your phone.',
-  ];
-
-  static const _pairingSteps = [
-    'On your computer, open the Vauleto Link extension and choose "Pair with phone". A QR code appears.',
-    'Tap "Pair a browser" below and scan the code.',
-    'If the extension asks for an address, type the one above. Then approve the connection on your phone.',
+    'Turn on Browser link.',
+    'On your computer, open the Vauleto Link extension (Chrome or Firefox) and choose "Pair with phone".',
+    'Tap "Pair a browser" and scan the code. That\'s it: the extension finds this phone by itself.',
   ];
 
   static String _pairedSubtitle(PairedBrowser b) {
@@ -417,50 +434,75 @@ class _Steps extends StatelessWidget {
   }
 }
 
-class _AddressCard extends StatelessWidget {
-  const _AddressCard({required this.info, required this.onRefresh, required this.onCopied});
-  final LinkServerInfo? info;
+class _NoWifiCard extends StatelessWidget {
+  const _NoWifiCard({required this.onRefresh});
   final Future<void> Function() onRefresh;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      child: Card(
+        elevation: 0,
+        color: cs.surfaceContainerHighest,
+        child: Padding(
+          padding: const EdgeInsets.all(16),
+          child: Row(
+            children: [
+              Icon(LucideIcons.wifiOff, color: cs.onSurfaceVariant),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Not on Wi-Fi. Connect this phone to the same Wi-Fi as your computer, or turn on its hotspot.',
+                  style: theme.textTheme.bodyMedium,
+                ),
+              ),
+              IconButton(tooltip: 'Check again', icon: const Icon(LucideIcons.refreshCw), onPressed: onRefresh),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// Under "Having trouble?": tips and this phone's address for the
+/// extension's hidden manual entry.
+class _AddressCard extends StatelessWidget {
+  const _AddressCard({required this.info, required this.onCopied});
+  final LinkServerInfo? info;
   final VoidCallback onCopied;
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final muted = theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant);
     final i = info;
-    Widget body;
-    if (i == null) {
-      body = Text('Starting…', style: theme.textTheme.bodyMedium);
-    } else if (i.addresses.isEmpty) {
-      body = Row(
-        children: [
-          Icon(LucideIcons.wifiOff, color: cs.onSurfaceVariant),
-          const SizedBox(width: 12),
-          Expanded(
-            child: Text(
-              'Not on Wi-Fi. Connect this phone to the same Wi-Fi as your computer, or turn on its hotspot.',
-              style: theme.textTheme.bodyMedium,
-            ),
-          ),
-          IconButton(tooltip: 'Check again', icon: const Icon(LucideIcons.refreshCw), onPressed: onRefresh),
-        ],
-      );
-    } else {
-      body = Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Text(
-            'If the extension asks for an address, type',
-            style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
-          ),
-          const SizedBox(height: 6),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          'Keep Vauleto open and unlocked, and use the same Wi-Fi on both devices (guest Wi-Fi often keeps '
+          'devices apart). If the extension still can\'t find this phone, choose "Can\'t find your phone?" '
+          'there and enter:',
+          style: muted,
+        ),
+        const SizedBox(height: 6),
+        if (i == null)
+          Text('Starting…', style: theme.textTheme.bodyMedium)
+        else if (i.addresses.isEmpty)
+          Text('No Wi-Fi address yet.', style: theme.textTheme.bodyMedium)
+        else
           for (final a in i.addresses)
             Row(
               children: [
                 Expanded(
                   child: SelectableText(
                     a,
-                    style: theme.textTheme.headlineSmall?.copyWith(
+                    style: theme.textTheme.titleMedium?.copyWith(
                       fontFeatures: const [FontFeature.tabularFigures()],
                       fontWeight: FontWeight.w600,
                     ),
@@ -476,16 +518,7 @@ class _AddressCard extends StatelessWidget {
                 ),
               ],
             ),
-        ],
-      );
-    }
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-      child: Card(
-        elevation: 0,
-        color: cs.surfaceContainerHighest,
-        child: Padding(padding: const EdgeInsets.all(16), child: body),
-      ),
+      ],
     );
   }
 }

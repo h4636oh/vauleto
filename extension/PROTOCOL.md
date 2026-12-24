@@ -34,20 +34,78 @@ are rejected). `||` is concatenation. All keys and nonces are 32 bytes.
 The phone has no long-term key. It proves itself by knowing `S`; the browser
 proves itself by knowing `S` and the `extLong` private key.
 
-## 2. Transport
+## 2. Transport and discovery
 
 The phone runs a WebSocket server (`dart:io`) only while the vault is unlocked
 and the user has switched Browser link on. It binds all IPv4 interfaces on
-port 47123 (or 47124..47127, else any free port) and shows its private LAN
-addresses (`10/8`, `172.16/12`, `192.168/16`, Wi-Fi and hotspot first) as
-`host:port`. The extension connects to `ws://host:port/v1`.
+port 47123 (or 47124..47127, else any free port). Nobody types an address:
+the extension finds the phone by probing (browsers cannot use mDNS or UDP,
+and WebRTC hides the computer's own LAN address).
 
-The server refuses (HTTP 403) any other path and any `Origin` other than
+### Discovery tag
+
+```
+tag   = b64u(HMAC-SHA256(S, "vauleto-link probe v1")[0..16])      (22 characters)
+proof = HMAC-SHA256(S, "vauleto-link probe reply v1" || nonce)
+```
+
+Only holders of `S` (the browser and the phone that scanned its QR) can
+compute the tag. The phone keeps the tags of all paired browsers (re-read
+when a browser is paired or removed, and on a miss at most every 300 ms).
+
+### What the phone answers
+
+| Request | Answer |
+|---|---|
+| `GET /v1/probe?k=<tag>&n=<b64u 16-byte nonce>` with a known tag, extension or no `Origin` | `200`, `{"v":1,"p":b64u(proof)}`, `Cache-Control: no-store`, and `Access-Control-Allow-Origin: <that origin>` so the extension page can read it |
+| WebSocket upgrade `GET /v1?k=<tag>` with a known tag, extension or no `Origin` | the WebSocket; the `hello` must then name the key of the browser that tag belongs to (else `unknown_browser`) |
+| anything else: no tag, unknown tag, other path or method, web page `Origin`, missing nonce | **nothing**: the socket is dropped without a byte of HTTP |
+
+So to anyone without a pairing the port is a TCP port that accepts and hangs
+up; there is no banner, status code, header or error that says "Vauleto".
+(Requests too malformed to parse still get Dart's generic `400`.)
+
+### How the extension searches
+
+While the popup shows the pairing QR, and whenever a paired popup opens, the
+extension runs rounds of probes until one succeeds or the user cancels:
+
+1. Remembered addresses of the phone (up to 4, most recent first; 2.5 s
+   timeout), then every port 47123..47127 on those hosts (1.5 s).
+2. The whole /24 of each remembered address (on its port).
+3. `192.168.1.0/24` and `192.168.0.0/24`.
+4. A rotating slice (about 1100 addresses per round) of the other common
+   home and hotspot subnets — `192.168.29` (Jio), `.31` (Xiaomi), `.43`
+   (Android hotspot), `.68`, `.86`, `.88`, `.100`, `.178`, `10.0.0`,
+   `10.0.1`, `10.1.1`, `172.20.10` (iPhone hotspot) — and the `.1` gateway of
+   every `192.168.x` (phones running a hotspot). Four rounds cover them all.
+
+Within a /24, `.1` goes first, then `.2`..`.254`. Unknown hosts get 450 ms;
+at most 64 probes are in flight; a round takes about 10 s and rounds are
+1.5 s apart. A probe counts only if the reply carries the right `proof` for
+the extension's fresh nonce, so another HTTP server on that address (or
+someone replaying a tag) cannot pose as the phone. The first hit cancels the
+rest, the extension opens `ws://host:port/v1?k=<tag>` and runs the handshake
+below, and on success remembers the address for the fast path next time.
+
+`fetch` (with an `AbortController` per probe) is used rather than WebSocket
+probes because it times out cleanly and Firefox throttles repeated failed
+WebSocket connections to the same host. No extra permission is needed: the
+phone's CORS header makes the reply readable from the extension page, and
+the WebSocket was already allowed.
+
+The manual address (`host:port`) is still accepted under "Can't find your
+phone?" in the popup; the phone shows it under "Having trouble?". It goes
+through the same tag check.
+
+### Other transport rules
+
+The server refuses (silently, as above) any `Origin` other than
 `chrome-extension://`, `moz-extension://` or `safari-web-extension://` (or no
 Origin), so ordinary web pages cannot talk to it. At most 4 sockets are open
 at once. Per-message compression is off (compression next to secrets can leak
-them through sizes). Plain `ws://` is deliberate: browsers do not accept
-self-signed certificates for `wss://`, and all security comes from the
+them through sizes). Plain `ws://` and `http://` are deliberate: browsers do
+not accept self-signed certificates, and all security comes from the
 handshake below.
 
 ## 3. Handshake
@@ -61,7 +119,10 @@ ext -> phone  {"t":"confirm","c":b64u(confirmExt)}
 ```
 
 - `eExt`, `ePhone` are fresh X25519 key pairs; `Ne`, `Np` 32 random bytes.
-- The phone looks up `id`; unknown keys get `{"t":"error","code":"unknown_browser"}`.
+- The phone looks up `id`; unknown keys, or a key other than the one whose tag
+  opened the socket, get `{"t":"error","code":"unknown_browser"}`. (A browser
+  the phone no longer knows normally never gets this far: its tag is unknown,
+  so it finds nothing.)
 - Both sides compute
 
   ```
@@ -157,7 +218,7 @@ extensions ignore `files` — the extension is backward compatible, so the
 protocol version stays 1 and `features` announces support.
 
 Error codes: `unknown_browser`, `bad_confirm`, `denied`, `version`,
-`protocol`, `timeout` (handshake); `not_found`, `bad_request`,
+`protocol`, `timeout` (handshake; `unknown_browser` only after a tag/key mismatch); `not_found`, `bad_request`,
 `rate_limited`, `locked`, `unsupported`, `too_large`, `busy` (requests). The browser adds
 `unreachable`, `phone_auth_failed`, `closed`, `replay`, `address`.
 
@@ -189,6 +250,9 @@ also stops within 2 s of locking on its own, and when the user switches it off.
   needs an ephemeral private key that is gone).
 - **Replay.** Fresh nonces from both sides make every session's keys unique;
   strict counters reject replays within a session.
+- **Quiet on the network.** Without a pairing secret the phone gives no
+  answer at all (section 2), so a LAN scan cannot tell it runs Vauleto.
+  The probe proof binds each reply to a fresh nonce.
 - **Minimal exposure.** The list has no values and no file bytes (only scan
   names, types and sizes); values and scans travel only when the user clicks
   them (or pushes one from the phone). File bytes are never stored by the
@@ -199,11 +263,31 @@ also stops within 2 s of locking on its own, and when the user switches it off.
 
 ## 7. Limits
 
-- The phone's listening port is visible to the whole LAN (it refuses anyone
-  without a pairing, but can be probed or flooded). The server only runs while
-  the vault is unlocked and the link is on.
-- `ws://` from an extension page to a LAN address may be affected by future
-  browser "local network access" rules.
+- The phone's listening port is visible to the whole LAN as an open TCP port
+  that hangs up (it says nothing to anyone without a pairing, but can be
+  flooded). The server only runs while the vault is unlocked and the link is
+  on.
+- The tag is static per pairing and travels in clear (`http://`, `ws://`).
+  Someone on the same LAN who records a probe can replay it to learn that the
+  phone is there (they cannot fake the proof, connect, or read anything);
+  they could tell that much from the traffic anyway. Like the `hello` key, it
+  also lets them recognise the same browser again.
+- Discovery probes up to a few thousand private addresses on one port while
+  searching (only from the open popup). It can still miss the phone when:
+  the network uses a subnet not in the list and the phone was never found
+  there before (e.g. an Android 11+ hotspot with a random `192.168.x.y`
+  address that is not `.1`, corporate `10.x` or `172.16-31` networks,
+  networks wider than /24 where the phone moved outside the remembered /24);
+  the Wi-Fi isolates clients (guest networks, many hotels and offices); a VPN
+  on the computer captures LAN traffic; the phone fell back to a random port;
+  or a future browser "local network access" rule blocks the requests. The
+  manual address under "Can't find your phone?" covers these.
+- Removing a browser on the phone makes it silent to that browser: the
+  extension keeps looking and its "Can't find your phone?" section suggests
+  pairing again (there is no `unknown_browser` message any more in that case).
+- `ws://` and `fetch` from an extension page to a LAN address may be affected
+  by future browser "local network access" rules (Chrome 159 allows both
+  without extra permissions; tested headless).
 - Downloaded scans are ordinary files in the Downloads folder; deleting them
   is up to the user. Copied images sit in the clipboard like text values.
 - Values copied in the browser sit in the system clipboard (and any clipboard
@@ -213,5 +297,5 @@ also stops within 2 s of locking on its own, and when the user switches it off.
   profile gets the pairing (but still needs Allow on the phone).
 - The `hello` message shows the browser's public key in clear, so someone on
   the LAN can tell the same browser connecting again (it reveals nothing else).
-- There is no revocation message: removing a browser on the phone makes its
-  next handshake fail with `unknown_browser`; open connections are closed.
+- There is no revocation message: removing a browser on the phone closes its
+  open connections and makes the phone silent to it.

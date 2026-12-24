@@ -30,6 +30,7 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
       final code = LinkPairingCode.tryParse(line.substring(5));
       expect(code, isNotNull, reason: 'QR text parses: $line');
       await store.add(PairedBrowser.fromCode(code!));
+      server.pairingsChanged(); // as the link screen does after pairing
     } else if (line == 'PAIRS_DONE') {
       proc.stdin.writeln('GO');
     } else if (line == 'WAITPUSH') {
@@ -134,27 +135,64 @@ void main() {
           : 'set VAULETO_CHROME_E2E=1 to run (needs google-chrome-stable and zbarimg)',
       timeout: const Timeout(Duration(minutes: 3)));
 
-  test('server refuses web-page origins and wrong paths', () async {
-    final server = LinkServer(store: MemoryPairingStore());
+  test('server stays silent without the discovery tag, answers probes that carry it', () async {
+    final store = MemoryPairingStore();
+    final secret = linkRandomBytes(32);
+    final paired = PairedBrowser(id: b64uEncode(linkRandomBytes(32)), secret: b64uEncode(secret), name: 'A', created: 1);
+    await store.add(paired);
+    final server = LinkServer(store: store);
     final info = await server.start(StaticLinkDataSource(sampleEntries()),
         port: 0, bindAddress: InternetAddress.loopbackIPv4);
     final base = 'ws://127.0.0.1:${info.port}';
+    final tag = b64uEncode(await probeTag(secret));
+
+    // Raw bytes back from the port for one request (empty: it just hung up).
+    Future<List<int>> raw(String request) async {
+      final s = await Socket.connect('127.0.0.1', info.port);
+      s.write(request);
+      final got = <int>[];
+      await s.listen(got.addAll).asFuture<void>().timeout(const Duration(seconds: 3), onTimeout: () {});
+      s.destroy();
+      return got;
+    }
+
+    for (final path in ['/', '/v1', '/v1/probe?n=AAAAAAAAAAAAAAAAAAAAAA', '/v1/probe?k=${b64uEncode(linkRandomBytes(16))}&n=AAAAAAAAAAAAAAAAAAAAAA']) {
+      expect(await raw('GET $path HTTP/1.1\r\nHost: x\r\n\r\n'), isEmpty, reason: path);
+    }
+    await expectLater(WebSocket.connect('$base/v1'), throwsA(anything));
     await expectLater(
-      WebSocket.connect('$base/v1', headers: {'Origin': 'https://evil.example'}),
-      throwsA(isA<WebSocketException>()),
+      WebSocket.connect('$base/v1?k=$tag', headers: {'Origin': 'https://evil.example'}),
+      throwsA(anything),
     );
-    await expectLater(WebSocket.connect('$base/other'), throwsA(isA<WebSocketException>()));
-    final ok = await WebSocket.connect('$base/v1', headers: {'Origin': 'moz-extension://abc'});
-    // Unknown key: plaintext error, then close.
-    ok.add(jsonEncode({
+
+    // A probe with the tag gets the proof (CORS for the extension origin).
+    final nonce = linkRandomBytes(linkProbeNonceLength);
+    final client = HttpClient();
+    final req = await client.getUrl(Uri.parse('http://127.0.0.1:${info.port}/v1/probe?k=$tag&n=${b64uEncode(nonce)}'));
+    req.headers.set('origin', 'moz-extension://abc');
+    final res = await req.close();
+    expect(res.statusCode, 200);
+    expect(res.headers.value('access-control-allow-origin'), 'moz-extension://abc');
+    final body = jsonDecode(await res.transform(utf8.decoder).join()) as Map;
+    expect(body['p'], b64uEncode(await probeProof(secret, nonce)));
+    client.close();
+
+    // The tag opens the socket; the hello must still name that browser's key.
+    final ws = await WebSocket.connect('$base/v1?k=$tag', headers: {'Origin': 'moz-extension://abc'});
+    ws.add(jsonEncode({
       't': 'hello',
       'v': 1,
       'id': b64uEncode(List.filled(32, 9)),
       'e': b64uEncode(List.filled(32, 9)),
       'n': b64uEncode(List.filled(32, 1)),
     }));
-    final first = await ok.first.timeout(const Duration(seconds: 5));
+    final first = await ws.first.timeout(const Duration(seconds: 5));
     expect(jsonDecode(first as String), {'t': 'error', 'code': 'unknown_browser'});
+
+    // Removing the browser closes the door at once.
+    await store.remove(paired.id);
+    server.pairingsChanged();
+    expect(await raw('GET /v1/probe?k=$tag&n=${b64uEncode(nonce)} HTTP/1.1\r\nHost: x\r\n\r\n'), isEmpty);
     await server.stop();
   });
 

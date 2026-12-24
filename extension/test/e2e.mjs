@@ -9,14 +9,16 @@
 //   node -> dart  "WAITPUSHFILE"     dart calls pushFile(photo), answers "PUSHED"
 //   node -> dart  "FILE <name> <size> <sha256 hex>"  dart checks bytes against its fixtures
 //   node -> dart  "E2E PASS" / "E2E FAIL ..." then exits 0 / 1
+import { createServer } from 'node:http';
+import { connect as tcpConnect } from 'node:net';
 import { createInterface } from 'node:readline';
 import {
   LinkError, addressToUrl, b64uDecode, b64uEncode, buildTranscript, confirmExt, connect, createPairing,
-  deriveSessionKeys, generateX25519, pairingQrText, randomBytes, x25519,
+  deriveSessionKeys, discover, findPhone, generateX25519, pairingQrText, probe, probeTag, randomBytes, x25519,
 } from '../src/protocol.js';
 
 const port = Number(process.argv[2]);
-const { url } = addressToUrl(`127.0.0.1:${port}`);
+const phone = `127.0.0.1:${port}`;
 const rl = createInterface({ input: process.stdin });
 const lines = [];
 const waiters = [];
@@ -42,15 +44,101 @@ const hexHash = async (bytes) => Buffer.from(await crypto.subtle.digest('SHA-256
 const reportFile = async (f) => console.log(`FILE ${f.name.replace(/\s/g, '_')} ${f.bytes.length} ${await hexHash(f.bytes)}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+/** Sends raw bytes to the phone's port; resolves everything it answers before closing. */
+function rawRequest(text) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    const sock = tcpConnect(port, '127.0.0.1', () => sock.write(text));
+    sock.on('data', (d) => chunks.push(d));
+    sock.on('error', () => {});
+    sock.on('close', () => resolve(Buffer.concat(chunks)));
+    setTimeout(() => sock.destroy(), 3000);
+  });
+}
+const httpGet = (path, headers = '') => rawRequest(`GET ${path} HTTP/1.1\r\nHost: x\r\n${headers}\r\n`);
+
+async function strangerChecks(good, unknown) {
+  const tag = await probeTag(good);
+  const n = b64uEncode(randomBytes(16));
+  const silent = [
+    ['/', 'plain GET /'],
+    ['/v1', 'GET /v1 without a tag'],
+    [`/v1/probe?n=${n}`, 'probe without a tag'],
+    [`/v1/probe?k=${b64uEncode(randomBytes(16))}&n=${n}`, 'probe with a random tag'],
+    [`/v1/probe?k=${await probeTag(unknown)}&n=${n}`, 'probe with the tag of a pairing the phone never scanned'],
+    [`/v1/probe?k=${tag}`, 'probe with the right tag but no nonce'],
+    [`/v1/probe?k=${tag}&n=${n}`, 'right tag from a web page origin', 'Origin: https://evil.example\r\n'],
+    [`/v2/probe?k=${tag}&n=${n}`, 'right tag on another path'],
+  ];
+  for (const [path, what, headers] of silent) {
+    const got = await httpGet(path, headers);
+    assert(got.length === 0, `${what}: no answer at all (connection dropped, 0 bytes)`);
+  }
+  const post = await rawRequest(`POST /v1/probe?k=${tag}&n=${n} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n`);
+  assert(post.length === 0, 'POST with the right tag: no answer');
+  const wsNoTag = await new Promise((r) => {
+    const ws = new WebSocket(`ws://${phone}/v1`);
+    ws.onopen = () => { ws.close(); r('open'); };
+    ws.onerror = () => r('error');
+  });
+  assert(wsNoTag === 'error', 'WebSocket without a tag is dropped');
+}
+
 async function main() {
   step = 'pairing';
   const good = await createPairing('E2E Browser');
   const denied = await createPairing('Denied Browser');
   const unknown = await createPairing('Never Paired');
+
+  step = 'silent before pairing';
+  assert(await discover({ pairing: good, candidates: [phone] }) === null, 'phone does not answer before it scanned the code');
+  await strangerChecks(good, unknown);
+
   console.log(`PAIR ${pairingQrText(good)}`);
   console.log(`PAIR ${pairingQrText(denied)}`);
   console.log('PAIRS_DONE');
   assert((await nextLine()) === 'GO', 'phone stored the pairings');
+
+  step = 'stranger probes';
+  await strangerChecks(good, unknown);
+  const ok200 = await httpGet(`/v1/probe?k=${await probeTag(good)}&n=${b64uEncode(randomBytes(16))}`,
+    'Origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n');
+  const head = ok200.toString('latin1');
+  assert(/^HTTP\/1\.1 200/.test(head) && /access-control-allow-origin: chrome-extension:\/\/abcdefghijklmnop/i.test(head),
+    'right tag + nonce from an extension origin: 200 with CORS for that origin');
+  assert(!/vauleto|dart/i.test(head.split('\r\n\r\n')[0]), 'reply headers carry no product banner');
+
+  step = 'discovery';
+  // A decoy HTTP server that answers every probe with a made-up proof.
+  let decoyHits = 0;
+  const decoy = createServer((req, res) => {
+    decoyHits++;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ v: 1, p: b64uEncode(randomBytes(32)) }));
+  });
+  await new Promise((r) => decoy.listen(0, '127.0.0.1', r));
+  const decoyAddr = `127.0.0.1:${decoy.address().port}`;
+  assert(!(await probe(decoyAddr, good)), 'a server without the pairing secret cannot pass the probe');
+  const candidates = [
+    '127.0.0.2:' + port, // nothing listening (refused)
+    '127.0.0.1:1', // refused
+    '192.0.2.1:' + port, // TEST-NET, times out
+    decoyAddr, // answers, wrong proof
+    ...Array.from({ length: 40 }, (_, i) => `127.0.0.${3 + i}:${port}`),
+    phone,
+    '127.0.0.99:' + port,
+  ];
+  const t0 = Date.now();
+  const found = await discover({ pairing: good, candidates, concurrency: 8, timeoutMs: 400 });
+  assert(found === phone, `discovery found the phone among ${candidates.length} candidates in ${Date.now() - t0} ms, nothing typed`);
+  assert(decoyHits >= 2, 'decoy was probed and rejected');
+  assert(await discover({ pairing: unknown, candidates: [phone, decoyAddr] }) === null, 'unpaired browser finds nothing');
+  const ctl = new AbortController();
+  setTimeout(() => ctl.abort(), 1200);
+  assert(await findPhone({ pairing: unknown, candidates: [phone], signal: ctl.signal, pauseMs: 200 }) === null,
+    'search loop stops when cancelled');
+  decoy.close();
+  const { url } = addressToUrl(found);
 
   step = 'connect';
   const statuses = [];
@@ -162,8 +250,10 @@ async function main() {
   }
 
   step = 'negative handshakes';
-  await expectError(connect({ url, pairing: unknown }), 'unknown_browser', 'unpaired browser key rejected');
-  await expectError(connect({ url, pairing: { ...good, secret: b64uEncode(randomBytes(32)) } }), 'phone_auth_failed',
+  await expectError(connect({ url, pairing: unknown }), 'unreachable', 'unpaired browser cannot even open a socket');
+  await expectError(mismatchedHello(good, denied), 'unknown_browser', 'tag of one browser with the key of another rejected');
+  await expectError(connect({ url, pairing: { ...good, secret: b64uEncode(randomBytes(32)) }, tag: await probeTag(good) }),
+    'phone_auth_failed',
     'wrong pairing secret rejected by the extension');
   await expectError(connect({ url, pairing: denied }), 'denied', 'user denial reported');
   await expectError(maliciousConfirm(good), 'bad_confirm', 'confirm made with a wrong secret rejected by the phone');
@@ -175,7 +265,7 @@ async function main() {
 // A client that knows the extension key but not the pairing secret, and
 // ignores the phone's (failing) confirmation to see if the phone lets it in.
 async function maliciousConfirm(pairing) {
-  const ws = new WebSocket(url);
+  const ws = new WebSocket(`ws://${phone}/v1?k=${await probeTag(pairing)}`);
   ws.binaryType = 'arraybuffer';
   const msgs = [];
   let closed = false;
@@ -197,6 +287,21 @@ async function maliciousConfirm(pairing) {
   for (let i = 0; i < 100 && !msgs.length && !closed; i++) await sleep(20);
   const reply = msgs.length && typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : null;
   ws.close();
+  if (reply && reply.t === 'error') throw new LinkError(reply.code);
+  throw new Error(`phone answered ${JSON.stringify(reply)}`);
+}
+
+// Opens the door with one pairing's tag, then says hello as another browser.
+async function mismatchedHello(tagOf, helloAs) {
+  const ws = new WebSocket(`ws://${phone}/v1?k=${await probeTag(tagOf)}`);
+  const msgs = [];
+  ws.addEventListener('message', (e) => msgs.push(e.data));
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  const eph = await generateX25519();
+  ws.send(JSON.stringify({ t: 'hello', v: 1, id: helloAs.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(randomBytes(32)) }));
+  for (let i = 0; i < 100 && !msgs.length; i++) await sleep(20);
+  ws.close();
+  const reply = msgs.length ? JSON.parse(msgs[0]) : null;
   if (reply && reply.t === 'error') throw new LinkError(reply.code);
   throw new Error(`phone answered ${JSON.stringify(reply)}`);
 }

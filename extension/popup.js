@@ -1,7 +1,7 @@
 // Vauleto Link popup. State lives in this page only; the connection ends when
-// the popup closes. Only pairing data and the last address are stored.
+// the popup closes. Only pairing data and the phone's last addresses are stored.
 import {
-  LinkError, addressToUrl, connect, createPairing, guessBrowserName, pairingQrText,
+  LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, pairingQrText,
 } from './src/protocol.js';
 import { encodeQr, qrPath } from './src/qr.js';
 
@@ -16,8 +16,9 @@ const menuButton = document.getElementById('menu-button');
 const menuEl = document.getElementById('menu');
 
 let pairing = null; // {v, extPrivJwk, extPub, secret, name, created, state}
-let lastAddress = '';
+let known = []; // phone addresses that worked, most recent first
 let session = null;
+let search = null; // AbortController of the running discovery
 let docs = [];
 let query = '';
 const expanded = new Set();
@@ -61,7 +62,7 @@ function toast(text) {
 
 async function load() {
   if (!storage) return {};
-  return storage.get(['pairing', 'lastAddress']);
+  return storage.get(['pairing', 'addresses', 'lastAddress']);
 }
 
 async function save(patch) {
@@ -297,8 +298,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
 
 function standardMenu() {
   const items = [];
-  if (session) items.push(['Disconnect', () => { closeMenu(); disconnect(); showAddress(); }]);
-  else if (pairing?.state === 'paired') items.push(['Change phone address', () => { closeMenu(); showAddress(); }]);
+  if (session) items.push(['Disconnect', () => { closeMenu(); disconnect(); showOffline(); }]);
   let armed = false;
   items.push(['Unpair this browser', (e) => {
     if (!armed) {
@@ -313,10 +313,11 @@ function standardMenu() {
 }
 
 async function unpair() {
+  stopSearch();
   disconnect();
   pairing = null;
-  lastAddress = '';
-  if (storage) await storage.remove(['pairing', 'lastAddress']);
+  known = [];
+  if (storage) await storage.remove(['pairing', 'addresses', 'lastAddress']);
   showWelcome();
 }
 
@@ -368,7 +369,7 @@ function qrSvg(text) {
 
 function addressForm(buttonLabel, error) {
   const input = h('input', {
-    type: 'text', placeholder: '192.168.1.23:47123', value: lastAddress, 'aria-label': 'Phone address',
+    type: 'text', placeholder: '192.168.1.23:47123', value: known[0] || '', 'aria-label': 'Phone address',
     autocomplete: 'off', spellcheck: 'false', inputmode: 'url',
   });
   const err = h('p', { class: 'error', hidden: !error }, error || '');
@@ -390,43 +391,105 @@ function addressForm(buttonLabel, error) {
   return { form, input };
 }
 
-function showPairing() {
+/** "Can't find your phone?": tips and, hidden here, the manual address. */
+function troubleHelp(error) {
+  const { form, input } = addressForm('Connect', error);
+  const details = h('details', { class: 'help' },
+    h('summary', {}, 'Can’t find your phone?'),
+    h('ul', { class: 'tips' },
+      h('li', {}, 'Unlock Vauleto on the phone and keep Browser link on.'),
+      h('li', {}, 'Use the same Wi-Fi on both (guest networks often keep devices apart).'),
+      h('li', {}, 'Removed this browser on the phone? Unpair it here (⋯ menu) and pair again.')),
+    h('p', { class: 'muted small' }, 'Or type the address from Browser link › Having trouble? on the phone:'),
+    form);
+  if (error) details.open = true;
+  details.addEventListener('toggle', () => { if (details.open) input.focus(); });
+  return details;
+}
+
+function searchingRow() {
+  return h('div', { class: 'searching', role: 'status' },
+    h('div', { class: 'spinner small-spinner', 'aria-hidden': 'true' }),
+    h('span', { id: 'search-text' }, 'Looking for your phone…'));
+}
+
+function showPairing(error) {
   setStatus('Not paired yet');
   standardMenu();
-  const { form, input } = addressForm('Connect');
   show(h('div', {},
     h('div', { class: 'qr-card' }, qrSvg(pairingQrText(pairing))),
     h('ol', { class: 'steps' },
-      h('li', {}, 'On your phone, open Vauleto › Settings › Browser link.'),
-      h('li', {}, 'Tap “Pair a browser” and scan this code.'),
-      h('li', {}, 'Type the address the phone shows below.')),
-    form,
+      h('li', {}, 'On your phone, open Vauleto › Settings › Browser link and turn it on.'),
+      h('li', {}, 'Tap “Pair a browser” and scan this code.')),
+    h('p', { class: 'muted small' }, 'That’s all: this browser finds your phone by itself.'),
+    error ? h('p', { class: 'error' }, error) : null,
+    error ? h('button', { class: 'secondary wide', type: 'button', onclick: () => showPairing() }, 'Search again')
+      : searchingRow(),
+    troubleHelp(),
     h('p', { class: 'muted small' }, 'Keep this code private: it lets a phone pair with this browser.')));
-  input.focus();
+  if (!error) startSearch();
 }
 
-function showAddress(error) {
+/** Paired, looking for the phone (fast path: its last address). */
+function showSearching() {
+  setStatus('Looking for your phone');
+  standardMenu();
+  show(h('div', { class: 'center' },
+    h('div', { class: 'spinner', 'aria-hidden': 'true' }),
+    h('p', { id: 'search-text', role: 'status' }, 'Looking for your phone…'),
+    h('p', { class: 'muted small' }, 'Unlock Vauleto on your phone and keep Browser link on.'),
+    h('button', { class: 'secondary wide', type: 'button', onclick: () => { stopSearch(); showOffline(); } }, 'Cancel')),
+  troubleHelp());
+  startSearch();
+}
+
+function showOffline(error) {
   setStatus('Not connected');
   standardMenu();
-  const { form, input } = addressForm('Connect', error);
+  const again = h('button', { class: 'primary wide', type: 'button', onclick: () => showSearching() }, 'Search again');
   show(h('div', { class: 'stack' },
-    h('h1', {}, 'Connect to your phone'),
-    h('p', { class: 'muted' }, 'On the phone, open Vauleto › Settings › Browser link, turn it on and type the address it shows.'),
-    form));
-  input.focus();
-  input.select();
+    h('h1', {}, 'Not connected'),
+    h('p', { class: error ? 'error' : 'muted' }, error || 'Open Vauleto on your phone, then search again.'),
+    again),
+  troubleHelp());
+  again.focus();
 }
 
-function showConnecting(address, text) {
-  setStatus(`Connecting to ${address}`);
+function stopSearch() {
+  search?.abort();
+  search = null;
+}
+
+/** Tests may set globalThis.vauletoTestCandidates (["host:port", …]) via the debugger. */
+async function startSearch() {
+  stopSearch();
+  const ctl = new AbortController();
+  search = ctl;
+  const found = await findPhone({
+    pairing,
+    known,
+    candidates: Array.isArray(globalThis.vauletoTestCandidates) ? globalThis.vauletoTestCandidates : undefined,
+    signal: ctl.signal,
+    onRound: (n) => {
+      const el = document.getElementById('search-text');
+      if (el && n === 3) el.textContent = 'Still looking… Is the phone on the same Wi-Fi?';
+    },
+  });
+  if (search !== ctl || !found) return;
+  search = null;
+  startConnect(found, { fromSearch: true });
+}
+
+function showConnecting(text) {
+  setStatus('Connecting');
   show(h('div', { class: 'center' },
     h('div', { class: 'spinner', 'aria-hidden': 'true' }),
     h('p', { id: 'connect-text' }, text),
-    h('button', { class: 'secondary wide', type: 'button', onclick: () => { disconnect(); showAddress(); } }, 'Cancel')));
+    h('button', { class: 'secondary wide', type: 'button', onclick: () => { disconnect(); showOffline(); } }, 'Cancel')));
 }
 
 const ERRORS = {
-  unreachable: (a) => `Can't reach the phone at ${a}. Is Browser link on, and are both on the same Wi-Fi?`,
+  unreachable: () => 'Can’t reach the phone. Is Browser link on, and are both on the same Wi-Fi?',
   timeout: () => 'The phone did not answer in time.',
   unknown_browser: () => 'The phone does not know this browser any more. Unpair (menu) and pair again.',
   phone_auth_failed: () => 'That phone does not hold this pairing. Unpair (menu) and pair again.',
@@ -437,16 +500,21 @@ const ERRORS = {
   closed: () => 'The phone closed the connection.',
 };
 
-async function startConnect(input) {
+let connectSeq = 0;
+
+/** Connects to "host:port" (found by discovery, or typed under "Can't find your phone?"). */
+async function startConnect(input, { fromSearch = false } = {}) {
   let target;
   try {
     target = addressToUrl(input);
   } catch (e) {
-    showAddress(e.message);
+    if (pairing.state === 'paired') showOffline(e.message); else showPairing(e.message);
     return;
   }
+  stopSearch();
   disconnect();
-  showConnecting(target.address, 'Connecting…');
+  const seq = ++connectSeq;
+  showConnecting(pairing.state === 'paired' ? 'Connecting…' : 'Found your phone. Connecting…');
   closingOnPurpose = false;
   try {
     const s = await connect({
@@ -463,29 +531,33 @@ async function startConnect(input) {
         if (session !== s) return;
         session = null;
         stopKeepAlive();
-        if (!closingOnPurpose) showAddress('Disconnected from the phone.');
+        if (!closingOnPurpose) showOffline('Disconnected from the phone.');
       },
     });
+    if (seq !== connectSeq) { s.close(); return; } // cancelled meanwhile
     session = s;
-    lastAddress = target.address;
+    known = [target.address, ...known.filter((a) => a !== target.address)].slice(0, 4);
     if (pairing.state !== 'paired') pairing = { ...pairing, state: 'paired' };
-    await save({ pairing, lastAddress });
+    await save({ pairing, addresses: known });
+    if (storage) await storage.remove('lastAddress');
     startKeepAlive();
     await refreshDocs();
   } catch (e) {
+    if (seq !== connectSeq) return;
     const code = e instanceof LinkError ? e.code : 'error';
-    const msg = (ERRORS[code] || (() => `Connection failed (${code}).`))(target.address);
-    if (pairing.state === 'pending' && (code === 'unreachable' || code === 'unknown_browser' || code === 'timeout')) {
-      showPairing();
-      const err = view.querySelector('.error');
-      if (err) { err.textContent = msg; err.hidden = false; }
-    } else {
-      showAddress(msg);
+    // Found but the connection did not work out (phone just locked, network
+    // hiccup): keep looking quietly.
+    if (fromSearch && (code === 'unreachable' || code === 'timeout' || code === 'closed')) {
+      if (pairing.state === 'paired') showSearching(); else showPairing();
+      return;
     }
+    const msg = (ERRORS[code] || (() => `Connection failed (${code}).`))();
+    if (pairing.state === 'paired') showOffline(msg); else showPairing(msg);
   }
 }
 
 function disconnect() {
+  connectSeq++;
   stopKeepAlive();
   if (session) {
     closingOnPurpose = true;
@@ -517,7 +589,7 @@ async function refreshDocs() {
   try {
     docs = await session.list();
   } catch (e) {
-    showAddress(e.code === 'locked' ? 'Vauleto is locked on the phone.' : 'Could not load documents.');
+    showOffline(e.code === 'locked' ? 'Vauleto is locked on the phone.' : 'Could not load documents.');
     return;
   }
   setStatus(`Connected to ${session.phoneName}`, true);
@@ -615,14 +687,15 @@ async function main() {
   }
   const saved = await load();
   pairing = saved.pairing || null;
-  lastAddress = saved.lastAddress || '';
+  known = Array.isArray(saved.addresses) ? saved.addresses.filter((a) => typeof a === 'string').slice(0, 4)
+    : saved.lastAddress ? [saved.lastAddress] : [];
   if (!pairing) showWelcome();
   else if (pairing.state !== 'paired') showPairing();
-  else if (lastAddress) startConnect(lastAddress);
-  else showAddress();
+  else showSearching();
 }
 
 window.addEventListener('pagehide', () => {
+  stopSearch();
   disconnect();
   for (const url of blobUrls) URL.revokeObjectURL(url);
   blobUrls.clear();

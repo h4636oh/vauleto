@@ -525,7 +525,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   : _buildContent(context, state),
             ),
           ),
-          floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
           floatingActionButton: state.isAppUnlocked ? _buildFabs(state) : null,
         ),
         AnimatedSwitcher(
@@ -550,15 +549,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     );
   }
 
-  /// Filter (bottom-left) and Add (bottom-right); both collapse to icons
-  /// while scrolling down the list.
+  /// Add (bottom-right); collapses to an icon while scrolling down the list.
   Widget _buildFabs(VaultState state) {
-    final cs = Theme.of(context).colorScheme;
-    // Filters only narrow the browse list, so hide the button when there is
-    // nothing to filter or a search is showing everything.
-    final showFilter =
-        state.entries.isNotEmpty && state.searchQuery.trim().isEmpty;
-    final filtering = HomeFilters.isActive(state, _expiringOnly.value);
 
     Widget label(IconData icon, String text) => Row(
       mainAxisSize: MainAxisSize.min,
@@ -577,43 +569,31 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       ],
     );
 
-    return Padding(
-      // Matches the default end-float margin so Add stays where it was.
-      padding: const EdgeInsets.symmetric(horizontal: 16),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.end,
-        children: [
-          AnimatedScale(
-            scale: showFilter ? 1 : 0,
-            duration: VauletoMotion.fast,
-            curve: Curves.easeOutCubic,
-            child: IgnorePointer(
-              ignoring: !showFilter,
-              child: Badge(
-                isLabelVisible: filtering,
-                smallSize: 12,
-                backgroundColor: cs.primary,
-                offset: const Offset(-2, 2),
-                child: FloatingActionButton.extended(
-                  heroTag: 'home-filter-fab',
-                  tooltip: filtering ? 'Filter & sort · filtered' : 'Filter & sort',
-                  onPressed: _showFilters,
-                  backgroundColor: cs.secondaryContainer,
-                  foregroundColor: cs.onSecondaryContainer,
-                  extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
-                  label: label(LucideIcons.slidersHorizontal, 'Filter'),
-                ),
-              ),
-            ),
-          ),
-          const Spacer(),
-          FloatingActionButton.extended(
-            heroTag: 'home-add-fab',
-            onPressed: _showAddSheet,
-            extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
-            label: label(LucideIcons.plus, 'Add'),
-          ),
-        ],
+    return FloatingActionButton.extended(
+      heroTag: 'home-add-fab',
+      onPressed: _showAddSheet,
+      extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
+      label: label(LucideIcons.plus, 'Add'),
+    );
+  }
+
+  /// The funnel at the end of the search bar: opens Filter & sort, with a
+  /// dot while a filter is on. Hidden when there is nothing to filter.
+  Widget _filterButton(VaultState state, ColorScheme cs) {
+    if (state.entries.isEmpty) return const SizedBox.shrink();
+    final filtering = HomeFilters.isActive(state, _expiringOnly.value);
+    return IconButton(
+      key: const ValueKey('home-filter'),
+      tooltip: filtering ? 'Filter & sort · filtered' : 'Filter & sort',
+      onPressed: _showFilters,
+      icon: Badge(
+        isLabelVisible: filtering,
+        smallSize: 8,
+        backgroundColor: cs.primary,
+        child: Icon(
+          LucideIcons.funnel,
+          color: filtering ? cs.primary : cs.onSurfaceVariant,
+        ),
       ),
     );
   }
@@ -666,7 +646,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               ListenableBuilder(
                 listenable: _searchController,
                 builder: (context, _) => _searchController.text.isEmpty
-                    ? const SizedBox.shrink()
+                    ? _filterButton(state, cs)
                     : IconButton(
                         tooltip: 'Clear',
                         icon: const Icon(Icons.close_rounded),

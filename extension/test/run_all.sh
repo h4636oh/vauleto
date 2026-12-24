@@ -6,6 +6,7 @@ export TERM=dumb
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 cd "$root"
 echo "== QR round trip (zbarimg)"; node extension/test/qr_test.mjs | tail -n 1
+echo "== Discovery (fake network)"; node extension/test/discovery_test.mjs | tail -n 1
 echo "== Dart analyze"; flutter analyze lib/link lib/screens/link_screen.dart test/link_*.dart
 echo "== Dart unit + e2e"; flutter test test/link_*_test.dart
 echo "== Chrome load check"; node extension/test/chrome_check.mjs </dev/null | tail -n 1

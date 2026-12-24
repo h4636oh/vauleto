@@ -163,3 +163,12 @@ li.file:hover { background: var(--surface); }
 li.file[data-busy] .file-action { opacity: .5; pointer-events: none; }
 .incoming { margin: 10px 14px 0; background: var(--accent-soft); border-radius: 12px; padding: 8px 10px; }
 .incoming[hidden] { display: none; }
+
+.searching { display: flex; align-items: center; justify-content: center; gap: 10px; color: var(--muted); margin: 4px 0 10px; }
+.spinner.small-spinner { width: 16px; height: 16px; border-width: 2px; margin: 0; flex: none; }
+details.help { margin: 12px 0 10px; border-top: 1px solid var(--border); padding-top: 8px; }
+details.help summary { cursor: pointer; color: var(--muted); font-size: 12px; list-style-position: inside; }
+details.help summary:hover { color: var(--text); }
+details.help[open] summary { margin-bottom: 6px; }
+ul.tips { margin: 0 0 8px; padding-left: 18px; color: var(--muted); font-size: 12px; }
+ul.tips li { margin-bottom: 2px; }

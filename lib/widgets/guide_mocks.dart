@@ -651,29 +651,45 @@ class MockSearch extends StatelessWidget {
   }
 }
 
-/// A short list with the Filter & sort button bottom-left.
+/// The search bar with the funnel at its end, above a short list.
 class MockFilterSort extends StatelessWidget {
   const MockFilterSort({super.key});
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        Container(
+          height: 48,
+          padding: const EdgeInsets.only(left: 16, right: 6),
+          decoration: ShapeDecoration(color: cs.surfaceContainerHigh, shape: const StadiumBorder()),
+          child: Row(
+            children: [
+              Icon(LucideIcons.search, size: 20, color: cs.onSurfaceVariant),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Text(
+                  'Search names, numbers, text…',
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant),
+                ),
+              ),
+              Container(
+                width: 36,
+                height: 36,
+                decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
+                child: Icon(LucideIcons.funnel, size: 18, color: cs.onPrimaryContainer),
+              ),
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
         const MockDocCard(title: 'Driving licence', subtitle: 'Expires in 20 days', icon: LucideIcons.idCard),
         const SizedBox(height: 8),
         const MockDocCard(title: 'Health insurance', subtitle: 'Policy 88-2210', icon: LucideIcons.heart),
-        const SizedBox(height: 14),
-        Align(
-          alignment: Alignment.centerLeft,
-          child: MockPill(
-            'Filter & sort',
-            icon: LucideIcons.slidersHorizontal,
-            color: cs.secondaryContainer,
-            onColor: cs.onSecondaryContainer,
-          ),
-        ),
       ],
     );
   }

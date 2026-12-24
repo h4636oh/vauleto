@@ -128,6 +128,21 @@ Future<Uint8List> hmacSha256(List<int> key, List<int> data) async {
   return Uint8List.fromList(mac.bytes);
 }
 
+/// Bytes of the discovery tag (PROTOCOL.md section 2):
+/// HMAC-SHA256(S, "vauleto-link probe v1")[0..16]. Proves knowledge of the
+/// pairing secret without revealing it; the phone answers nothing else.
+const int linkProbeTagLength = 16;
+const int linkProbeNonceLength = 16;
+
+Future<Uint8List> probeTag(List<int> secret) async =>
+    (await hmacSha256(secret, utf8.encode('vauleto-link probe v1'))).sublist(0, linkProbeTagLength);
+
+/// The phone's answer to a probe with [nonce]: HMAC-SHA256(S, "vauleto-link
+/// probe reply v1" || nonce). Lets the extension tell its phone from any
+/// other HTTP server on that address.
+Future<Uint8List> probeProof(List<int> secret, List<int> nonce) =>
+    hmacSha256(secret, _concat([utf8.encode('vauleto-link probe reply v1'), nonce]));
+
 Future<Uint8List> confirmExt(LinkSessionKeys k, List<int> transcript) =>
     hmacSha256(k.macExt, _concat([utf8.encode('ext'), transcript]));
 

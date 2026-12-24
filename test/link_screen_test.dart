@@ -29,9 +29,10 @@ void main() {
     expect(find.textContaining('Copy fields and scans'), findsNothing); // locked hint instead
     expect(find.text('Unlock Vauleto to change this'), findsOneWidget);
     expect(find.text('How it works'), findsOneWidget);
-    expect(find.textContaining('Install the Vauleto Link extension'), findsOneWidget);
-    expect(find.textContaining('Turn on Browser link here'), findsOneWidget);
-    expect(find.textContaining('Approve the connection on your phone'), findsOneWidget);
+    expect(find.text('Turn on Browser link.'), findsOneWidget);
+    expect(find.textContaining('choose "Pair with phone"'), findsOneWidget);
+    expect(find.textContaining('scan the code. That\'s it'), findsOneWidget);
+    expect(find.textContaining('address'), findsNothing); // nothing to type
     expect(find.textContaining('you approve each connection'), findsOneWidget);
     expect(find.text('Pair a browser'), findsOneWidget);
     expect(_button(tester, 'Pair a browser').onPressed, isNull);
@@ -47,6 +48,12 @@ void main() {
     expect(find.textContaining('choose "Pair with phone"'), findsOneWidget);
     expect(find.text('How it works'), findsNothing);
     expect(_button(tester, 'Pair a browser').onPressed, isNotNull);
+    // No address in the main flow; it sits under "Having trouble?".
+    expect(find.textContaining('type'), findsNothing);
+    expect(find.textContaining('Can\'t find your phone?'), findsNothing);
+    await tester.tap(find.text('Having trouble?'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Can\'t find your phone?'), findsOneWidget);
   });
 
   testWidgets('On and paired: list, smaller pair action, collapsed how to use', (tester) async {
@@ -57,9 +64,10 @@ void main() {
     expect(find.text('Pair a browser'), findsNothing);
     expect(_button(tester, 'Pair another browser').onPressed, isNotNull);
     expect(find.text('How to use'), findsOneWidget);
-    expect(find.textContaining('Install the Vauleto Link extension'), findsNothing);
+    expect(find.text('Having trouble?'), findsOneWidget);
+    expect(find.text('Turn on Browser link.'), findsNothing);
     await tester.tap(find.text('How to use'));
     await tester.pumpAndSettle();
-    expect(find.textContaining('Install the Vauleto Link extension'), findsOneWidget);
+    expect(find.text('Turn on Browser link.'), findsOneWidget);
   });
 }

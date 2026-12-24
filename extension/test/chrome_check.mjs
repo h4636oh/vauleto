@@ -2,11 +2,15 @@
 // (Extensions.loadUnpacked; branded Chrome ignores --load-extension), opens
 // popup.html as a tab and checks for console errors. It then clicks
 // "Pair with phone", screenshots the page and decodes the QR with zbarimg.
+// Discovery probes are pointed at a test candidate list (window.vauletoTestCandidates)
+// so the test never scans the real network.
 //
 //   node extension/test/chrome_check.mjs            static checks only
 //   node extension/test/chrome_check.mjs <port>     also drives the popup against
 //       a running LinkServer on 127.0.0.1:<port>, with the same stdio line
-//       protocol as e2e.mjs (PAIR / PAIRS_DONE->GO / WAITPUSH->PUSHED).
+//       protocol as e2e.mjs (PAIR / PAIRS_DONE->GO / WAITPUSH->PUSHED). Nothing
+//       is typed: the popup finds the phone among decoy candidates by itself,
+//       and after a reload reconnects through its remembered address.
 //       test/link_e2e_test.dart runs this when VAULETO_CHROME_E2E=1.
 //
 // Env: CHROME=/path/to/chrome (default google-chrome-stable);
@@ -78,8 +82,11 @@ listeners.push((m) => {
     if (m.params.type === 'error') problems.push(`console.error: ${text}`);
   }
   if (m.method === 'Log.entryAdded') {
-    logs.push(`log ${m.params.entry.level}: ${m.params.entry.text}`);
-    if (m.params.entry.level === 'error') problems.push(`log: ${m.params.entry.text}`);
+    const e = m.params.entry;
+    logs.push(`log ${e.level}: ${e.text}`);
+    // Failed discovery probes (nobody there) are expected network noise.
+    const probeNoise = e.source === 'network' && /\/v1\/probe\?/.test(e.url || '');
+    if (e.level === 'error' && !probeNoise) problems.push(`log: ${e.text} ${e.url || ''}`);
   }
 });
 
@@ -125,6 +132,11 @@ async function main() {
   await snap('1-welcome');
 
   step = 'pair';
+  // Decoys: refused, refused, unroutable (times out), then the phone if any.
+  const candidates = port !== null
+    ? [`127.0.0.2:${target.split(':').pop()}`, '127.0.0.1:1', `192.0.2.1:${target.split(':').pop()}`, target]
+    : ['127.0.0.1:9'];
+  await evaluate(`window.vauletoTestCandidates = ${JSON.stringify(candidates)}`);
   await evaluate('document.querySelector("button.primary").click()');
   await waitFor('!!document.querySelector(".qr-card svg path")');
   ok('QR code rendered');
@@ -138,7 +150,12 @@ async function main() {
   writeFileSync(png, Buffer.from(shot.data, 'base64'));
   const qrText = execFileSync('zbarimg', ['--raw', '-q', png]).toString('utf8').trim();
   assert(qrText.startsWith('vauleto-pair:1:'), 'QR from the real popup decodes with zbarimg');
+  const pairingText = await evaluate('document.querySelector("main").innerText');
+  assert(pairingText.includes('Looking for your phone') && !/type|address the phone shows/i.test(pairingText.split('Can’t find')[0]),
+    'pairing view searches by itself and asks for no address');
+  assert(await evaluate('!document.querySelector("details.help").open'), 'manual address is tucked away under "Can’t find your phone?"');
 
+  globalThis.reloadPopup = async () => { await s('Page.reload'); await sleep(500); };
   if (port !== null) await drive(evaluate, waitFor, qrText);
 
   await sleep(300);
@@ -148,13 +165,19 @@ async function main() {
 }
 
 async function drive(evaluate, waitFor, qrText) {
-  step = 'connect from popup';
+  step = 'discover from popup';
+  await sleep(2500); // a few probe rounds while the phone does not know us yet
+  assert((await evaluate('document.getElementById("status").innerText')) === 'Not paired yet' &&
+    (await evaluate('document.querySelector("main").innerText')).includes('Looking for your phone'),
+  'still looking while the phone has not scanned the code');
   console.log(`PAIR ${qrText}`);
   console.log('PAIRS_DONE');
-  assert((await nextLine()) === 'GO', 'phone stored the pairing');
-  await evaluate(`(() => { const i = document.querySelector('input[type=text]'); i.value = '${target}';
-    i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()`);
+  assert((await nextLine()) === 'GO', 'phone scanned the code');
+  const t0 = Date.now();
   await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  ok(`popup found the phone and connected ${Date.now() - t0} ms after the scan, nothing typed`);
+  assert(await evaluate('[...document.querySelectorAll("input[type=text]")].every(i => i.value === "")'),
+    'address field never used');
   assert((await evaluate('document.getElementById("status").innerText')).startsWith('Connected to'), 'popup connected and listed documents');
   const titles = await evaluate('[...document.querySelectorAll(".doc-title")].map(e => e.textContent)');
   assert(titles.includes('Passport'), `documents shown: ${titles.join(', ')}`);
@@ -228,6 +251,13 @@ async function drive(evaluate, waitFor, qrText) {
   await evaluate(`[...document.querySelectorAll('#incoming button')].find(b => b.textContent === 'Download').click()`);
   reportFile('Pushed.jpg', await waitForDownload('Pushed.jpg', 694));
   ok('pushed scan downloaded');
+  step = 'reconnect';
+  await reloadPopup();
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  assert(await evaluate('window.vauletoTestCandidates === undefined'), 'reopened popup reconnected via its remembered address (no test list)');
+  const stored = await evaluate('chrome.storage.local.get("addresses").then(r => r.addresses)');
+  assert(Array.isArray(stored) && stored[0] === target, `address remembered: ${JSON.stringify(stored)}`);
+
   const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
   assert(!leaked.includes('P1234567') && !leaked.includes('424242') && leaked.length < 2000, 'no values or file bytes in extension storage');
 }

@@ -4,6 +4,8 @@
 
 export const PROTOCOL_VERSION = 1;
 export const DEFAULT_PORT = 47123;
+/** The phone tries these ports in order (then any free port). */
+export const PORTS = [47123, 47124, 47125, 47126, 47127];
 export const QR_PREFIX = 'vauleto-pair';
 const LABEL = 'vauleto-link v1';
 const KEY_LEN = 32;
@@ -219,6 +221,193 @@ export function addressToUrl(input) {
   return { url: `ws://${m[1]}:${port}/v1`, address: `${m[1]}:${port}` };
 }
 
+// ------------------------------------------------------------ discovery ----
+// Browsers cannot use mDNS or see their own LAN address, so the extension
+// looks for the phone by probing likely addresses (PROTOCOL.md section 2).
+// The phone answers only a probe that carries this pairing's tag.
+
+const PROBE_TAG_LEN = 16;
+const PROBE_NONCE_LEN = 16;
+
+/** Home router and hotspot subnets, most common first. */
+export const COMMON_SUBNETS = [
+  '192.168.1', '192.168.0', '192.168.29', '192.168.31', '192.168.43', '192.168.68', '192.168.86', '192.168.88',
+  '192.168.100', '192.168.178', '10.0.0', '10.0.1', '10.1.1', '172.20.10',
+];
+/** Probed in every round (after known addresses); the rest rotate. */
+const EVERY_ROUND_SUBNETS = 2;
+/** Candidates from the rotating part per round (about 8 s at 64 x 450 ms). */
+const ROTATING_PER_ROUND = 1100;
+
+const tagCache = new Map();
+
+/** b64u(HMAC-SHA256(S, "vauleto-link probe v1")[0..16]): opens the phone's door. */
+export async function probeTag(pairing) {
+  let tag = tagCache.get(pairing.secret);
+  if (!tag) {
+    const mac = await hmacSha256(b64uDecode(pairing.secret, KEY_LEN), te.encode('vauleto-link probe v1'));
+    tag = b64uEncode(mac.subarray(0, PROBE_TAG_LEN));
+    tagCache.set(pairing.secret, tag);
+  }
+  return tag;
+}
+
+/** HMAC-SHA256(S, "vauleto-link probe reply v1" || nonce): the phone's answer. */
+export async function probeProof(secret, nonce) {
+  return hmacSha256(secret, concat(te.encode('vauleto-link probe reply v1'), nonce));
+}
+
+function splitAddress(address) {
+  const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(String(address));
+  return m ? { host: m[1], port: Number(m[2]) } : null;
+}
+
+/**
+ * Asks "host:port" whether it is the phone holding this pairing. Resolves
+ * true only for a valid proof; false for silence, errors, timeouts and any
+ * other server.
+ * @param {string} address "host:port"
+ * @param {object} pairing
+ * @param {{timeoutMs?:number, signal?:AbortSignal, tag?:string, fetchImpl?:Function}} [o]
+ */
+export async function probe(address, pairing, o = {}) {
+  if (o.signal?.aborted || !splitAddress(address)) return false;
+  const tag = o.tag || await probeTag(pairing);
+  const nonce = randomBytes(PROBE_NONCE_LEN);
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  o.signal?.addEventListener('abort', onAbort);
+  const timer = setTimeout(() => ctl.abort(), o.timeoutMs || 450);
+  try {
+    const res = await (o.fetchImpl || globalThis.fetch)(`http://${address}/v1/probe?k=${tag}&n=${b64uEncode(nonce)}`, {
+      signal: ctl.signal, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    });
+    if (res.status !== 200) return false;
+    const text = await res.text();
+    if (text.length > 512) return false;
+    const body = JSON.parse(text);
+    if (!body || body.v !== PROTOCOL_VERSION) return false;
+    const want = await probeProof(b64uDecode(pairing.secret, KEY_LEN), nonce);
+    return ctEqual(b64uDecode(body.p, 32), want);
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    o.signal?.removeEventListener('abort', onAbort);
+  }
+}
+
+/** Host numbers in the order we try them: .1 (hotspot phones are the gateway), then 2..254. */
+function hostOrder() {
+  const out = [1];
+  for (let i = 2; i <= 254; i++) out.push(i);
+  return out;
+}
+
+/**
+ * The candidates of one discovery round, best first, as {address, timeoutMs}:
+ * known addresses (all ports, longer timeout) → the whole /24 of each known
+ * address → the most common home subnets → a rotating slice of the other
+ * common subnets and the 192.168.x.1 hotspot gateways.
+ * @param {string[]} known "host:port", most recent first
+ * @param {number} round 0, 1, 2… (selects the rotating slice)
+ */
+export function discoveryRound(known = [], round = 0) {
+  const out = [];
+  const seen = new Set();
+  const add = (host, port, timeoutMs) => {
+    const address = `${host}:${port}`;
+    if (seen.has(address)) return;
+    seen.add(address);
+    out.push({ address, timeoutMs });
+  };
+  const parsed = known.map(splitAddress).filter(Boolean);
+  for (const { host, port } of parsed) add(host, port, 2500);
+  for (const { host } of parsed) for (const p of PORTS) add(host, p, 1500);
+  const prefixes = new Map(); // "a.b.c" -> port
+  for (const { host, port } of parsed) {
+    const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(host);
+    if (m && !prefixes.has(m[1])) prefixes.set(m[1], port);
+  }
+  for (const s of COMMON_SUBNETS.slice(0, EVERY_ROUND_SUBNETS)) if (!prefixes.has(s)) prefixes.set(s, DEFAULT_PORT);
+  for (const [prefix, port] of prefixes) for (const n of hostOrder()) add(`${prefix}.${n}`, port, 450);
+
+  const rotating = [];
+  for (const s of COMMON_SUBNETS.slice(EVERY_ROUND_SUBNETS)) {
+    if (prefixes.has(s)) continue;
+    for (const n of hostOrder()) rotating.push(`${s}.${n}`);
+  }
+  for (let z = 0; z <= 255; z++) if (!prefixes.has(`192.168.${z}`)) rotating.push(`192.168.${z}.1`);
+  const unique = [...new Set(rotating)].filter((h) => !seen.has(`${h}:${DEFAULT_PORT}`));
+  const start = (round * ROTATING_PER_ROUND) % Math.max(unique.length, 1);
+  for (let i = 0; i < Math.min(ROTATING_PER_ROUND, unique.length); i++) {
+    add(unique[(start + i) % unique.length], DEFAULT_PORT, 450);
+  }
+  return out;
+}
+
+/**
+ * Probes [candidates] in order, at most [concurrency] at a time. Resolves the
+ * first address whose probe succeeds (and cancels the rest), or null.
+ * @param {{pairing:object, candidates:(string|{address:string,timeoutMs?:number})[], concurrency?:number,
+ *   timeoutMs?:number, signal?:AbortSignal, fetchImpl?:Function}} o
+ */
+export async function discover(o) {
+  const list = o.candidates.map((c) => (typeof c === 'string' ? { address: c } : c));
+  const tag = await probeTag(o.pairing);
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  if (o.signal?.aborted) return null;
+  o.signal?.addEventListener('abort', onAbort);
+  let next = 0;
+  let found = null;
+  const worker = async () => {
+    while (!found && !ctl.signal.aborted && next < list.length) {
+      const c = list[next++];
+      const hit = await probe(c.address, o.pairing, {
+        tag, signal: ctl.signal, timeoutMs: c.timeoutMs || o.timeoutMs || 450, fetchImpl: o.fetchImpl,
+      });
+      if (hit && !found) {
+        found = c.address;
+        ctl.abort();
+      }
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.max(1, Math.min(o.concurrency || 64, list.length)) }, worker));
+  } finally {
+    o.signal?.removeEventListener('abort', onAbort);
+  }
+  return found;
+}
+
+/**
+ * Looks for the phone round after round until found (resolves "host:port")
+ * or [signal] aborts (resolves null).
+ * @param {{pairing:object, known?:string[], candidates?:string[], signal?:AbortSignal, pauseMs?:number,
+ *   concurrency?:number, onRound?:(n:number)=>void, fetchImpl?:Function}} o
+ *   candidates replaces the computed list (tests).
+ */
+export async function findPhone(o) {
+  for (let round = 0; !o.signal?.aborted; round++) {
+    o.onRound?.(round);
+    const candidates = o.candidates || discoveryRound(o.known || [], round);
+    const found = await discover({ ...o, candidates });
+    if (found) return found;
+    if (o.signal?.aborted) break;
+    await new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(t);
+        o.signal?.removeEventListener('abort', done);
+        resolve();
+      };
+      const t = setTimeout(done, o.pauseMs ?? 1500);
+      o.signal?.addEventListener('abort', done);
+    });
+  }
+  return null;
+}
+
 // ------------------------------------------------------------- session ----
 
 /** Reads WebSocket messages one at a time during the handshake. */
@@ -275,8 +464,9 @@ function parseText(item) {
  * Connects to the phone and runs the handshake. Resolves once the user has
  * approved the connection on the phone.
  * @param {object} o
- * @param {string} o.url ws URL from addressToUrl
+ * @param {string} o.url ws URL from addressToUrl (the discovery tag is added here)
  * @param {object} o.pairing record from createPairing
+ * @param {string} [o.tag] discovery tag; defaults to the pairing's (tests override it)
  * @param {(s:string)=>void} [o.onStatus] 'connecting' | 'awaiting_approval'
  * @param {(m:{label:string,value:string})=>void} [o.onPush]
  * @param {(f:{name:string,kind:string,mime:string,bytes:Uint8Array})=>void} [o.onPushFile]
@@ -293,9 +483,11 @@ export async function connect(o) {
   const extLong = b64uDecode(o.pairing.extPub, KEY_LEN);
   const secret = b64uDecode(o.pairing.secret, KEY_LEN);
 
+  // The tag gets us past the phone's door; without it the phone stays silent.
+  const url = `${o.url}${o.url.includes('?') ? '&' : '?'}k=${o.tag || await probeTag(o.pairing)}`;
   let ws;
   try {
-    ws = new WS(o.url);
+    ws = new WS(url);
   } catch {
     throw new LinkError('address', 'Bad address');
   }

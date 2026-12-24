@@ -6,6 +6,8 @@ accounts, no analytics, no remote code. One codebase for Chrome (≥ 133) and
 Firefox (≥ 130); both need WebCrypto X25519.
 
 Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
+No host permissions: discovery uses plain `fetch` to LAN addresses, readable
+because the phone sends a CORS header to extension origins.
 
 ## Install for development
 
@@ -26,11 +28,11 @@ Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
 
 ## Use
 
-1. In the browser: click the icon → *Pair with phone*. A QR code appears.
-2. On the phone: Vauleto → Settings → *Browser link* → *Pair a browser*, scan
-   the code (or pick a picture of it). Turn *Allow browser connections* on.
-3. Type the address the phone shows (e.g. `192.168.1.23:47123`) into the
-   popup and press *Connect*. Tap *Allow* on the phone.
+1. On the phone: Vauleto → Settings → *Browser link*, turn it on.
+2. In the browser: click the icon → *Pair with phone*. A QR code appears.
+3. On the phone: tap *Pair a browser* and scan the code (or pick a picture of
+   it). That's all: the popup finds the phone on your Wi-Fi by itself
+   ("Looking for your phone…") and connects. Tap *Allow* on the phone.
 4. Search, expand a document, click a field: it is copied and a toast
    confirms. Values pushed from the phone ("Send to computer") are copied
    too while the popup is open.
@@ -40,6 +42,14 @@ Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
    clipboard is not available (older Firefox), *Copy* downloads instead.
    Scans sent from the phone appear at the top of the popup with the same
    actions.
+
+Finding the phone: the popup probes likely addresses on the phone's port
+(its last address first, then that /24, then common home and hotspot
+subnets) and the phone answers only probes that prove they hold this
+browser's pairing secret; to anyone else it stays silent. Details and the
+networks where this can fail are in `PROTOCOL.md` section 2. If it cannot find
+the phone, open *Can't find your phone?* in the popup and type the address
+shown on the phone under *Browser link › Having trouble?*.
 
 The address is remembered; the popup reconnects when you open it. Each
 connection must be allowed on the phone (or tick "Don't ask again until
@@ -56,10 +66,14 @@ The two zips have the same content (manifest works in both browsers).
 ## Tests
 
 ```sh
+extension/test/run_all.sh                          # everything below (from the app root;
+                                                   # VAULETO_CHROME_E2E=1 adds headless Chrome)
 node test/qr_test.mjs                              # QR encoder, decoded by zbarimg
+node test/discovery_test.mjs                       # discovery order, bounds, proof check (fake fetch)
 flutter test test/link_crypto_test.dart test/link_e2e_test.dart   # from the app root:
                                                    # crypto vectors + this module vs the real Dart server
-VAULETO_CHROME_E2E=1 flutter test test/link_e2e_test.dart          # + real popup in headless Chrome
+VAULETO_CHROME_E2E=1 flutter test test/link_e2e_test.dart          # + real popup in headless Chrome: finds the phone
+                                                   # by discovery and pairs with nothing typed
 node test/chrome_check.mjs                         # popup loads in Chrome, QR decodes
 npx --yes web-ext lint --source-dir . --ignore-files "test/**" "dist/**" build.sh "*.md"
 node test/make_icons.mjs                           # regenerate icons/
@@ -81,7 +95,7 @@ node test/make_icons.mjs                           # regenerate icons/
   link is revoked after 60 s or when the popup closes. There is no "Open in a
   tab": the blob dies with the popup, so download and open the file instead.
 - The extension stores only the pairing (its key pair, the pairing secret,
-  the browser name) and the last phone address. Field values are kept in
+  the browser name) and the phone's last few addresses. Field values are kept in
   memory only while the popup is open.
 - Clipboard auto-clear after 30 s is best effort: it runs only while the popup
   stays open and focused (the popup closes when you click into a page, and the
