@@ -3,8 +3,8 @@ import 'package:flutter/material.dart';
 part 'vaulet_mark_geometry.dart';
 
 /// Brand mark: three 60° bands and a detached top-right corner forming a
-/// triangle around a small opening; cream fill with a coral outline,
-/// optically centred. Geometry is shared with
+/// triangle around a small opening; cream fill with a coral outline
+/// (lighter on the corner), optically centred, with no tile behind it. Geometry is shared with
 /// android/app/src/main/res/drawable/ic_vaulet_wallet_fg.xml.
 class VauletAppIcon extends StatelessWidget {
   final double size;
@@ -73,11 +73,12 @@ class _VauletMarkPainter extends CustomPainter {
     final linePaint = Paint()
       ..color = line
       ..style = PaintingStyle.stroke
-      ..strokeWidth = _outlineWidth
       ..strokeJoin = StrokeJoin.round;
-    for (final pts in _pieces) {
-      final path = Path()..addPolygon(pts, true);
+    for (var i = 0; i < _pieces.length; i++) {
+      final path = Path()..addPolygon(_pieces[i], true);
       canvas.drawPath(path, fillPaint);
+      // The detached corner (last piece) has a lighter outline than the bands.
+      linePaint.strokeWidth = i == _pieces.length - 1 ? _cornerOutlineWidth : _outlineWidth;
       canvas.drawPath(path, linePaint);
     }
     canvas.restore();

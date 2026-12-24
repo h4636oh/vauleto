@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive foreground: Vauleto mark - three 60deg bands plus a detached top-right corner forming a triangle around a small (28%) opening; cream fill, coral outline; optically centred -->
+<!-- Adaptive foreground: Vauleto mark - three 60deg bands plus a detached top-right corner forming a triangle around a small (28%) opening; cream fill, coral outline (thinner on the corner); optically centred; no tile behind it -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
@@ -7,7 +7,10 @@
     android:viewportHeight="108">
     <group>
         <path android:fillColor="#FCEDDA"
-            android:strokeColor="#FA6E5A" android:strokeWidth="1.4" android:strokeLineJoin="round"
-            android:pathData="M28.28,35.29L64.60,35.29L58.43,45.98L34.46,45.98ZM35.84,48.38L48.19,48.38L60.17,69.14L54.00,79.83ZM67.37,35.29L73.54,45.98L61.56,66.74L55.39,56.05ZM70.14,35.29L79.72,35.29L74.93,43.58Z" />
+            android:strokeColor="#FA6E5A" android:strokeWidth="3.0" android:strokeLineJoin="round"
+            android:pathData="M28.93,35.76L62.42,35.76L56.40,46.18L34.95,46.18ZM37.26,50.18L49.29,50.18L60.02,68.76L54.00,79.18ZM67.04,35.76L73.05,46.18L62.33,64.76L56.31,54.34Z" />
+        <path android:fillColor="#FCEDDA"
+            android:strokeColor="#FA6E5A" android:strokeWidth="2.2" android:strokeLineJoin="round"
+            android:pathData="M71.65,35.76L79.07,35.76L75.36,42.18Z" />
     </group>
 </vector>
