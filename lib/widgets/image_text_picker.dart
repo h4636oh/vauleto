@@ -651,7 +651,13 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
       body = ListView.separated(
         padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
         itemCount: _picks.length,
-        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        separatorBuilder: (_, _) => Padding(
+          padding: const EdgeInsets.symmetric(vertical: 14),
+          child: Divider(
+            height: 1,
+            color: cs.outlineVariant.withValues(alpha: 0.6),
+          ),
+        ),
         itemBuilder: (_, i) => _fieldCard(theme, cs, _picks[i]),
       );
     }
@@ -751,64 +757,47 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
       );
     }
 
-    return AnimatedContainer(
+    // No box around a field: it sits straight on the panel, split from
+    // the next by a line, so there is only one layer.
+    return Column(
       key: ObjectKey(p),
-      duration: VauletoMotion.fast,
-      padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-      decoration: BoxDecoration(
-        color: cs.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(
-          color: picking
-              ? cs.primary
-              : cs.outlineVariant.withValues(alpha: 0.5),
-          width: picking ? 2 : 1,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        TextField(
+          controller: p.label,
+          readOnly: picking,
+          decoration: deco('Name'),
         ),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                TextField(
-                  controller: p.label,
-                  readOnly: picking,
-                  decoration: deco('Name'),
-                ),
-                const SizedBox(height: 8),
-                TextField(
-                  controller: p.value,
-                  readOnly: picking,
-                  minLines: 1,
-                  maxLines: 4,
-                  decoration: deco('Value'),
-                  onChanged: (_) => setState(() {}),
-                ),
-                const SizedBox(height: 10),
-                Row(
-                  children: [
-                    action(_Aim.label, LucideIcons.tag, 'Pick name'),
-                    const SizedBox(width: 8),
-                    action(_Aim.value, LucideIcons.listPlus, 'Add lines'),
-                  ],
-                ),
-              ],
+        const SizedBox(height: 8),
+        TextField(
+          controller: p.value,
+          readOnly: picking,
+          minLines: 1,
+          maxLines: 4,
+          decoration: deco('Value'),
+          onChanged: (_) => setState(() {}),
+        ),
+        const SizedBox(height: 10),
+        Row(
+          children: [
+            action(_Aim.label, LucideIcons.tag, 'Pick name'),
+            const SizedBox(width: 8),
+            action(_Aim.value, LucideIcons.listPlus, 'Add lines'),
+          ],
+        ),
+        if (!picking) ...[
+          const SizedBox(height: 8),
+          OutlinedButton.icon(
+            onPressed: () => _remove(p),
+            style: OutlinedButton.styleFrom(
+              foregroundColor: cs.error,
+              side: BorderSide(color: cs.error.withValues(alpha: 0.5)),
             ),
-          ),
-          IconButton(
-            tooltip: 'Remove field',
-            visualDensity: VisualDensity.compact,
-            icon: Icon(
-              LucideIcons.trash2,
-              size: 18,
-              color: picking ? cs.onSurface.withValues(alpha: 0.3) : cs.error,
-            ),
-            onPressed: picking ? null : () => _remove(p),
+            icon: const Icon(LucideIcons.trash2, size: 16),
+            label: const Text('Remove field'),
           ),
         ],
-      ),
+      ],
     );
   }
 }

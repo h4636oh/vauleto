@@ -131,7 +131,13 @@ class _CredentialDetailScreenState
     if (!entry.attachmentsLoaded) {
       await ref.read(vaultProvider.notifier).attachmentsReady;
       if (!mounted) return;
-      entry = ref.read(vaultProvider).entries.where((e) => e.id == entry.id).firstOrNull ?? entry;
+      entry =
+          ref
+              .read(vaultProvider)
+              .entries
+              .where((e) => e.id == entry.id)
+              .firstOrNull ??
+          entry;
     }
     if (!mounted) return;
     await ExportPdfSheet.show(context, entry);
@@ -147,7 +153,8 @@ class _CredentialDetailScreenState
 
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final dayFormat = DateFormat.yMMMd();
+    final dayFormat = DateFormat.yMMMMd();
+    final dateTime = DateFormat.yMMMMd().add_jm();
     final attachments = entry.resolvedAttachments;
     final days = daysUntilExpiry(entry);
 
@@ -168,26 +175,46 @@ class _CredentialDetailScreenState
             onSelected: (action) => _onMenu(action, entry),
             itemBuilder: (ctx) {
               final error = Theme.of(ctx).colorScheme.error;
-              PopupMenuItem<_MenuAction> item(_MenuAction value, IconData icon, String label, {Color? color}) =>
-                  PopupMenuItem(
-                    value: value,
-                    child: ListTile(
-                      leading: Icon(icon, color: color),
-                      title: Text(label, style: color == null ? null : TextStyle(color: color)),
-                      contentPadding: EdgeInsets.zero,
-                    ),
-                  );
+              PopupMenuItem<_MenuAction> item(
+                _MenuAction value,
+                IconData icon,
+                String label, {
+                Color? color,
+              }) => PopupMenuItem(
+                value: value,
+                child: ListTile(
+                  leading: Icon(icon, color: color),
+                  title: Text(
+                    label,
+                    style: color == null ? null : TextStyle(color: color),
+                  ),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              );
               // Add new actions to _MenuAction and here, in menu order.
               return [
                 item(_MenuAction.present, LucideIcons.presentation, 'Present'),
                 item(
                   _MenuAction.favorite,
-                  entry.isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
-                  entry.isFavorite ? 'Remove from favorites' : 'Add to favorites',
+                  entry.isFavorite
+                      ? Icons.star_rounded
+                      : Icons.star_outline_rounded,
+                  entry.isFavorite
+                      ? 'Remove from favorites'
+                      : 'Add to favorites',
                 ),
                 item(_MenuAction.share, Icons.share_rounded, 'Share'),
-                item(_MenuAction.exportPdf, LucideIcons.fileText, 'Export as PDF'),
-                item(_MenuAction.delete, Icons.delete_outline_rounded, 'Delete', color: error),
+                item(
+                  _MenuAction.exportPdf,
+                  LucideIcons.fileText,
+                  'Export as PDF',
+                ),
+                item(
+                  _MenuAction.delete,
+                  Icons.delete_outline_rounded,
+                  'Delete',
+                  color: error,
+                ),
               ];
             },
           ),
@@ -209,17 +236,6 @@ class _CredentialDetailScreenState
                   tag: 'doc-thumb-${entry.id}',
                   child: DocumentThumb(entry: entry, size: 56),
                 ),
-                if (entry.tags.isNotEmpty) ...[
-                  const SizedBox(width: 14),
-                  Expanded(
-                    child: Text(
-                      entry.tags.map(tagLabel).join(' · '),
-                      style: theme.textTheme.titleSmall?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -264,59 +280,158 @@ class _CredentialDetailScreenState
               ),
             ),
           if (NodeTreeView.countLeaves(entry.payload) > 0) ...[
-            _label(context, 'Details'),
+            _label(
+              context,
+              'Details',
+              hint: entry.isMarkdown ? null : 'Tap to copy · hold for more',
+            ),
             Reveal(
               delay: const Duration(milliseconds: 110),
               child: entry.isMarkdown && entry.payload is ScalarNode
                   ? MarkdownBody(data: (entry.payload as ScalarNode).value)
-                  : NodeTreeView(
-                      entry: entry,
-                      compact: false,
-                    ),
+                  : NodeTreeView(entry: entry, compact: false),
             ),
             const SizedBox(height: 16),
           ],
-          if (entry.tags.isNotEmpty || entry.remindAt != null)
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              children: [
-                ...entry.tags.map((t) => Chip(label: Text(tagLabel(t)))),
-                if (entry.remindAt != null)
-                  Chip(
-                    avatar: const Icon(Icons.alarm_rounded, size: 16),
-                    label: Text(
-                      'Remind ${dayFormat.format(DateTime.fromMillisecondsSinceEpoch(entry.remindAt!))}',
-                    ),
-                  ),
-              ],
+          if (entry.tags.isNotEmpty) ...[
+            _label(context, 'Tags'),
+            Padding(
+              padding: const EdgeInsets.only(left: 4),
+              child: Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                children: [
+                  for (final t in entry.tags) Chip(label: Text(tagLabel(t))),
+                ],
+              ),
             ),
-          const SizedBox(height: 16),
-          Text(
-            'Added ${dayFormat.format(DateTime.fromMillisecondsSinceEpoch(entry.createdAt))} · '
-            'updated ${dayFormat.format(DateTime.fromMillisecondsSinceEpoch(entry.updatedAt))}',
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
-          ),
-          const SizedBox(height: 4),
-          Text(
-            'Long-press a field to share it.',
-            style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
+            const SizedBox(height: 16),
+          ],
+          _label(context, 'Info'),
+          _InfoCard(
+            rows: [
+              if (entry.person != null)
+                (LucideIcons.user, 'Belongs to', entry.person!),
+              if (entry.expiresAt != null)
+                (
+                  LucideIcons.calendarClock,
+                  'Expires',
+                  dayFormat.format(
+                    DateTime.fromMillisecondsSinceEpoch(entry.expiresAt!),
+                  ),
+                ),
+              if (entry.remindAt != null)
+                (
+                  LucideIcons.bellRing,
+                  'Reminder',
+                  dateTime.format(
+                    DateTime.fromMillisecondsSinceEpoch(entry.remindAt!),
+                  ),
+                ),
+              (
+                LucideIcons.calendarPlus,
+                'Added',
+                dateTime.format(
+                  DateTime.fromMillisecondsSinceEpoch(entry.createdAt),
+                ),
+              ),
+              (
+                LucideIcons.history,
+                'Last updated',
+                dateTime.format(
+                  DateTime.fromMillisecondsSinceEpoch(entry.updatedAt),
+                ),
+              ),
+            ],
           ),
         ],
       ),
     );
   }
 
-  Widget _label(BuildContext context, String text) {
+  /// A section heading, with an optional quiet hint at its right.
+  Widget _label(BuildContext context, String text, {String? hint}) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.only(bottom: 6, left: 4),
-      child: Text(
-        text,
-        style: theme.textTheme.labelLarge?.copyWith(
-          color: theme.colorScheme.primary,
-          fontWeight: FontWeight.w700,
-        ),
+      padding: const EdgeInsets.only(bottom: 8, left: 4, right: 4),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.baseline,
+        textBaseline: TextBaseline.alphabetic,
+        children: [
+          Text(
+            text,
+            style: theme.textTheme.labelLarge?.copyWith(
+              color: theme.colorScheme.primary,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          if (hint != null) ...[
+            const Spacer(),
+            Text(
+              hint,
+              style: theme.textTheme.labelSmall?.copyWith(
+                color: theme.colorScheme.outline,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Facts about the document (who it belongs to, dates) as label and value
+/// rows in one card, the same look as the fields.
+class _InfoCard extends StatelessWidget {
+  final List<(IconData, String, String)> rows;
+  const _InfoCard({required this.rows});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Material(
+      color: cs.surfaceContainer,
+      borderRadius: BorderRadius.circular(20),
+      clipBehavior: Clip.antiAlias,
+      child: Column(
+        children: [
+          for (var i = 0; i < rows.length; i++) ...[
+            if (i > 0)
+              Divider(
+                height: 1,
+                thickness: 1,
+                indent: 16,
+                endIndent: 16,
+                color: cs.outlineVariant.withValues(alpha: 0.4),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+              child: Row(
+                children: [
+                  Icon(rows[i].$1, size: 18, color: cs.onSurfaceVariant),
+                  const SizedBox(width: 12),
+                  Text(
+                    rows[i].$2,
+                    style: theme.textTheme.bodyMedium?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Text(
+                      rows[i].$3,
+                      textAlign: TextAlign.end,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ],
+        ],
       ),
     );
   }

@@ -37,7 +37,7 @@ void main() {
 
     expect(find.text('Pick name'), findsOneWidget);
     expect(find.text('Add lines'), findsOneWidget);
-    expect(find.byTooltip('Remove field'), findsOneWidget);
+    expect(find.text('Remove field'), findsOneWidget);
     expect(find.text('Add 1'), findsOneWidget);
   });
 
@@ -56,10 +56,7 @@ void main() {
       find.ancestor(of: find.text('Pick name'), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)),
     );
     expect(pickName.onPressed, isNull);
-    final remove = tester.widget<IconButton>(
-      find.ancestor(of: find.byTooltip('Remove field'), matching: find.byType(IconButton)).first,
-    );
-    expect(remove.onPressed, isNull);
+    expect(find.text('Remove field'), findsNothing);
 
     // Lines tapped now join the value.
     await tester.tap(find.text('Pune 411001').first);

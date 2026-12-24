@@ -151,20 +151,22 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                   ],
                 ),
               ),
-              // Tapping the row copies; a tick shows only while copied.
-              AnimatedSwitcher(
-                duration: VauletoMotion.fast,
-                child: _copied
-                    ? Padding(
-                        key: const ValueKey('copied'),
-                        padding: const EdgeInsets.only(left: 10),
-                        child: Icon(
-                          Icons.check_rounded,
-                          color: cs.primary,
-                          size: 20,
-                        ),
-                      )
-                    : const SizedBox.shrink(),
+              // Tapping the row copies; a tick fades in while copied. Its
+              // space is always kept so the text never moves.
+              SizedBox(
+                width: 30,
+                child: AnimatedOpacity(
+                  duration: VauletoMotion.fast,
+                  opacity: _copied ? 1 : 0,
+                  child: Align(
+                    alignment: Alignment.centerRight,
+                    child: Icon(
+                      Icons.check_rounded,
+                      color: cs.primary,
+                      size: 20,
+                    ),
+                  ),
+                ),
               ),
             ],
           ),
