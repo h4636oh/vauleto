@@ -351,6 +351,11 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     });
   }
 
+  void _stopAiming() {
+    VauletoMotion.selectionHaptic();
+    setState(() => _target = null);
+  }
+
   void _remove(_Pick p) {
     VauletoMotion.selectionHaptic();
     setState(() => _discard(p));
@@ -390,35 +395,28 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     return PopScope(
       canPop: !aiming,
       onPopInvokedWithResult: (didPop, _) {
-        if (!didPop) setState(() => _target = null);
+        if (!didPop) _stopAiming();
       },
       child: Scaffold(
         appBar: AppBar(
+          // While picking, the only way out is ending the pick: the X on
+          // the left, Done in the bar below, back, or the same button again.
+          leading: aiming
+              ? IconButton(
+                  tooltip: 'Stop picking',
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: _stopAiming,
+                )
+              : null,
           title: Text(
             !aiming
                 ? (_imageMode ? 'Select on image' : 'Select text')
                 : _aim == _Aim.label
-                ? 'Tap the field name'
-                : 'Tap lines to add',
+                ? 'Pick the name'
+                : 'Add lines',
           ),
           actions: aiming
-              ? [
-                  Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: _aim == _Aim.label
-                        ? TextButton(
-                            onPressed: () => setState(() => _target = null),
-                            child: const Text('Cancel'),
-                          )
-                        : FilledButton.tonal(
-                            onPressed: () {
-                              VauletoMotion.selectionHaptic();
-                              setState(() => _target = null);
-                            },
-                            child: const Text('Done'),
-                          ),
-                  ),
-                ]
+              ? null
               : [
                   TextButton(
                     onPressed: () =>
@@ -617,145 +615,199 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     );
   }
 
-  Widget _aimButton(
-    ColorScheme cs,
-    _Pick p,
-    _Aim aim,
-    IconData icon,
-    String tooltip,
-  ) {
-    final on = identical(_target, p) && _aim == aim;
-    return IconButton(
-      tooltip: tooltip,
-      visualDensity: VisualDensity.compact,
-      isSelected: on,
-      style: on
-          ? IconButton.styleFrom(
-              backgroundColor: cs.primary,
-              foregroundColor: cs.onPrimary,
-            )
-          : null,
-      icon: Icon(
-        icon,
-        size: 18,
-        color: on ? cs.onPrimary : cs.onSurfaceVariant,
-      ),
-      onPressed: () => _arm(p, aim),
-    );
-  }
-
   Widget _picksPanel(ThemeData theme, ColorScheme cs) {
+    final target = _target;
+    final Widget body;
+    if (target != null) {
+      // Picking: only the field being filled, under a bar that says what
+      // to do and how to stop. Everything else is out of reach.
+      body = Column(
+        children: [
+          _modeBar(theme, cs),
+          Expanded(
+            child: SingleChildScrollView(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
+              child: _fieldCard(theme, cs, target, picking: true),
+            ),
+          ),
+        ],
+      );
+    } else if (_picks.isEmpty) {
+      body = Center(
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Text(
+            _imageMode
+                ? 'Tap text on the page to add it as a field.'
+                : 'Tap a line to add it as a field.',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: cs.onSurfaceVariant,
+            ),
+          ),
+        ),
+      );
+    } else {
+      body = ListView.separated(
+        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
+        itemCount: _picks.length,
+        separatorBuilder: (_, _) => const SizedBox(height: 10),
+        itemBuilder: (_, i) => _fieldCard(theme, cs, _picks[i]),
+      );
+    }
     return Expanded(
       flex: 2,
       child: Container(
+        clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
           color: cs.surfaceContainer,
           borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
         ),
         child: SafeArea(
           top: false,
-          child: _picks.isEmpty
-              ? Center(
-                  child: Padding(
-                    padding: const EdgeInsets.all(24),
-                    child: Text(
-                      _imageMode
-                          ? 'Tap text on the page to add it as a field.'
-                          : 'Tap a line to add it as a field.',
-                      textAlign: TextAlign.center,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                )
-              : ListView.separated(
-                  padding: const EdgeInsets.fromLTRB(16, 16, 8, 16),
-                  itemCount: _picks.length,
-                  separatorBuilder: (_, _) => const SizedBox(height: 8),
-                  itemBuilder: (_, i) {
-                    final p = _picks[i];
-                    final dimmed = _target != null && !identical(_target, p);
-                    InputDecoration deco(String hint, Widget suffix) =>
-                        InputDecoration(
-                          hintText: hint,
-                          isDense: true,
-                          filled: true,
-                          fillColor: cs.surfaceContainerHighest,
-                          contentPadding: const EdgeInsets.fromLTRB(
-                            12,
-                            10,
-                            0,
-                            10,
-                          ),
-                          suffixIcon: suffix,
-                          suffixIconConstraints: const BoxConstraints(
-                            minWidth: 36,
-                            minHeight: 36,
-                          ),
-                          border: OutlineInputBorder(
-                            borderRadius: BorderRadius.circular(12),
-                            borderSide: BorderSide.none,
-                          ),
-                        );
-                    return AnimatedOpacity(
-                      key: ObjectKey(p),
-                      duration: VauletoMotion.fast,
-                      opacity: dimmed ? 0.45 : 1,
-                      child: Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          SizedBox(
-                            width: 136,
-                            child: TextField(
-                              controller: p.label,
-                              decoration: deco(
-                                'Field name',
-                                _aimButton(
-                                  cs,
-                                  p,
-                                  _Aim.label,
-                                  LucideIcons.tag,
-                                  'Pick name from text',
-                                ),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 8),
-                          Expanded(
-                            child: TextField(
-                              controller: p.value,
-                              minLines: 1,
-                              maxLines: 3,
-                              decoration: deco(
-                                'Value',
-                                _aimButton(
-                                  cs,
-                                  p,
-                                  _Aim.value,
-                                  LucideIcons.listPlus,
-                                  'Add more lines',
-                                ),
-                              ),
-                              onChanged: (_) => setState(() {}),
-                            ),
-                          ),
-                          IconButton(
-                            tooltip: 'Remove',
-                            visualDensity: VisualDensity.compact,
-                            icon: Icon(
-                              Icons.close_rounded,
-                              size: 20,
-                              color: cs.onSurfaceVariant,
-                            ),
-                            onPressed: () => _remove(p),
-                          ),
-                        ],
-                      ),
-                    );
-                  },
-                ),
+          child: AnimatedSwitcher(
+            duration: VauletoMotion.fast,
+            child: KeyedSubtree(
+              key: ValueKey(target == null ? 'list' : 'pick-${_aim.name}'),
+              child: body,
+            ),
+          ),
         ),
+      ),
+    );
+  }
+
+  /// What to tap now, and a Done that ends the pick.
+  Widget _modeBar(ThemeData theme, ColorScheme cs) {
+    final label = _aim == _Aim.label;
+    return Container(
+      color: cs.primaryContainer,
+      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      child: Row(
+        children: [
+          Icon(
+            label ? LucideIcons.tag : LucideIcons.listPlus,
+            color: cs.onPrimaryContainer,
+            size: 20,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              label
+                  ? 'Tap the text to use as this field’s name'
+                  : 'Tap more lines to add them. Tap again to take one out.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: cs.onPrimaryContainer,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
+          const SizedBox(width: 8),
+          FilledButton(
+            key: const ValueKey('pick-done'),
+            onPressed: _stopAiming,
+            child: Text(label ? 'Cancel' : 'Done'),
+          ),
+        ],
+      ),
+    );
+  }
+
+  /// One field: its name and value, then the two ways to fill them from
+  /// the page, and remove in the corner. [picking] shows it read-only while
+  /// a pick is under way.
+  Widget _fieldCard(
+    ThemeData theme,
+    ColorScheme cs,
+    _Pick p, {
+    bool picking = false,
+  }) {
+    InputDecoration deco(String label) => InputDecoration(
+      labelText: label,
+      isDense: true,
+      filled: true,
+      fillColor: cs.surfaceContainerHighest,
+      contentPadding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
+      border: OutlineInputBorder(
+        borderRadius: BorderRadius.circular(12),
+        borderSide: BorderSide.none,
+      ),
+    );
+
+    Widget action(_Aim aim, IconData icon, String text) {
+      final on = picking && _aim == aim;
+      return Expanded(
+        child: on
+            ? FilledButton.icon(
+                onPressed: _stopAiming,
+                icon: Icon(icon, size: 16),
+                label: Text(text, overflow: TextOverflow.ellipsis),
+              )
+            : FilledButton.tonalIcon(
+                onPressed: picking ? null : () => _arm(p, aim),
+                icon: Icon(icon, size: 16),
+                label: Text(text, overflow: TextOverflow.ellipsis),
+              ),
+      );
+    }
+
+    return AnimatedContainer(
+      key: ObjectKey(p),
+      duration: VauletoMotion.fast,
+      padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+      decoration: BoxDecoration(
+        color: cs.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(
+          color: picking
+              ? cs.primary
+              : cs.outlineVariant.withValues(alpha: 0.5),
+          width: picking ? 2 : 1,
+        ),
+      ),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                TextField(
+                  controller: p.label,
+                  readOnly: picking,
+                  decoration: deco('Name'),
+                ),
+                const SizedBox(height: 8),
+                TextField(
+                  controller: p.value,
+                  readOnly: picking,
+                  minLines: 1,
+                  maxLines: 4,
+                  decoration: deco('Value'),
+                  onChanged: (_) => setState(() {}),
+                ),
+                const SizedBox(height: 10),
+                Row(
+                  children: [
+                    action(_Aim.label, LucideIcons.tag, 'Pick name'),
+                    const SizedBox(width: 8),
+                    action(_Aim.value, LucideIcons.listPlus, 'Add lines'),
+                  ],
+                ),
+              ],
+            ),
+          ),
+          IconButton(
+            tooltip: 'Remove field',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              LucideIcons.trash2,
+              size: 18,
+              color: picking ? cs.onSurface.withValues(alpha: 0.3) : cs.error,
+            ),
+            onPressed: picking ? null : () => _remove(p),
+          ),
+        ],
       ),
     );
   }
