@@ -152,10 +152,13 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
             children: [
               Icon(Icons.picture_as_pdf_rounded, size: 80, color: Theme.of(context).colorScheme.error),
               const SizedBox(height: 24),
-              FilledButton.icon(
-                icon: const Icon(Icons.open_in_new_rounded),
-                label: const Text('Open PDF'),
-                onPressed: () => _openPdf(context, data),
+              SizedBox(
+                width: double.infinity,
+                child: FilledButton.icon(
+                  icon: const Icon(Icons.open_in_new_rounded),
+                  label: const Text('Open PDF'),
+                  onPressed: () => _openPdf(context, data),
+                ),
               ),
             ],
           ),

@@ -20,7 +20,10 @@ class LinkController {
     _lockWatch = container.listen<VaultState>(vaultProvider, (prev, next) {
       if (!next.isAppUnlocked) stop();
     });
-    return LinkServer.instance.start(VaultLinkDataSource(read));
+    return LinkServer.instance.start(VaultLinkDataSource(
+      read,
+      attachmentsReady: () => container.read(vaultProvider.notifier).attachmentsReady,
+    ));
   }
 
   static Future<void> stop() async {

@@ -34,6 +34,12 @@ Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
 4. Search, expand a document, click a field: it is copied and a toast
    confirms. Values pushed from the phone ("Send to computer") are copied
    too while the popup is open.
+5. Scans (photos and PDFs) are listed under each document with their size.
+   Photos: *Copy* (put on the clipboard as PNG; JPEGs are converted) or
+   *Download*. PDFs: *Download*. Big files show progress. If the image
+   clipboard is not available (older Firefox), *Copy* downloads instead.
+   Scans sent from the phone appear at the top of the popup with the same
+   actions.
 
 The address is remembered; the popup reconnects when you open it. Each
 connection must be allowed on the phone (or tick "Don't ask again until
@@ -70,6 +76,10 @@ node test/make_icons.mjs                           # regenerate icons/
 
 ## Privacy and limits
 
+- Downloads use a temporary blob: link and `<a download>`, so no `downloads`
+  permission is needed; file bytes are never stored by the extension and the
+  link is revoked after 60 s or when the popup closes. There is no "Open in a
+  tab": the blob dies with the popup, so download and open the file instead.
 - The extension stores only the pairing (its key pair, the pairing secret,
   the browser name) and the last phone address. Field values are kept in
   memory only while the popup is open.

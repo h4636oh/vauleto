@@ -174,7 +174,7 @@ class _LinkApprovalCardState extends State<LinkApprovalCard> {
             ),
             const SizedBox(height: 8),
             Text(
-              'It will see document names and field labels, and can copy values you pick in the browser.',
+              'It will see document names, field labels and scan names, and can copy values and scans you pick in the browser.',
               style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
             ),
             CheckboxListTile(

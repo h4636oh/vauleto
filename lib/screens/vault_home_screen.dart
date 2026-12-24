@@ -1184,15 +1184,21 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             ),
           ),
           const SizedBox(height: 24),
-          FilledButton.icon(
-            icon: const Icon(LucideIcons.scanLine),
-            label: const Text('Scan a document'),
-            onPressed: () => _openEditor(startWithScan: true),
+          SizedBox(
+            width: double.infinity,
+            child: FilledButton.icon(
+              icon: const Icon(LucideIcons.scanLine),
+              label: const Text('Scan a document'),
+              onPressed: () => _openEditor(startWithScan: true),
+            ),
           ),
           const SizedBox(height: 8),
-          TextButton(
-            onPressed: _showAddSheet,
-            child: const Text('More ways to add'),
+          SizedBox(
+            width: double.infinity,
+            child: TextButton(
+              onPressed: _showAddSheet,
+              child: const Text('More ways to add'),
+            ),
           ),
         ],
       ),
@@ -1244,6 +1250,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 index: 1,
                 child: SizedBox(
                   height: 52,
+                  width: double.infinity,
                   child: AnimatedSwitcher(
                     duration: VauletoMotion.normal,
                     switchInCurve: Curves.easeOutCubic,
@@ -1260,25 +1267,26 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                             key: ValueKey('unlocking'),
                             color: VauletoAppIcon.coral,
                           )
-                        : FilledButton.icon(
+                        : SizedBox(
                             key: const ValueKey('unlock'),
-                            icon: const Icon(Icons.fingerprint_rounded),
-                            label: const Text('Unlock'),
-                            style: FilledButton.styleFrom(
-                              backgroundColor: VauletoAppIcon.coral,
-                              foregroundColor: Colors.white,
-                              padding: const EdgeInsets.symmetric(
-                                horizontal: 28,
-                                vertical: 14,
+                            width: double.infinity,
+                            height: 52,
+                            child: FilledButton.icon(
+                              icon: const Icon(Icons.fingerprint_rounded),
+                              label: const Text('Unlock'),
+                              style: FilledButton.styleFrom(
+                                backgroundColor: VauletoAppIcon.coral,
+                                foregroundColor: Colors.white,
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 28,
+                                  vertical: 14,
+                                ),
                               ),
-                              shape: RoundedRectangleBorder(
-                                borderRadius: BorderRadius.circular(16),
-                              ),
+                              onPressed: () {
+                                VauletoMotion.selectionHaptic();
+                                _promptUnlock(manual: true);
+                              },
                             ),
-                            onPressed: () {
-                              VauletoMotion.selectionHaptic();
-                              _promptUnlock(manual: true);
-                            },
                           ),
                   ),
                 ),

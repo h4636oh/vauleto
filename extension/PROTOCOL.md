@@ -81,7 +81,7 @@ ext -> phone  {"t":"confirm","c":b64u(confirmExt)}
 - From here on every frame is an encrypted binary frame (section 4). The phone
   sends `{"type":"pending"}`, then asks the user: "<name> wants to connect"
   (Allow / Deny, optionally "Don't ask again until Vauleto locks"). No answer
-  within 60 s counts as Deny. Then it sends `{"type":"ready","phone":"Vauleto","v":1}`
+  within 60 s counts as Deny. Then it sends `{"type":"ready","phone":"Vauleto","v":1,"features":["files"]}`
   or `{"type":"error","code":"denied"}` and closes. The browser may send
   nothing before `ready`; anything it sends earlier closes the connection.
 - The handshake must finish within 15 s of connecting (approval excluded).
@@ -111,18 +111,54 @@ Requests carry an integer `rid`; replies echo it.
 | ext → phone | `{"type":"get","rid":2,"id":"…","path":"…"}` | `{"type":"value","rid":2,"label":"Number","value":"P1234567"}` |
 | ext → phone | `{"type":"ping","rid":3}` | `{"type":"pong","rid":3}` |
 | ext → phone | `{"type":"bye","rid":4}` | (phone closes) |
+| ext → phone | `{"type":"getFile","rid":5,"id":"<doc id>","file":"<file id>"}` | file header + chunks (below) |
 | phone → ext | `{"type":"push","label":"…","value":"…"}` | none |
+| phone → ext | `{"type":"pushFile",…header without rid…}` + chunks | none |
 | either | `{"type":"error","rid":n,"code":"…"}` | |
 
-`Doc = {"id","title","person"?,"tags":[…],"primary"?: path,"fields":[{"path","label"}]}`.
-The list never contains values. `path` is the field's full label in the vault
+`Doc = {"id","title","person"?,"tags":[…],"primary"?: path,"fields":[{"path","label"}],
+"files":[File…],"filesPending"?: true}`;
+`File = {"id","name","kind":"image"|"pdf","mime","size","pages"?}` (`size` in bytes,
+`pages` only for PDFs whose page count the phone already knows).
+The list never contains values or file bytes. `path` is the field's full label in the vault
 (`"Passport > Number"`, `"Passport > Emails [2]"`, or the title for a
 single-value document) and is unique within a document. `primary` is the
 field the app shows on the document card (usually the document number).
 
+`filesPending` means the phone has not finished decrypting that document's
+scans after unlock (they decrypt in the background); the phone waits up to
+10 s for them before answering `list`, and `getFile` always works because it
+reads the scan from the database if it is not in memory yet.
+
+### Scans (file transfer)
+
+Scans are sent in chunks so that frames stay small:
+
+```
+{"type":"file","rid":5,"xfer":1,"name":"Passport 1.jpg","kind":"image","mime":"image/jpeg",
+ "size":694,"sha256":"<b64u>","chunks":1}
+{"type":"chunk","xfer":1,"i":0,"data":"<b64u of up to 128 KiB>"}
+```
+
+`pushFile` (phone-initiated "Send to computer") has the same header with
+`type` = `pushFile` and no `rid`. Chunks carry 128 KiB of raw data each (a
+~175 KB frame); `i` counts from 0 and must arrive in order. The receiver
+allocates `size` bytes, rejects data beyond it, and on the last chunk checks
+the length and SHA-256; any mismatch fails the transfer (and an out-of-order
+or unknown chunk closes the connection). A transfer that receives nothing for
+20 s fails. Other requests and replies may be interleaved with chunks.
+
+Limits: files over 25 MiB are refused with
+`{"type":"error","rid":n,"code":"too_large","size":…,"max":26214400}` (the
+extension also rejects headers above 25 MiB). One `getFile` at a time per
+connection (`busy` otherwise); `getFile` has its own rate limit: 4 burst, then
+one per 15 s. Older phones answer `getFile` with `unsupported`; older
+extensions ignore `files` — the extension is backward compatible, so the
+protocol version stays 1 and `features` announces support.
+
 Error codes: `unknown_browser`, `bad_confirm`, `denied`, `version`,
 `protocol`, `timeout` (handshake); `not_found`, `bad_request`,
-`rate_limited`, `locked`, `unsupported` (requests). The browser adds
+`rate_limited`, `locked`, `unsupported`, `too_large`, `busy` (requests). The browser adds
 `unreachable`, `phone_auth_failed`, `closed`, `replay`, `address`.
 
 Limits: 30 requests burst then 2/s; `get` 10 burst then one per 3 s (per
@@ -153,8 +189,11 @@ also stops within 2 s of locking on its own, and when the user switches it off.
   needs an ephemeral private key that is gone).
 - **Replay.** Fresh nonces from both sides make every session's keys unique;
   strict counters reject replays within a session.
-- **Minimal exposure.** The list has no values; values travel only when
-  the user clicks a field (or pushes one from the phone). Gets are rate
+- **Minimal exposure.** The list has no values and no file bytes (only scan
+  names, types and sizes); values and scans travel only when the user clicks
+  them (or pushes one from the phone). File bytes are never stored by the
+  extension: they live in memory and in blob: URLs that are revoked after 60 s
+  or when the popup closes. Gets are rate
   limited. The phone shows a "Connected to <name>" pill and a snackbar for
   every value sent.
 
@@ -165,6 +204,8 @@ also stops within 2 s of locking on its own, and when the user switches it off.
   the vault is unlocked and the link is on.
 - `ws://` from an extension page to a LAN address may be affected by future
   browser "local network access" rules.
+- Downloaded scans are ordinary files in the Downloads folder; deleting them
+  is up to the user. Copied images sit in the clipboard like text values.
 - Values copied in the browser sit in the system clipboard (and any clipboard
   history/manager). The popup clears it after 30 s only while it stays open
   and focused; the popup closes as soon as you click into a page.

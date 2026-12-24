@@ -51,10 +51,22 @@ class AppTheme {
           borderSide: BorderSide.none,
         ),
       ),
+      // Every button is a pill, so buttons look the same on every screen.
+      filledButtonTheme: const FilledButtonThemeData(style: _pill),
+      outlinedButtonTheme: const OutlinedButtonThemeData(style: _pill),
+      elevatedButtonTheme: const ElevatedButtonThemeData(style: _pill),
+      textButtonTheme: const TextButtonThemeData(style: ButtonStyle(shape: WidgetStatePropertyAll(StadiumBorder()))),
+      segmentedButtonTheme: const SegmentedButtonThemeData(style: ButtonStyle(shape: WidgetStatePropertyAll(StadiumBorder()))),
       snackBarTheme: SnackBarThemeData(
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
       ),
     );
   }
+
+  static const ButtonStyle _pill = ButtonStyle(
+    shape: WidgetStatePropertyAll(StadiumBorder()),
+    minimumSize: WidgetStatePropertyAll(Size(64, 48)),
+    padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 20)),
+  );
 }

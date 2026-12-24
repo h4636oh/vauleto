@@ -156,7 +156,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
     return Scaffold(
       appBar: AppBar(
         automaticallyImplyLeading: false,
-        title: Text('Vauleto Guide (${_currentPage + 1}/${_pages.length})'),
+        title: Text('Guide · ${_currentPage + 1} of ${_pages.length}'),
         actions: [
           TextButton(
             onPressed: _skipOrClose,
@@ -267,12 +267,15 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                 ),
                               ),
                               const SizedBox(height: 12),
-                              OutlinedButton.icon(
-                                icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                                label: const Text('Read Full GNU GPL v2 License'),
-                                onPressed: () {
-                                  NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html');
-                                },
+                              SizedBox(
+                                width: double.infinity,
+                                child: OutlinedButton.icon(
+                                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
+                                  label: const Text('Read Full GNU GPL v2 License'),
+                                  onPressed: () {
+                                    NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html');
+                                  },
+                                ),
                               ),
                               const SizedBox(height: 12),
                               Card(
@@ -352,27 +355,28 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
             Padding(
               padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
               child: Row(
-                mainAxisAlignment: MainAxisAlignment.spaceBetween,
                 children: [
-                  if (_currentPage > 0)
-                    OutlinedButton.icon(
-                      icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                      label: const Text('Back'),
-                      style: OutlinedButton.styleFrom(
-                        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 12),
-                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                  if (_currentPage > 0) ...[
+                    Expanded(
+                      child: OutlinedButton.icon(
+                        icon: const Icon(Icons.arrow_back_rounded, size: 18),
+                        label: const Text('Back'),
+                        style: OutlinedButton.styleFrom(
+                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+                        ),
+                        onPressed: () {
+                          VauletoMotion.selectionHaptic();
+                          _pageController.previousPage(
+                            duration: VauletoMotion.normal,
+                            curve: Curves.easeOutCubic,
+                          );
+                        },
                       ),
-                      onPressed: () {
-                        VauletoMotion.selectionHaptic();
-                        _pageController.previousPage(
-                          duration: VauletoMotion.normal,
-                          curve: Curves.easeOutCubic,
-                        );
-                      },
-                    )
-                  else
-                    const SizedBox(width: 90),
-                  FilledButton.icon(
+                    ),
+                    const SizedBox(width: 12),
+                  ],
+                  Expanded(
+                    child: FilledButton.icon(
                     icon: Icon(
                       isLastPage ? Icons.check_rounded : Icons.arrow_forward_rounded,
                       size: 18,
@@ -380,7 +384,6 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                     label: Text(isLastPage ? 'Got it' : 'Next'),
                     style: FilledButton.styleFrom(
                       padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                     ),
                     onPressed: (_pages[_currentPage]['type'] == 'license_agreement' && !_agreedToTerms)
                         ? null
@@ -396,6 +399,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                   curve: Curves.easeOutCubic,
                                 );
                               }),
+                    ),
                   ),
                 ],
               ),

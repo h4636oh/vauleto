@@ -392,7 +392,8 @@ class _MaskEditorScreenState extends State<MaskEditorScreen> {
               child: SizedBox(
                 height: 48,
                 child: _selected != null
-                    ? Center(
+                    ? SizedBox(
+                        width: double.infinity,
                         child: FilledButton.tonalIcon(
                           onPressed: _deleteSelected,
                           icon: const Icon(Icons.delete_outline_rounded),

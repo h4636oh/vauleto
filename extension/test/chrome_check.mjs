@@ -12,7 +12,8 @@
 // Env: CHROME=/path/to/chrome (default google-chrome-stable);
 //      VAULETO_SHOTS=<dir> saves light/dark screenshots of each view.
 import { spawn, execFileSync } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
@@ -168,6 +169,49 @@ async function drive(evaluate, waitFor, qrText) {
   const toastText = await evaluate('document.getElementById("toast").textContent');
   assert(/^Copied Number|^Could not write/.test(toastText), `field fetched; toast: "${toastText}"`);
 
+  step = 'scans';
+  const dl = join(profile, 'downloads');
+  mkdirSync(dl, { recursive: true });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl, eventsEnabled: true });
+  const waitForDownload = async (name, size) => {
+    const file = join(dl, name);
+    for (let t = 0; t < 15000; t += 100) {
+      if (existsSync(file) && statSync(file).size === size) return readFileSync(file);
+      await sleep(100);
+    }
+    throw new Error(`download ${name} did not arrive`);
+  };
+  const reportFile = (name, bytes) => console.log(`FILE ${name.replace(/\s/g, '_')} ${bytes.length} ${createHash('sha256').update(bytes).digest('hex')}`);
+  const fileNames = await evaluate('[...document.querySelectorAll("li.file .file-name")].map(e => e.textContent)');
+  assert(fileNames.join('|') === 'Passport 1.jpg|Passport scan.pdf', `scans listed under the document: ${fileNames.join(', ')}`);
+  const clickFileAction = (name, label) => evaluate(`(() => { const row = [...document.querySelectorAll('li.file')]
+    .find(r => r.querySelector('.file-name').textContent === ${JSON.stringify(name)});
+    [...row.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}).click(); })()`);
+  await evaluate('document.getElementById("toast").hidden = true');
+  await clickFileAction('Passport scan.pdf', 'Download');
+  const pdfBytes = await waitForDownload('Passport scan.pdf', 136);
+  reportFile('Passport scan.pdf', pdfBytes);
+  ok('PDF downloaded through a blob: link (no downloads permission)');
+  assert(await evaluate('document.getElementById("toast").textContent') === 'Downloaded Passport scan.pdf', 'download toast');
+
+  await send('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+    origin: await evaluate('location.origin') }).catch(() => {});
+  await evaluate('document.getElementById("toast").hidden = true');
+  await clickFileAction('Passport 1.jpg', 'Copy');
+  await waitFor('!document.getElementById("toast").hidden', 15000);
+  const copyToast = await evaluate('document.getElementById("toast").textContent');
+  if (copyToast.startsWith('Copied')) {
+    const png = await evaluate(`navigator.clipboard.read().then(async items => {
+      const b = await items[0].getType('image/png'); const u = new Uint8Array(await b.arrayBuffer());
+      const bmp = await createImageBitmap(b); return { size: u.length, sig: [...u.slice(1, 4)].map(c => String.fromCharCode(c)).join(''), w: bmp.width, h: bmp.height };
+    }).catch(e => 'unreadable: ' + e.message)`);
+    if (typeof png === 'object') assert(png.sig === 'PNG' && png.w === 64 && png.h === 40, `image copied as PNG 64x40 (JPEG converted), read back from clipboard`);
+    else ok(`image copy reported success; reading it back failed (${png})`);
+  } else {
+    assert(copyToast.startsWith('Could not copy the image, downloaded'), `image copy fell back to download: "${copyToast}"`);
+    await waitForDownload('Passport 1.jpg', 694);
+  }
+
   step = 'push';
   await evaluate('document.getElementById("toast").hidden = true');
   console.log('WAITPUSH');
@@ -176,8 +220,16 @@ async function drive(evaluate, waitFor, qrText) {
   await snap('4-expanded-toast');
   await waitFor('!document.getElementById("toast").hidden && document.getElementById("toast").textContent.includes("OTP")');
   ok(`push shown: "${await evaluate('document.getElementById("toast").textContent')}"`);
+  console.log('WAITPUSHFILE');
+  assert((await nextLine()) === 'PUSHED', 'phone pushed a scan');
+  await waitFor('!document.getElementById("incoming").hidden && document.getElementById("incoming").textContent.includes("Pushed.jpg")');
+  ok('pushed scan offered in the popup');
+  await snap('5-pushed-scan');
+  await evaluate(`[...document.querySelectorAll('#incoming button')].find(b => b.textContent === 'Download').click()`);
+  reportFile('Pushed.jpg', await waitForDownload('Pushed.jpg', 694));
+  ok('pushed scan downloaded');
   const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
-  assert(!leaked.includes('P1234567') && !leaked.includes('424242'), 'no values in extension storage');
+  assert(!leaked.includes('P1234567') && !leaked.includes('424242') && leaked.length < 2000, 'no values or file bytes in extension storage');
 }
 
 const timer = setTimeout(() => { console.log(`CHROME FAIL timeout at step ${step}`); cleanup(1); }, 90000);

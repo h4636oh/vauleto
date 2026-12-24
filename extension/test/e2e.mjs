@@ -6,6 +6,8 @@
 //   node -> dart  "PAIR <qr text>"   register this pairing on the phone
 //   node -> dart  "PAIRS_DONE"       dart answers "GO" once all are stored
 //   node -> dart  "WAITPUSH"         dart calls pushValue('OTP','424242'), answers "PUSHED"
+//   node -> dart  "WAITPUSHFILE"     dart calls pushFile(photo), answers "PUSHED"
+//   node -> dart  "FILE <name> <size> <sha256 hex>"  dart checks bytes against its fixtures
 //   node -> dart  "E2E PASS" / "E2E FAIL ..." then exits 0 / 1
 import { createInterface } from 'node:readline';
 import {
@@ -36,6 +38,8 @@ async function expectError(promise, code, msg) {
   }
   throw new Error(`${msg}: expected ${code}, but it succeeded`);
 }
+const hexHash = async (bytes) => Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('hex');
+const reportFile = async (f) => console.log(`FILE ${f.name.replace(/\s/g, '_')} ${f.bytes.length} ${await hexHash(f.bytes)}`);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function main() {
@@ -52,10 +56,12 @@ async function main() {
   const statuses = [];
   const pushes = [];
   let closedWith = null;
+  const pushedFiles = [];
   const session = await connect({
     url, pairing: good,
     onStatus: (s) => statuses.push(s),
     onPush: (p) => pushes.push(p),
+    onPushFile: (f) => pushedFiles.push(f),
     onClose: (e) => (closedWith = e),
   });
   assert(statuses.includes('awaiting_approval'), 'waited for approval on the phone');
@@ -63,13 +69,19 @@ async function main() {
 
   step = 'list';
   const docs = await session.list();
-  assert(docs.length === 2, 'list returns both documents');
+  assert(docs.length === 3, 'list returns all documents');
+  assert(session.features.includes('files'), 'phone announces file support');
   const passport = docs.find((d) => d.title === 'Passport');
   assert(passport && passport.person === 'Asha' && passport.tags.includes('IDs'), 'title, person and tags listed');
   assert(passport.fields.map((f) => f.label).join('|') === 'Number|Expiry|Emails [1]|Emails [2]', 'field labels listed in order');
   assert(passport.primary === 'Passport > Number', 'primary field path listed');
   const raw = JSON.stringify(docs);
   assert(!raw.includes('P1234567') && !raw.includes('hunter2') && !raw.includes('a@example.com'), 'list carries no values');
+  assert(raw.length < 4000 && !raw.includes('base64') && !raw.includes('"data"'), `list carries no file bytes (${raw.length} chars)`);
+  const scans = passport.files;
+  assert(scans.length === 2 && scans[0].kind === 'image' && scans[0].mime === 'image/jpeg' && scans[0].name === 'Passport 1.jpg' &&
+    scans[1].kind === 'pdf' && scans[1].name === 'Passport scan.pdf', 'attachments listed with id, name, kind, mime');
+  assert(scans.every((f) => Number.isInteger(f.size) && f.size > 0), `attachment sizes listed (${scans.map((f) => f.size)})`);
 
   step = 'get';
   const v = await session.get(passport.id, passport.primary);
@@ -86,6 +98,38 @@ async function main() {
   assert((await nextLine()) === 'PUSHED', 'phone reports a connected browser for push');
   for (let i = 0; i < 50 && pushes.length === 0; i++) await sleep(50);
   assert(pushes.length === 1 && pushes[0].label === 'OTP' && pushes[0].value === '424242', 'push received');
+
+  step = 'files';
+  const photo = await session.getFile(passport.id, scans[0].id);
+  assert(photo.bytes.length === scans[0].size && photo.bytes[0] === 0xff && photo.bytes[1] === 0xd8, 'photo fetched (JPEG, listed size)');
+  await reportFile(photo);
+  const pdf = await session.getFile(passport.id, scans[1].id);
+  assert(new TextDecoder().decode(pdf.bytes.subarray(0, 5)) === '%PDF-' && pdf.kind === 'pdf', 'PDF fetched');
+  await reportFile(pdf);
+  const archive = docs.find((d) => d.title === 'Archive');
+  const big = archive.files.find((f) => f.kind === 'pdf');
+  const progress = [];
+  const [bigFile] = await Promise.all([
+    session.getFile(archive.id, big.id, (p) => progress.push(p.received)),
+    session.ping(), // other requests keep flowing during a transfer
+  ]);
+  assert(bigFile.bytes.length === 3 * 1024 * 1024 && progress.length >= 24 && progress.at(-1) === bigFile.bytes.length,
+    `3 MiB file reassembled from ${progress.length - 1} chunks with progress`);
+  await reportFile(bigFile);
+  const huge = archive.files.find((f) => f.kind === 'image');
+  try {
+    await session.getFile(archive.id, huge.id);
+    throw new Error('huge file was sent');
+  } catch (e) {
+    assert(e.code === 'too_large' && e.max === 4 * 1024 * 1024 && e.size === huge.size, 'oversized file refused with too_large');
+  }
+  await expectError(session.getFile(passport.id, scans[0].id), 'rate_limited', 'file fetches rate limited separately');
+  await expectError(session.getFile(passport.id, 'nope'), 'rate_limited', 'still limited (bucket empty)');
+  console.log('WAITPUSHFILE');
+  assert((await nextLine()) === 'PUSHED', 'phone pushed a file');
+  for (let i = 0; i < 100 && pushedFiles.length === 0; i++) await sleep(50);
+  assert(pushedFiles.length === 1 && pushedFiles[0].kind === 'image', `pushed file received (${pushedFiles[0]?.name})`);
+  await reportFile(pushedFiles[0]);
 
   step = 'rate limit';
   const results = await Promise.allSettled(Array.from({ length: 6 }, () => session.get(passport.id, passport.primary)));

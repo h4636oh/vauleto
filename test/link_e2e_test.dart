@@ -2,6 +2,9 @@
 // protocol module (extension/test/e2e.mjs, run with Node).
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
+
+import 'package:cryptography/cryptography.dart' show Sha256;
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vauleto/link/link_crypto.dart';
@@ -32,6 +35,9 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
     } else if (line == 'WAITPUSH') {
       final pushed = await server.pushValue('OTP', '424242');
       proc.stdin.writeln(pushed ? 'PUSHED' : 'NOT_CONNECTED');
+    } else if (line == 'WAITPUSHFILE') {
+      final pushed = await server.pushFile(name: 'Pushed.jpg', mime: 'image/jpeg', bytes: samplePhotoJpeg);
+      proc.stdin.writeln(pushed ? 'PUSHED' : 'NOT_CONNECTED');
     }
   }
   final code = await proc.exitCode;
@@ -40,6 +46,8 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
   print(out);
   return (code, out.toString());
 }
+
+String _hex(List<int> b) => b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
 
 bool _hasNode() {
   try {
@@ -56,6 +64,9 @@ void main() {
       ..phoneName = 'Vauleto Test Phone'
       ..getBurst = 6
       ..getRefill = const Duration(seconds: 60)
+      ..fileBurst = 4
+      ..fileRefill = const Duration(seconds: 60)
+      ..maxFileBytes = 4 * 1024 * 1024
       ..approvalHook = (r) async {
         await Future<void>.delayed(const Duration(milliseconds: 50));
         return r.name != 'Denied Browser';
@@ -71,6 +82,17 @@ void main() {
     final (code, out) = await _drive(server, store, ['extension/test/e2e.mjs', '${info.port}']);
     expect(code, 0, reason: out);
     expect(out, contains('E2E PASS'));
+    // Bytes the browser reassembled are exactly the vault's (by SHA-256).
+    final received = {
+      for (final m in RegExp(r'^FILE (\S+) (\d+) ([0-9a-f]{64})$', multiLine: true).allMatches(out))
+        m.group(1)!: (int.parse(m.group(2)!), m.group(3)!),
+    };
+    Future<(int, String)> want(Uint8List b) async => (b.length, _hex((await Sha256().hash(b)).bytes));
+    expect(received['Passport_1.jpg'], await want(samplePhotoJpeg));
+    expect(received['Passport_scan.pdf'], await want(samplePdf));
+    expect(received['Archive_1.pdf'], await want(sampleBigPdf));
+    expect(received['Pushed.jpg'], await want(samplePhotoJpeg));
+    expect(events.whereType<LinkValueSentEvent>().map((e) => e.label), contains('Archive 1.pdf'));
 
     await Future<void>.delayed(const Duration(milliseconds: 200));
     expect(events.whereType<LinkValueSentEvent>().map((e) => e.label), contains('Number'));
@@ -99,7 +121,11 @@ void main() {
     final (code, out) = await _drive(server, store, ['extension/test/chrome_check.mjs', '$host:${info.port}']);
     expect(code, 0, reason: out);
     expect(out, contains('CHROME PASS'));
-    expect(sent.map((e) => e.label), contains('Number'));
+    expect(sent.map((e) => e.label), containsAll(['Number', 'Passport scan.pdf']));
+    final pdfHash = _hex((await Sha256().hash(samplePdf)).bytes);
+    final photoHash = _hex((await Sha256().hash(samplePhotoJpeg)).bytes);
+    expect(out, contains('FILE Passport_scan.pdf ${samplePdf.length} $pdfHash'));
+    expect(out, contains('FILE Pushed.jpg ${samplePhotoJpeg.length} $photoHash'));
     await sub.cancel();
     await server.stop();
   },

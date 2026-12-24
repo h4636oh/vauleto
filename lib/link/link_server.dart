@@ -3,7 +3,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
-import 'package:cryptography/cryptography.dart' show SimpleKeyPair;
+import 'package:cryptography/cryptography.dart' show Sha256, SimpleKeyPair;
 import 'package:flutter/foundation.dart';
 
 import 'link_crypto.dart';
@@ -120,6 +120,14 @@ class LinkServer {
   int requestBurst = 30;
   Duration requestRefill = const Duration(milliseconds: 500);
 
+  /// Scans larger than this are refused (`too_large`) both ways.
+  int maxFileBytes = 25 * 1024 * 1024;
+
+  /// Raw bytes per chunk frame (base64 in JSON makes frames ~1.33x this).
+  int fileChunkBytes = 128 * 1024;
+  int fileBurst = 4;
+  Duration fileRefill = const Duration(seconds: 15);
+
   /// Non-null while listening.
   final ValueNotifier<LinkServerInfo?> info = ValueNotifier(null);
 
@@ -220,6 +228,21 @@ class LinkServer {
     var sent = false;
     for (final s in _sessions.toList()) {
       if (s.isReady && await s.sendMessage({'type': 'push', 'label': label, 'value': value})) {
+        sent = true;
+      }
+    }
+    return sent;
+  }
+
+  /// Sends a scan to every connected browser (it offers Copy / Download).
+  /// Returns whether at least one browser received all of it; false also
+  /// when [bytes] is larger than [maxFileBytes].
+  Future<bool> pushFile({required String name, required String mime, required Uint8List bytes}) async {
+    if (bytes.length > maxFileBytes) return false;
+    final kind = mime == 'application/pdf' ? 'pdf' : 'image';
+    var sent = false;
+    for (final s in _sessions.toList()) {
+      if (s.isReady && await s.sendFile(type: 'pushFile', name: name, kind: kind, mime: mime, bytes: bytes)) {
         sent = true;
       }
     }
@@ -357,6 +380,9 @@ class _Session {
   Future<void> _sendChain = Future.value();
   late final _Bucket _gets = _Bucket(server.getBurst, server.getRefill);
   late final _Bucket _requests = _Bucket(server.requestBurst, server.requestRefill);
+  late final _Bucket _files = _Bucket(server.fileBurst, server.fileRefill);
+  bool _fileBusy = false;
+  int _nextXfer = 1;
   LinkApprovalRequest? _pendingApproval;
 
   bool get isReady => _state == _State.ready;
@@ -513,7 +539,12 @@ class _Session {
     }
     _state = _State.ready;
     unawaited(server.store.touch(b.id).catchError((_) {}));
-    await sendMessage({'type': 'ready', 'phone': server.phoneName, 'v': linkProtocolVersion});
+    await sendMessage({
+      'type': 'ready',
+      'phone': server.phoneName,
+      'v': linkProtocolVersion,
+      'features': ['files'],
+    });
     server._sessionReady(this);
   }
 
@@ -538,7 +569,7 @@ class _Session {
       case 'list':
         await _reply(rid, {
           'type': 'list',
-          'docs': [for (final d in source.listDocs()) d.toJson()],
+          'docs': [for (final d in await source.listDocs()) d.toJson()],
         });
       case 'get':
         final docId = m['id'], path = m['path'];
@@ -550,17 +581,99 @@ class _Session {
           await _reply(rid, {'type': 'error', 'code': 'rate_limited'});
           return;
         }
-        final v = source.value(docId, path);
+        final v = await source.value(docId, path);
         if (v == null) {
           await _reply(rid, {'type': 'error', 'code': 'not_found'});
           return;
         }
         await _reply(rid, {'type': 'value', 'label': v.label, 'value': v.value});
         server._emit(LinkValueSentEvent(browser!.name, v.label));
+      case 'getFile':
+        await _onGetFile(rid, m, source);
       case 'bye':
         close(1000);
       default:
         await _reply(rid, {'type': 'error', 'code': 'unsupported'});
     }
+  }
+
+  Future<void> _onGetFile(int rid, Map<String, Object?> m, LinkDataSource source) async {
+    final docId = m['id'], fileId = m['file'];
+    if (docId is! String || fileId is! String || docId.length > 256 || fileId.length > 256) {
+      await _reply(rid, {'type': 'error', 'code': 'bad_request'});
+      return;
+    }
+    if (_fileBusy) {
+      await _reply(rid, {'type': 'error', 'code': 'busy'});
+      return;
+    }
+    if (!_files.take()) {
+      await _reply(rid, {'type': 'error', 'code': 'rate_limited'});
+      return;
+    }
+    final size = await source.fileSize(docId, fileId);
+    if (size == null) {
+      await _reply(rid, {'type': 'error', 'code': 'not_found'});
+      return;
+    }
+    if (size > server.maxFileBytes) {
+      await _reply(rid, {'type': 'error', 'code': 'too_large', 'size': size, 'max': server.maxFileBytes});
+      return;
+    }
+    final f = await source.file(docId, fileId);
+    if (f == null) {
+      await _reply(rid, {'type': 'error', 'code': 'not_found'});
+      return;
+    }
+    _fileBusy = true;
+    // Not awaited: the request chain keeps serving pings/gets meanwhile.
+    unawaited(() async {
+      try {
+        final ok = await sendFile(rid: rid, type: 'file', name: f.name, kind: f.kind, mime: f.mime, bytes: f.bytes);
+        if (ok) server._emit(LinkValueSentEvent(browser!.name, f.name));
+      } finally {
+        _fileBusy = false;
+      }
+    }());
+  }
+
+  /// Header frame, then `chunks` frames of [LinkServer.fileChunkBytes] raw
+  /// bytes each (base64url in JSON). The receiver checks size and SHA-256.
+  Future<bool> sendFile({
+    int? rid,
+    required String type,
+    required String name,
+    required String kind,
+    required String mime,
+    required Uint8List bytes,
+  }) async {
+    final xfer = _nextXfer++;
+    final chunk = server.fileChunkBytes;
+    final chunks = (bytes.length + chunk - 1) ~/ chunk;
+    final hash = await Sha256().hash(bytes);
+    final header = await sendMessage({
+      'type': type,
+      'rid': ?rid,
+      'xfer': xfer,
+      'name': name,
+      'kind': kind,
+      'mime': mime,
+      'size': bytes.length,
+      'sha256': b64uEncode(hash.bytes),
+      'chunks': chunks,
+    });
+    if (!header) return false;
+    for (var i = 0; i < chunks; i++) {
+      if (_state == _State.closed) return false;
+      final end = (i + 1) * chunk > bytes.length ? bytes.length : (i + 1) * chunk;
+      final ok = await sendMessage({
+        'type': 'chunk',
+        'xfer': xfer,
+        'i': i,
+        'data': b64uEncode(Uint8List.sublistView(bytes, i * chunk, end)),
+      });
+      if (!ok) return false;
+    }
+    return true;
   }
 }

@@ -74,16 +74,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       showDragHandle: true,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setSheet) {
-          final theme = Theme.of(ctx);
           return SafeArea(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
-                  child: Text('Scan languages', style: theme.textTheme.titleLarge),
-                ),
+                const _SheetTitle('Scan languages'),
                 const CheckboxListTile(
                   value: true,
                   onChanged: null,
@@ -171,11 +167,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _SettingsNavRow(
             icon: LucideIcons.arrowUpDown,
             title: 'Sort documents',
+            subtitle: _sortLabel(vaultState.sortMode),
             onTap: () => _pickSortMode(context, vaultState.sortMode, notifier),
           ),
           _SettingsNavRow(
             icon: LucideIcons.timer,
             title: 'Lock after leaving',
+            subtitle: _lockSubtitle,
             onTap: _loadingLock ? null : () => _pickLockTimeout(context),
           ),
           _SettingsNavRow(
@@ -283,12 +281,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void _showAbout(BuildContext context, ThemeData theme, Color muted) {
     showModalBottomSheet(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 20, 24, 24),
+          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -321,7 +317,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       case VaultSortMode.recent:
         return 'Recently updated';
       case VaultSortMode.alphabetical:
-        return 'A–Z';
+        return 'Name A–Z';
       case VaultSortMode.favoritesFirst:
         return 'Favorites first';
       case VaultSortMode.expiringSoon:
@@ -336,31 +332,22 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   ) async {
     final selected = await showModalBottomSheet<VaultSortMode>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Sort documents',
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
+            const _SheetTitle('Sort documents'),
             for (final mode in VaultSortMode.values)
               ListTile(
                 leading: Icon(
-                  mode == VaultSortMode.recent
-                      ? LucideIcons.clock
-                      : mode == VaultSortMode.alphabetical
-                          ? LucideIcons.aLargeSmall
-                          : LucideIcons.star,
+                  switch (mode) {
+                    VaultSortMode.recent => LucideIcons.clock,
+                    VaultSortMode.alphabetical => LucideIcons.aLargeSmall,
+                    VaultSortMode.favoritesFirst => LucideIcons.star,
+                    VaultSortMode.expiringSoon => LucideIcons.calendarClock,
+                  },
                 ),
                 title: Text(_sortLabel(mode)),
                 trailing: mode == current ? const Icon(LucideIcons.check) : null,
@@ -379,23 +366,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _pickLockTimeout(BuildContext context) async {
     final selected = await showModalBottomSheet<int>(
       context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(20)),
-      ),
+      showDragHandle: true,
       builder: (ctx) => SafeArea(
         child: Column(
           mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 16, 20, 8),
-              child: Align(
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Lock after leaving',
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                ),
-              ),
-            ),
+            const _SheetTitle('Lock after leaving'),
             for (final option in _lockOptions)
               ListTile(
                 leading: const Icon(LucideIcons.timer),
@@ -640,6 +617,24 @@ class _ThemeSwatch extends StatelessWidget {
               ),
         ),
       ],
+    );
+  }
+}
+
+/// The heading of every settings sheet: the same words as the row that
+/// opened it, in one style.
+class _SheetTitle extends StatelessWidget {
+  final String text;
+  const _SheetTitle(this.text);
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: Text(
+        text,
+        style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
+      ),
     );
   }
 }

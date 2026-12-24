@@ -95,15 +95,182 @@ async function writeClipboard(text) {
   }
 }
 
-async function copySecret(value) {
-  const ok = await writeClipboard(value);
-  if (!ok) return false;
+function armClipboardClear() {
   focusLostSinceCopy = false;
   clearTimeout(clearTimer);
   clearTimer = setTimeout(async () => {
     if (!focusLostSinceCopy && document.hasFocus()) await writeClipboard('');
   }, CLEAR_AFTER_MS);
-  return true;
+}
+
+async function copySecret(value) {
+  const ok = await writeClipboard(value);
+  if (ok) armClipboardClear();
+  return ok;
+}
+
+// -------------------------------------------------------------- scans ----
+// File bytes live only in memory (and in short-lived blob: URLs).
+
+const blobUrls = new Set();
+
+function formatSize(n) {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 1 : 0)} MB`;
+}
+
+function downloadFile(file) {
+  const url = URL.createObjectURL(new Blob([file.bytes], { type: file.mime }));
+  blobUrls.add(url);
+  const a = h('a', { href: url, download: file.name, style: 'display:none' });
+  document.body.append(a);
+  a.click();
+  a.remove();
+  setTimeout(() => { URL.revokeObjectURL(url); blobUrls.delete(url); }, 60000);
+}
+
+/** Copies an image as PNG (the one image type every browser's clipboard takes). */
+async function copyImage(file) {
+  if (typeof ClipboardItem === 'undefined' || !navigator.clipboard?.write) throw new Error('no image clipboard');
+  let png = new Blob([file.bytes], { type: file.mime });
+  if (file.mime !== 'image/png') {
+    const bmp = await createImageBitmap(png);
+    const canvas = new OffscreenCanvas(bmp.width, bmp.height);
+    canvas.getContext('2d').drawImage(bmp, 0, 0);
+    bmp.close();
+    png = await canvas.convertToBlob({ type: 'image/png' });
+  }
+  await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
+  armClipboardClear();
+}
+
+/** Runs [action] ('copy' | 'download') on a fetched or pushed file, with toast. */
+async function fileAction(file, action) {
+  if (action === 'copy' && file.kind === 'image') {
+    try {
+      await copyImage(file);
+      toast(`Copied ${file.name} · clears in 30 s`);
+      return;
+    } catch {
+      downloadFile(file);
+      toast(`Could not copy the image, downloaded ${file.name}`);
+      return;
+    }
+  }
+  downloadFile(file);
+  toast(`Downloaded ${file.name}`);
+}
+
+const FILE_ERRORS = {
+  too_large: (e) => `Too large to send (limit ${formatSize(e.max || 0)})`,
+  rate_limited: () => 'Too many downloads, wait a moment',
+  busy: () => 'Another download is still running',
+  not_found: () => 'That scan changed on the phone, refresh',
+  locked: () => 'Vauleto is locked on the phone',
+  unsupported: () => 'Update Vauleto on the phone to get scans',
+};
+
+async function fetchAndAct(doc, f, action, row) {
+  if (!session || row.dataset.busy) return;
+  row.dataset.busy = '1';
+  const meta = row.querySelector('.file-meta');
+  const before = meta.textContent;
+  try {
+    const file = await session.getFile(doc.id, f.id, ({ received, size }) => {
+      meta.textContent = `Receiving ${size ? Math.floor((received / size) * 100) : 100}%`;
+    });
+    await fileAction(file, action);
+  } catch (e) {
+    toast((FILE_ERRORS[e.code] || (() => 'Could not get the scan'))(e));
+  } finally {
+    meta.textContent = before;
+    delete row.dataset.busy;
+  }
+}
+
+const ICONS = {
+  image: 'M4 5h16v14H4z M4 15l4-4 4 4 3-3 5 5 M15 9.5a1.5 1.5 0 1 0 0-.01',
+  pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h6',
+};
+function fileIcon(kind) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'file-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', ICONS[kind] || ICONS.pdf);
+  svg.append(path);
+  return svg;
+}
+
+function closeIcon() {
+  const ns = 'http://www.w3.org/2000/svg';
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('class', 'close-icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', 'M6 6l12 12M18 6L6 18');
+  svg.append(path);
+  return svg;
+}
+
+function fileMeta(f) {
+  const kind = f.kind === 'pdf' ? (f.pages > 1 ? `PDF · ${f.pages} pages` : 'PDF') : 'Photo';
+  return `${kind} · ${formatSize(f.size || 0)}`;
+}
+
+function fileRow(doc, f) {
+  const row = h('li', { class: 'file' });
+  const actions = f.kind === 'image'
+    ? [['Copy', 'copy'], ['Download', 'download']]
+    : [['Download', 'download']];
+  row.append(
+    fileIcon(f.kind),
+    h('span', { class: 'file-text' }, h('span', { class: 'file-name', title: f.name }, f.name),
+      h('span', { class: 'file-meta' }, fileMeta(f))),
+    ...actions.map(([label, action]) => h('button', {
+      class: 'file-action', type: 'button', title: `${label} ${f.name}`,
+      onclick: () => fetchAndAct(doc, f, action, row),
+    }, label)));
+  return row;
+}
+
+// Scans pushed from the phone: held in memory until dismissed or the popup closes.
+const incomingEl = document.getElementById('incoming');
+let pushed = null;
+
+function renderIncoming(progress) {
+  if (progress) {
+    incomingEl.hidden = false;
+    incomingEl.replaceChildren(h('span', { class: 'file-text' },
+      h('span', { class: 'file-name' }, `Receiving ${progress.name}`),
+      h('span', { class: 'file-meta' }, `${progress.size ? Math.floor((progress.received / progress.size) * 100) : 100}%`)));
+    return;
+  }
+  if (!pushed) {
+    incomingEl.hidden = true;
+    incomingEl.replaceChildren();
+    return;
+  }
+  const f = pushed;
+  incomingEl.hidden = false;
+  incomingEl.replaceChildren(
+    fileIcon(f.kind),
+    h('span', { class: 'file-text' }, h('span', { class: 'file-name', title: f.name }, f.name),
+      h('span', { class: 'file-meta' }, `From phone · ${formatSize(f.bytes.length)}`)),
+    ...(f.kind === 'image' ? [h('button', { class: 'file-action', type: 'button', onclick: () => fileAction(f, 'copy') }, 'Copy')] : []),
+    h('button', { class: 'file-action', type: 'button', onclick: () => fileAction(f, 'download') }, 'Download'),
+    h('button', { class: 'icon-button', type: 'button', 'aria-label': 'Dismiss', onclick: () => { pushed = null; renderIncoming(); } },
+      closeIcon()));
+}
+
+function onPushFile(file) {
+  pushed = file;
+  renderIncoming();
+  toast(`Phone sent ${file.name}`);
 }
 
 // --------------------------------------------------------------- menu ----
@@ -158,7 +325,7 @@ async function unpair() {
 function showWelcome() {
   setStatus('');
   setMenu([]);
-  const btn = h('button', { class: 'primary', type: 'button', onclick: startPairing }, 'Pair with phone');
+  const btn = h('button', { class: 'primary wide', type: 'button', onclick: startPairing }, 'Pair with phone');
   show(h('div', { class: 'stack' },
     h('h1', {}, 'Copy from your phone'),
     h('p', { class: 'muted' },
@@ -255,7 +422,7 @@ function showConnecting(address, text) {
   show(h('div', { class: 'center' },
     h('div', { class: 'spinner', 'aria-hidden': 'true' }),
     h('p', { id: 'connect-text' }, text),
-    h('button', { class: 'secondary', type: 'button', onclick: () => { disconnect(); showAddress(); } }, 'Cancel')));
+    h('button', { class: 'secondary wide', type: 'button', onclick: () => { disconnect(); showAddress(); } }, 'Cancel')));
 }
 
 const ERRORS = {
@@ -290,6 +457,8 @@ async function startConnect(input) {
         if (p && st === 'awaiting_approval') p.textContent = 'Tap “Allow” on your phone.';
       },
       onPush: onPush,
+      onPushFile: onPushFile,
+      onPushProgress: (p) => renderIncoming(p),
       onClose: () => {
         if (session !== s) return;
         session = null;
@@ -326,6 +495,8 @@ function disconnect() {
   }
   docs = [];
   expanded.clear();
+  pushed = null;
+  renderIncoming();
 }
 
 function startKeepAlive() {
@@ -355,7 +526,9 @@ async function refreshDocs() {
 }
 
 function docMeta(d) {
-  return [d.person, ...(Array.isArray(d.tags) ? d.tags : [])].filter(Boolean).join(' · ');
+  const n = Array.isArray(d.files) ? d.files.length : 0;
+  const scans = n ? `${n} scan${n > 1 ? 's' : ''}` : null;
+  return [d.person, ...(Array.isArray(d.tags) ? d.tags : []), scans].filter(Boolean).join(' · ');
 }
 
 function matches(d, q) {
@@ -405,7 +578,11 @@ function renderList(listEl) {
     const fields = open ? h('ul', { class: 'fields' }, (d.fields || []).map((f) => h('li', {},
       h('button', { class: 'field', type: 'button', onclick: (e) => copyField(d, f, e.currentTarget) },
         h('span', { class: 'label' }, f.label), h('span', { class: 'copy' }, 'Copy'))))) : null;
-    return h('li', { class: `doc${open ? ' open' : ''}` }, h('div', { class: 'doc-row' }, toggle, quick), fields);
+    const files = Array.isArray(d.files) ? d.files : [];
+    const scans = open && (files.length || d.filesPending) ? h('ul', { class: 'files' },
+      files.map((f) => fileRow(d, f)),
+      d.filesPending ? h('li', { class: 'file-meta pending' }, 'Scans still loading on the phone — refresh in a moment') : null) : null;
+    return h('li', { class: `doc${open ? ' open' : ''}` }, h('div', { class: 'doc-row' }, toggle, quick), fields, scans);
   }));
 }
 
@@ -445,5 +622,9 @@ async function main() {
   else showAddress();
 }
 
-window.addEventListener('pagehide', () => disconnect());
+window.addEventListener('pagehide', () => {
+  disconnect();
+  for (const url of blobUrls) URL.revokeObjectURL(url);
+  blobUrls.clear();
+});
 main();

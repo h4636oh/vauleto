@@ -188,15 +188,22 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
 
     return Scaffold(
       appBar: AppBar(title: const Text('Browser link')),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: _loading ? null : _pair,
-        icon: const Icon(LucideIcons.scanQrCode),
-        label: const Text('Pair a browser'),
+      // Alone in its row, so full width (app-wide button style).
+      bottomNavigationBar: SafeArea(
+        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+        child: SizedBox(
+          width: double.infinity,
+          child: FilledButton.icon(
+            onPressed: _loading ? null : _pair,
+            icon: const Icon(LucideIcons.scanQrCode),
+            label: const Text('Pair a browser'),
+          ),
+        ),
       ),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.only(bottom: 96),
+              padding: const EdgeInsets.only(bottom: 16),
               children: [
                 SwitchListTile(
                   secondary: const Icon(LucideIcons.monitorSmartphone),
@@ -267,8 +274,8 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
                 Padding(
                   padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
                   child: Text(
-                    'The browser sees document names and field labels. Values are sent only when you click '
-                    'one in the browser, encrypted end to end. Nothing goes through the internet.',
+                    'The browser sees document names, field labels and scan names. Values and scans are sent '
+                    'only when you click them in the browser, encrypted end to end. Nothing goes through the internet.',
                     style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
                   ),
                 ),

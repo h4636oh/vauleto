@@ -123,13 +123,13 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       });
 
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Encrypted .vault archive ready — share or copy it')),
+        const SnackBar(content: Text('Backup ready')),
       );
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Export failed: $e')),
+        SnackBar(content: Text('Backup failed: $e')),
       );
     }
   }
@@ -191,7 +191,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
 
     if (password.isEmpty || payload.isEmpty) {
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Choose a .vault file and enter its master password')),
+        const SnackBar(content: Text('Choose a backup file and enter its password')),
       );
       return;
     }
@@ -201,13 +201,13 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       final confirmed = await showDialog<bool>(
         context: context,
         builder: (ctx) => AlertDialog(
-          title: const Text('Import into existing vault?'),
+          title: const Text('Restore into this vault?'),
           content: Text(
-            'You already have $existingCount record(s). Import will add or replace entries that share the same ID. Continue?',
+            'Documents that are also in the backup will be replaced.',
           ),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Import')),
+            FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restore')),
           ],
         ),
       );
@@ -239,7 +239,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         password: password,
       );
     } catch (_) {
-      fail('Import failed: invalid password or corrupted .vault file');
+      fail('Wrong password or damaged file');
       return;
     }
 
@@ -248,7 +248,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     try {
       entries = VaultEntry.listFromBackupJson(jsonDecode(decryptedJson));
     } on FormatException catch (e) {
-      fail('Import failed, nothing was changed: ${e.message}');
+      fail('Restore failed, nothing was changed: ${e.message}');
       return;
     }
     if (entries.isEmpty) {
@@ -277,7 +277,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       messenger.showSnackBar(
         SnackBar(
           content: Text(
-            'Imported ${result.total} document${result.total == 1 ? '' : 's'}'
+            'Restored ${result.total} document${result.total == 1 ? '' : 's'}'
             '${parts.isEmpty ? '' : ' (${parts.join(', ')})'}',
           ),
         ),
@@ -289,7 +289,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       });
       Navigator.of(context).pop();
     } catch (e) {
-      fail('Import failed, nothing was changed: $e');
+      fail('Restore failed, nothing was changed: $e');
     }
   }
 
@@ -302,17 +302,11 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       length: 2,
       child: Scaffold(
         appBar: AppBar(
-          title: const Row(
-            children: [
-              Icon(LucideIcons.archive),
-              SizedBox(width: 8),
-              Text('Offline Archive Backup'),
-            ],
-          ),
+          title: const Text('Backup and restore'),
           bottom: const TabBar(
             tabs: [
-              Tab(icon: Icon(LucideIcons.fileUp), text: 'Export (.vault)'),
-              Tab(icon: Icon(LucideIcons.fileDown), text: 'Import (.vault)'),
+              Tab(icon: Icon(LucideIcons.fileUp), text: 'Back up'),
+              Tab(icon: Icon(LucideIcons.fileDown), text: 'Restore'),
             ],
           ),
         ),
@@ -329,13 +323,8 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Export Vault Archive',
+                          'Back up now',
                           style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Creates an Argon2id + AES-256-GCM encrypted .vault file. Use a strong password (min $_minPasswordLength characters).',
-                          style: theme.textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),
                         ),
                         const SizedBox(height: 16),
                         TextField(
@@ -343,7 +332,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                           obscureText: true,
                           onChanged: (_) => setState(() {}),
                           decoration: const InputDecoration(
-                            labelText: 'Backup Master Password',
+                            labelText: 'Backup password',
                             prefixIcon: Icon(Icons.lock_outline_rounded),
                           ),
                         ),
@@ -369,16 +358,19 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         ],
                         _PasswordStrength(password: _exportPasswordController.text, minLength: _minPasswordLength),
                         const SizedBox(height: 16),
-                        FilledButton.icon(
-                          icon: _isProcessing
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
-                                )
-                              : const Icon(LucideIcons.fileUp),
-                          label: const Text('Generate Encrypted Archive'),
-                          onPressed: _isProcessing ? null : _exportBackup,
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            icon: _isProcessing
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
+                                  )
+                                : const Icon(LucideIcons.fileUp),
+                            label: const Text('Create backup'),
+                            onPressed: _isProcessing ? null : _exportBackup,
+                          ),
                         ),
                       ],
                     ),
@@ -394,20 +386,17 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
                           Text(
-                            'Archive ready',
+                            'Backup ready',
                             style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
                           ),
                           const SizedBox(height: 12),
-                          Row(
-                            children: [
-                              Expanded(
-                                child: FilledButton.tonalIcon(
-                                  onPressed: _shareExportedFile,
-                                  icon: const Icon(Icons.share_rounded),
-                                  label: const Text('Share .vault file'),
-                                ),
-                              ),
-                            ],
+                          SizedBox(
+                            width: double.infinity,
+                            child: FilledButton.tonalIcon(
+                              onPressed: _shareExportedFile,
+                              icon: const Icon(Icons.share_rounded),
+                              label: const Text('Save or share file'),
+                            ),
                           ),
                         ],
                       ),
@@ -429,47 +418,44 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         Text(
-                          'Restore Vault Archive',
+                          'Restore from file',
                           style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
                         ),
-                        const SizedBox(height: 8),
-                        Text(
-                          'Pick an encrypted .vault file and decrypt it with the backup password. Matching IDs replace existing entries.',
-                          style: theme.textTheme.bodyMedium?.copyWith(color: colorScheme.onSurfaceVariant),
-                        ),
                         const SizedBox(height: 16),
-                        OutlinedButton.icon(
-                          icon: const Icon(LucideIcons.folderOpen),
-                          label: Text(_pickedImportPath ?? 'Choose .vault file'),
-                          onPressed: _isProcessing ? null : _pickImportFile,
-                        ),
-                        if (_pickedImportPath != null) ...[
-                          const SizedBox(height: 8),
-                          Text(
-                            'Selected: $_pickedImportPath',
-                            style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.primary),
+                        SizedBox(
+                          width: double.infinity,
+                          child: OutlinedButton.icon(
+                            icon: const Icon(LucideIcons.folderOpen),
+                            label: Text(
+                              _pickedImportPath?.split('/').last ?? 'Choose backup file',
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                            onPressed: _isProcessing ? null : _pickImportFile,
                           ),
-                        ],
+                        ),
                         const SizedBox(height: 16),
                         TextField(
                           controller: _importPasswordController,
                           obscureText: true,
                           decoration: const InputDecoration(
-                            labelText: 'Backup Master Password',
+                            labelText: 'Backup password',
                             prefixIcon: Icon(Icons.key_rounded),
                           ),
                         ),
                         const SizedBox(height: 16),
-                        FilledButton.icon(
-                          icon: _isProcessing
-                              ? SizedBox(
-                                  width: 18,
-                                  height: 18,
-                                  child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
-                                )
-                              : const Icon(LucideIcons.fileDown),
-                          label: const Text('Decrypt & Import Archive'),
-                          onPressed: _isProcessing ? null : _importBackup,
+                        SizedBox(
+                          width: double.infinity,
+                          child: FilledButton.icon(
+                            icon: _isProcessing
+                                ? SizedBox(
+                                    width: 18,
+                                    height: 18,
+                                    child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
+                                  )
+                                : const Icon(LucideIcons.fileDown),
+                            label: const Text('Restore'),
+                            onPressed: _isProcessing ? null : _importBackup,
+                          ),
                         ),
                         if (_importTotal != null) ...[
                           const SizedBox(height: 16),
@@ -731,13 +717,7 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
               ],
             ),
             const SizedBox(height: 8),
-            Text(
-              'Shortly after you unlock, Vauleto writes an encrypted .vault file into a folder you choose: '
-              'this phone, an SD card, a USB drive, or a cloud app that offers folders. '
-              'Backups only happen while the vault is unlocked.',
-              style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
-            ),
-            const SizedBox(height: 12),
+            const SizedBox(height: 8),
             ListTile(
               contentPadding: EdgeInsets.zero,
               leading: const Icon(LucideIcons.folderOpen),
@@ -785,7 +765,7 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
                 obscureText: true,
                 onChanged: (_) => setState(() {}),
                 decoration: const InputDecoration(
-                  labelText: 'Automatic backup password',
+                  labelText: 'Backup password',
                   prefixIcon: Icon(Icons.lock_outline_rounded),
                 ),
               ),
@@ -793,25 +773,25 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
               const SizedBox(height: 8),
               Row(
                 children: [
-                  if (c.hasPassword)
-                    TextButton(
+                  if (c.hasPassword) ...[
+                    OutlinedButton(
                       onPressed: () => setState(() {
                         _editingPassword = false;
                         _password.clear();
                       }),
                       child: const Text('Cancel'),
                     ),
-                  const Spacer(),
-                  FilledButton.tonal(
-                    onPressed: _busy ? null : _savePassword,
-                    child: const Text('Save password'),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: FilledButton.tonal(
+                      onPressed: _busy ? null : _savePassword,
+                      child: const Text('Save password'),
+                    ),
                   ),
                 ],
               ),
-              Text(
-                'Kept on this phone, encrypted with the vault key. Remember it: it is needed to restore.',
-                style: muted,
-              ),
+              Text('Needed to restore. Remember it.', style: muted),
             ] else
               ListTile(
                 contentPadding: EdgeInsets.zero,
@@ -834,8 +814,8 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
                 Expanded(
                   child: Text(
                     c.lastAt == null
-                        ? 'No automatic backup yet'
-                        : 'Last automatic backup: ${_BackupScreenState._relativeDate(c.lastAt!, DateTime.now())}',
+                        ? 'No backup yet'
+                        : 'Last backup: ${_BackupScreenState._relativeDate(c.lastAt!, DateTime.now())}',
                     style: muted,
                   ),
                 ),
@@ -859,10 +839,12 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
             const SizedBox(height: 12),
             Row(
               children: [
-                if (c.folderUri != null || c.hasPassword)
-                  TextButton(onPressed: running ? null : _turnOff, child: const Text('Turn off')),
-                const Spacer(),
-                FilledButton.icon(
+                if (c.folderUri != null || c.hasPassword) ...[
+                  OutlinedButton(onPressed: running ? null : _turnOff, child: const Text('Turn off')),
+                  const SizedBox(width: 8),
+                ],
+                Expanded(
+                  child: FilledButton.icon(
                   icon: running
                       ? SizedBox(
                           width: 18,
@@ -872,6 +854,7 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
                       : const Icon(LucideIcons.fileUp),
                   label: const Text('Back up now'),
                   onPressed: c.enabled && !running ? _backUpNow : null,
+                  ),
                 ),
               ],
             ),

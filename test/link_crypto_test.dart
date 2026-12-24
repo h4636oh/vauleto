@@ -6,6 +6,9 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vauleto/link/link_crypto.dart';
 import 'package:vauleto/link/link_data.dart';
 import 'package:vauleto/link/link_pairing.dart';
+import 'package:vauleto/models/vault_entry.dart';
+import 'package:vauleto/models/vault_node.dart';
+import 'package:vauleto/providers/vault_provider.dart';
 
 import 'link_fixtures.dart';
 
@@ -210,11 +213,57 @@ void main() {
       expect(json, isNot(contains('P1234567')));
       expect(json, isNot(contains('hunter2')));
       expect(docs.first.primary, 'Passport > Number');
-      expect(docs.last.fields.single.label, 'Wi-Fi');
+      expect(docs[1].fields.single.label, 'Wi-Fi');
       final v = linkValueOf(sampleEntries().first, 'Passport > Emails [2]')!;
       expect(v.label, 'Emails [2]');
       expect(v.value, 'b@example.com');
       expect(linkValueOf(sampleEntries().first, 'nope'), isNull);
+    });
+
+    test('vault source waits for lazily decrypted scans, else reads them from the database', () async {
+      final full = sampleEntries().first;
+      final pending = full.copyWith(attachments: const [], attachmentsLoaded: false);
+      var state = VaultState(entries: [pending], isAppUnlocked: true);
+      final dbReads = <String>[];
+      final src = VaultLinkDataSource(
+        () => state,
+        attachmentsReady: () async {
+          await Future<void>.delayed(const Duration(milliseconds: 20));
+          state = VaultState(entries: [full], isAppUnlocked: true); // decrypted meanwhile
+        },
+        loadAttachments: (id) async {
+          dbReads.add(id);
+          return full.attachments;
+        },
+      );
+      final docs = await src.listDocs();
+      expect(docs.single.files.length, 2);
+      expect(docs.single.filesPending, isFalse);
+
+      state = VaultState(entries: [pending], isAppUnlocked: true);
+      expect((await src.file('doc-passport', 'att-pdf'))!.bytes, samplePdf);
+      expect(dbReads, ['doc-passport']);
+      state = const VaultState(entries: []);
+      expect(await src.file('doc-passport', 'att-pdf'), isNull); // locked
+    });
+
+    test('attachments: metadata without bytes, exact sizes, safe names', () async {
+      final entries = sampleEntries();
+      final passport = linkDocOf(entries.first);
+      expect(passport.files.map((f) => (f.id, f.name, f.kind, f.mime, f.size)).toList(), [
+        ('att-photo', 'Passport 1.jpg', 'image', 'image/jpeg', samplePhotoJpeg.length),
+        ('att-pdf', 'Passport scan.pdf', 'pdf', 'application/pdf', samplePdf.length),
+      ]);
+      expect(jsonEncode(passport.toJson()).length, lessThan(2000));
+      final src = StaticLinkDataSource(entries);
+      expect((await src.file('doc-archive', 'att-big'))!.bytes, sampleBigPdf);
+      expect(await src.fileSize('doc-archive', 'att-huge'), sampleHugeFile.length);
+      expect(await src.file('doc-passport', 'nope'), isNull);
+      final odd = VaultEntry(id: 'x', rootKey: 'a/b:c', payload: const ScalarNode(''), createdAt: 0, updatedAt: 0);
+      final raw = VaultAttachment(id: 'r', dataBase64: base64Encode([1, 2, 3, 4]), name: '../evil\u0000', createdAt: 0);
+      expect(attachmentFileName(odd, raw, 0, 1), '.._evil_.jpg');
+      expect(attachmentSize(raw), 4);
+      expect(attachmentFileName(odd, VaultAttachment(id: 'r', dataBase64: 'AA==', createdAt: 0), 0, 1), 'a_b_c.jpg');
     });
   });
 }

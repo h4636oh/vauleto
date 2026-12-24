@@ -9,6 +9,9 @@ const LABEL = 'vauleto-link v1';
 const KEY_LEN = 32;
 const NONCE_LEN = 32;
 const MAX_INBOUND = 8 * 1024 * 1024;
+/** Largest scan accepted (the phone refuses bigger ones with `too_large`). */
+export const MAX_FILE_BYTES = 25 * 1024 * 1024;
+const FILE_IDLE_MS = 20000;
 
 const subtle = globalThis.crypto.subtle;
 const te = new TextEncoder();
@@ -276,6 +279,8 @@ function parseText(item) {
  * @param {object} o.pairing record from createPairing
  * @param {(s:string)=>void} [o.onStatus] 'connecting' | 'awaiting_approval'
  * @param {(m:{label:string,value:string})=>void} [o.onPush]
+ * @param {(f:{name:string,kind:string,mime:string,bytes:Uint8Array})=>void} [o.onPushFile]
+ * @param {(p:{name:string,size:number,received:number})=>void} [o.onPushProgress]
  * @param {(e:LinkError)=>void} [o.onClose]
  * @param {number} [o.approvalTimeoutMs]
  * @param {Function} [o.WebSocketImpl]
@@ -356,6 +361,10 @@ export class LinkSession {
     this.cipher = cipher;
     this.phoneName = typeof ready.phone === 'string' ? ready.phone : 'Phone';
     this.onPush = o.onPush || (() => {});
+    this.onPushFile = o.onPushFile || (() => {});
+    this.onPushProgress = o.onPushProgress || (() => {});
+    this.features = Array.isArray(ready.features) ? ready.features : [];
+    this._transfers = new Map();
     this.onClose = o.onClose || (() => {});
     this._rid = 0;
     this._pending = new Map();
@@ -384,12 +393,97 @@ export class LinkSession {
       if (typeof msg.label === 'string' && typeof msg.value === 'string') this.onPush({ label: msg.label, value: msg.value });
       return;
     }
+    if (msg.type === 'chunk') return this._onChunk(msg);
+    if (msg.type === 'pushFile') {
+      this._startTransfer(msg, {
+        resolve: (f) => this.onPushFile(f),
+        reject: () => {},
+        onProgress: (pr) => this.onPushProgress(pr),
+      });
+      return;
+    }
     const p = this._pending.get(msg.rid);
     if (!p) return;
     this._pending.delete(msg.rid);
     clearTimeout(p.timer);
-    if (msg.type === 'error') p.reject(new LinkError(String(msg.code || 'error')));
-    else p.resolve(msg);
+    if (msg.type === 'error') {
+      const err = new LinkError(String(msg.code || 'error'));
+      if (typeof msg.max === 'number') err.max = msg.max;
+      if (typeof msg.size === 'number') err.size = msg.size;
+      p.reject(err);
+    } else if (msg.type === 'file') {
+      this._startTransfer(msg, p);
+    } else {
+      p.resolve(msg);
+    }
+  }
+
+  // ---- file transfers: header {xfer,name,kind,mime,size,sha256,chunks}, then chunks ----
+
+  _startTransfer(h, sink) {
+    const valid = Number.isSafeInteger(h.xfer) && Number.isSafeInteger(h.size) && Number.isSafeInteger(h.chunks) &&
+      h.size >= 0 && h.size <= MAX_FILE_BYTES && h.chunks >= 0 && h.chunks <= h.size + 1 &&
+      typeof h.sha256 === 'string' && !this._transfers.has(h.xfer);
+    if (!valid) {
+      sink.reject(new LinkError('protocol', 'bad file header'));
+      throw new LinkError('protocol', 'bad file header');
+    }
+    const t = {
+      xfer: h.xfer,
+      name: typeof h.name === 'string' && h.name ? h.name : 'scan',
+      kind: h.kind === 'pdf' ? 'pdf' : 'image',
+      mime: typeof h.mime === 'string' ? h.mime : 'application/octet-stream',
+      size: h.size,
+      chunks: h.chunks,
+      sha256: b64uDecode(h.sha256, 32),
+      buf: new Uint8Array(h.size),
+      received: 0,
+      next: 0,
+      sink,
+      timer: null,
+    };
+    this._transfers.set(t.xfer, t);
+    this._armTransfer(t);
+    sink.onProgress?.({ name: t.name, size: t.size, received: 0 });
+    if (t.chunks === 0) return this._finishTransfer(t);
+  }
+
+  _armTransfer(t) {
+    clearTimeout(t.timer);
+    t.timer = setTimeout(() => this._failTransfer(t, new LinkError('timeout', 'file transfer stalled')), FILE_IDLE_MS);
+  }
+
+  _failTransfer(t, err) {
+    clearTimeout(t.timer);
+    this._transfers.delete(t.xfer);
+    t.buf = null;
+    t.sink.reject(err);
+  }
+
+  async _onChunk(msg) {
+    const t = this._transfers.get(msg.xfer);
+    if (!t) throw new LinkError('protocol', 'chunk for unknown transfer');
+    if (msg.i !== t.next) throw new LinkError('protocol', 'chunk out of order');
+    const part = b64uDecode(msg.data);
+    if (t.received + part.length > t.size) {
+      this._failTransfer(t, new LinkError('protocol', 'file longer than announced'));
+      throw new LinkError('protocol', 'file longer than announced');
+    }
+    t.buf.set(part, t.received);
+    t.received += part.length;
+    t.next++;
+    this._armTransfer(t);
+    t.sink.onProgress?.({ name: t.name, size: t.size, received: t.received });
+    if (t.next === t.chunks) await this._finishTransfer(t);
+  }
+
+  async _finishTransfer(t) {
+    clearTimeout(t.timer);
+    this._transfers.delete(t.xfer);
+    if (t.received !== t.size) return t.sink.reject(new LinkError('protocol', 'file shorter than announced'));
+    const digest = new Uint8Array(await subtle.digest('SHA-256', t.buf));
+    if (!ctEqual(digest, t.sha256)) return t.sink.reject(new LinkError('protocol', 'file hash mismatch'));
+    t.sink.resolve({ name: t.name, kind: t.kind, mime: t.mime, bytes: t.buf });
   }
 
   async _request(body, timeoutMs = 15000) {
@@ -400,7 +494,8 @@ export class LinkSession {
         this._pending.delete(rid);
         reject(new LinkError('timeout', 'phone did not answer'));
       }, timeoutMs);
-      this._pending.set(rid, { resolve, reject, timer });
+      this._pending.set(rid, { resolve, reject, timer, onProgress: body.__onProgress });
+      delete body.__onProgress;
       // Seal and send strictly in order: frame counters must arrive in sequence.
       this._sendChain = this._sendChain.then(async () => {
         const frame = await this.cipher.seal({ ...body, rid });
@@ -424,6 +519,15 @@ export class LinkSession {
   }
 
   /** {label, value} for one field. */
+  /**
+   * Downloads one scan: {name, kind:'image'|'pdf', mime, bytes:Uint8Array}.
+   * The bytes are checked against the announced size and SHA-256.
+   * @param {(p:{name:string,size:number,received:number})=>void} [onProgress]
+   */
+  async getFile(id, fileId, onProgress) {
+    return this._request({ type: 'getFile', id, file: fileId, __onProgress: onProgress }, 30000);
+  }
+
   async get(id, path) {
     const r = await this._request({ type: 'get', id, path });
     return { label: String(r.label ?? ''), value: String(r.value ?? '') };
@@ -436,6 +540,7 @@ export class LinkSession {
   _shutdown(err) {
     if (this._closed) return;
     this._closed = true;
+    for (const t of [...this._transfers.values()]) this._failTransfer(t, err);
     for (const p of this._pending.values()) {
       clearTimeout(p.timer);
       p.reject(err);

@@ -7,6 +7,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
+import '../link/link_actions.dart';
 import '../models/vault_entry.dart';
 import '../screens/mask_editor_screen.dart';
 import '../services/share_service.dart';
@@ -258,6 +259,25 @@ class _ShareEntrySheetState extends State<ShareEntrySheet> {
                                 icon: Icon(
                                   LucideIcons.squareDashed,
                                   color: isMasked ? cs.tertiary : null,
+                                ),
+                              ),
+                            if (canSendToComputer)
+                              IconButton(
+                                tooltip: 'Send to computer',
+                                icon: const Icon(LucideIcons.monitorUp),
+                                // A masked photo goes out masked.
+                                onPressed: () => sendFileToComputer(
+                                  context,
+                                  widget.entry,
+                                  _masks.containsKey(a.id)
+                                      ? VaultAttachment(
+                                          id: a.id,
+                                          name: a.name,
+                                          createdAt: a.createdAt,
+                                          dataBase64:
+                                              'data:image/jpeg;base64,${base64Encode(_masks[a.id]!.bytes)}',
+                                        )
+                                      : a,
                                 ),
                               ),
                             Checkbox(value: on, onChanged: (v) => _toggle(a, v ?? false)),
