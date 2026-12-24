@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/vault_entry.dart';
 import '../database/vault_database.dart';
+import '../link/link_server.dart';
 import '../security/biometric_service.dart';
 import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
@@ -347,6 +348,7 @@ class VaultNotifier extends StateNotifier<VaultState> {
   int _lockCount = 0;
 
   Future<void> lockVault() async {
+    unawaited(LinkServer.instance.stop());
     _lockCount++;
     _attachmentCache.clear();
     _attachmentCacheComplete = false;

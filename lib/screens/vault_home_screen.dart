@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../link/link_controller.dart';
 import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
@@ -132,6 +133,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     WidgetsBinding.instance.addPostFrameCallback((_) => _promptUnlock());
+  }
+
+  /// Brings the browser link back after each unlock, if it was switched on.
+  void _resumeLink() {
+    LinkController.resumeIfEnabled(ProviderScope.containerOf(context, listen: false));
   }
 
   @override
@@ -527,6 +533,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           context,
         ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: cs.error));
       }
+      if (prev?.isAppUnlocked != true && next.isAppUnlocked) _resumeLink();
       if (prev?.isAppUnlocked == true && next.isAppUnlocked == false) {
         _autoUnlockAttempted = false;
         _backupDateKnown = false;

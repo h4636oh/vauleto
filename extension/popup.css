@@ -1,0 +1,143 @@
+:root {
+  --accent: #fa6e5a;
+  --accent-ink: #ffffff;
+  --accent-soft: #fde6e2;
+  --bg: #ffffff;
+  --surface: #f6f4f3;
+  --surface-2: #eeeae8;
+  --text: #1d1b1a;
+  --muted: #6b6461;
+  --border: #e4dfdc;
+  --danger: #c4372a;
+  --focus: #fa6e5a;
+  color-scheme: light dark;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --accent: #ff8a78;
+    --accent-ink: #2b0f0a;
+    --accent-soft: #4a2520;
+    --bg: #1b1918;
+    --surface: #252220;
+    --surface-2: #2f2b29;
+    --text: #f2eeec;
+    --muted: #aaa29e;
+    --border: #3a3532;
+    --danger: #ff8a7f;
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  width: 340px;
+  min-height: 200px;
+  max-height: 580px;
+  background: var(--bg);
+  color: var(--text);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  display: flex;
+  flex-direction: column;
+}
+button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.bar {
+  position: relative;
+  display: flex; align-items: center; gap: 8px;
+  padding: 10px 10px 10px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.logo { border-radius: 5px; }
+.brand { font-weight: 650; letter-spacing: .1px; }
+.status { flex: 1; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.status.on::before { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #2fa36b; margin-right: 6px; vertical-align: 1px; }
+.icon-button {
+  border: 0; background: transparent; border-radius: 8px; width: 30px; height: 30px;
+  display: grid; place-items: center; cursor: pointer; fill: currentColor; color: var(--muted);
+}
+.icon-button:hover { background: var(--surface-2); color: var(--text); }
+.menu {
+  position: absolute; right: 8px; top: 44px; z-index: 5; min-width: 180px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: 10px;
+  box-shadow: 0 8px 24px rgba(0,0,0,.18); padding: 4px;
+}
+.menu button {
+  display: block; width: 100%; text-align: left; border: 0; background: transparent;
+  padding: 8px 10px; border-radius: 7px; cursor: pointer;
+}
+.menu button:hover { background: var(--surface); }
+.menu button.danger { color: var(--danger); }
+
+main { flex: 1; overflow-y: auto; padding: 14px; }
+h1 { font-size: 16px; margin: 2px 0 6px; font-weight: 650; }
+p { margin: 0 0 10px; }
+.muted { color: var(--muted); }
+.small { font-size: 12px; }
+.error { color: var(--danger); margin: 8px 0 0; }
+
+.primary, .secondary {
+  border-radius: 10px; padding: 9px 14px; cursor: pointer; font-weight: 600; border: 1px solid transparent;
+}
+.primary { background: var(--accent); color: var(--accent-ink); }
+.primary:hover { filter: brightness(1.05); }
+.primary:disabled { opacity: .6; cursor: default; }
+.secondary { background: transparent; border-color: var(--border); }
+.secondary:hover { background: var(--surface); }
+.link { border: 0; background: none; color: var(--accent); cursor: pointer; padding: 0; font-weight: 600; }
+.row { display: flex; gap: 8px; align-items: center; }
+.row > input { flex: 1; }
+.stack > * + * { margin-top: 10px; }
+
+input[type=text], input[type=search] {
+  width: 100%; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--border);
+  background: var(--surface); outline: none;
+}
+input:focus { border-color: var(--accent); }
+
+.qr-card { background: #fff; border-radius: 12px; padding: 6px; width: 212px; margin: 4px auto 12px; border: 1px solid var(--border); }
+.qr-card svg { display: block; width: 200px; height: 200px; shape-rendering: crispEdges; }
+ol.steps { margin: 0 0 12px; padding-left: 18px; }
+ol.steps li { margin-bottom: 4px; }
+
+.spinner {
+  width: 22px; height: 22px; border-radius: 50%; border: 3px solid var(--accent-soft); border-top-color: var(--accent);
+  animation: spin .8s linear infinite; margin: 18px auto 12px;
+}
+@keyframes spin { to { transform: rotate(360deg); } }
+.center { text-align: center; }
+
+.search { position: sticky; top: -14px; background: var(--bg); padding: 0 0 10px; margin-top: -2px; z-index: 1; }
+ul.docs, ul.fields { list-style: none; margin: 0; padding: 0; }
+li.doc { border-radius: 10px; }
+li.doc + li.doc { margin-top: 2px; }
+.doc-row { display: flex; align-items: center; border-radius: 10px; }
+.doc-row:hover, li.doc.open .doc-row { background: var(--surface); }
+.doc-toggle {
+  flex: 1; min-width: 0; text-align: left; border: 0; background: transparent; cursor: pointer;
+  padding: 8px 10px; border-radius: 10px;
+}
+.doc-title { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-meta { display: block; color: var(--muted); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.quick {
+  border: 0; background: transparent; cursor: pointer; color: var(--muted); border-radius: 8px;
+  padding: 6px 8px; margin-right: 4px; font-size: 12px; white-space: nowrap; max-width: 120px; overflow: hidden; text-overflow: ellipsis;
+}
+.quick:hover { background: var(--accent-soft); color: var(--text); }
+ul.fields { padding: 2px 6px 8px 10px; }
+.field {
+  display: flex; width: 100%; align-items: center; gap: 8px; text-align: left; border: 0; background: transparent;
+  padding: 6px 8px; border-radius: 8px; cursor: pointer;
+}
+.field:hover { background: var(--accent-soft); }
+.field .label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.field .copy { color: var(--muted); font-size: 12px; }
+.field:hover .copy { color: var(--text); }
+.field[aria-busy=true] .copy::after { content: "…"; }
+.empty { padding: 20px 4px; text-align: center; color: var(--muted); }
+
+.toast {
+  position: fixed; left: 50%; bottom: 12px; transform: translateX(-50%);
+  background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 999px;
+  font-weight: 600; font-size: 12px; box-shadow: 0 6px 20px rgba(0,0,0,.25); max-width: 310px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}

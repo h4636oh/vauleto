@@ -1,0 +1,196 @@
+// Loads the unpacked extension into headless Chrome over CDP
+// (Extensions.loadUnpacked; branded Chrome ignores --load-extension), opens
+// popup.html as a tab and checks for console errors. It then clicks
+// "Pair with phone", screenshots the page and decodes the QR with zbarimg.
+//
+//   node extension/test/chrome_check.mjs            static checks only
+//   node extension/test/chrome_check.mjs <port>     also drives the popup against
+//       a running LinkServer on 127.0.0.1:<port>, with the same stdio line
+//       protocol as e2e.mjs (PAIR / PAIRS_DONE->GO / WAITPUSH->PUSHED).
+//       test/link_e2e_test.dart runs this when VAULETO_CHROME_E2E=1.
+//
+// Env: CHROME=/path/to/chrome (default google-chrome-stable);
+//      VAULETO_SHOTS=<dir> saves light/dark screenshots of each view.
+import { spawn, execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const extDir = resolve(dirname(fileURLToPath(import.meta.url)), '..');
+// argv[2]: "<port>" (127.0.0.1) or "<host>:<port>".
+const target = process.argv[2] ? (process.argv[2].includes(':') ? process.argv[2] : `127.0.0.1:${process.argv[2]}`) : null;
+const port = target;
+const chromeBin = process.env.CHROME || 'google-chrome-stable';
+const profile = mkdtempSync(join(tmpdir(), 'vauleto-chrome-'));
+const shotsDir = process.env.VAULETO_SHOTS || null;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const rl = createInterface({ input: process.stdin });
+const lines = [];
+const lineWaiters = [];
+rl.on('line', (l) => (lineWaiters.length ? lineWaiters.shift()(l) : lines.push(l)));
+const nextLine = () => new Promise((r) => (lines.length ? r(lines.shift()) : lineWaiters.push(r)));
+
+const chrome = spawn(chromeBin, [
+  '--headless=new', '--remote-debugging-pipe', '--enable-unsafe-extension-debugging',
+  `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-gpu',
+  '--window-size=420,700', 'about:blank',
+], { stdio: ['ignore', 'ignore', 'pipe', 'pipe', 'pipe'] });
+chrome.stderr.on('data', () => {});
+const toChrome = chrome.stdio[3];
+const fromChrome = chrome.stdio[4];
+
+let nextId = 1;
+const pending = new Map();
+const listeners = [];
+let buf = Buffer.alloc(0);
+fromChrome.on('data', (d) => {
+  buf = Buffer.concat([buf, d]);
+  let i;
+  while ((i = buf.indexOf(0)) >= 0) {
+    const msg = JSON.parse(buf.subarray(0, i).toString('utf8'));
+    buf = buf.subarray(i + 1);
+    if (msg.id && pending.has(msg.id)) {
+      const p = pending.get(msg.id);
+      pending.delete(msg.id);
+      msg.error ? p.reject(new Error(`${p.method}: ${JSON.stringify(msg.error)}`)) : p.resolve(msg.result);
+    } else {
+      for (const l of listeners) l(msg);
+    }
+  }
+});
+function send(method, params = {}, sessionId) {
+  const id = nextId++;
+  toChrome.write(JSON.stringify({ id, method, params, ...(sessionId ? { sessionId } : {}) }) + '\0');
+  return new Promise((res, rej) => pending.set(id, { resolve: res, reject: rej, method }));
+}
+
+const problems = [];
+const logs = [];
+listeners.push((m) => {
+  if (m.method === 'Runtime.exceptionThrown') problems.push(`exception: ${m.params.exceptionDetails.exception?.description || m.params.exceptionDetails.text}`);
+  if (m.method === 'Runtime.consoleAPICalled') {
+    const text = m.params.args.map((a) => a.value ?? a.description).join(' ');
+    logs.push(`${m.params.type}: ${text}`);
+    if (m.params.type === 'error') problems.push(`console.error: ${text}`);
+  }
+  if (m.method === 'Log.entryAdded') {
+    logs.push(`log ${m.params.entry.level}: ${m.params.entry.text}`);
+    if (m.params.entry.level === 'error') problems.push(`log: ${m.params.entry.text}`);
+  }
+});
+
+let step = 'start';
+function ok(msg) { console.log(`  ok  ${msg}`); }
+function assert(c, msg) { if (!c) throw new Error(`assertion failed: ${msg}`); ok(msg); }
+
+async function main() {
+  step = 'load extension';
+  const { id } = await send('Extensions.loadUnpacked', { path: extDir });
+  assert(/^[a-p]{32}$/.test(id), `Chrome loaded the unpacked extension (id ${id})`);
+
+  step = 'open popup';
+  const { targetId } = await send('Target.createTarget', { url: `chrome-extension://${id}/popup.html` });
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const s = (method, params) => send(method, params, sessionId);
+  await s('Runtime.enable');
+  await s('Log.enable');
+  await s('Page.enable');
+  await s('Page.reload'); // capture console output from the start
+  await sleep(1500);
+  globalThis.snap = async (name) => {
+    if (!shotsDir) return;
+    for (const scheme of ['light', 'dark']) {
+      await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await sleep(150);
+      const shot = await s('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 340, height: 560, scale: 1 } });
+      writeFileSync(join(shotsDir, `${name}-${scheme}.png`), Buffer.from(shot.data, 'base64'));
+    }
+    await s('Emulation.setEmulatedMedia', { features: [] });
+  };
+  const evaluate = async (expr) => (await s('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result.value;
+  const waitFor = async (expr, ms = 10000) => {
+    for (let t = 0; t < ms; t += 100) {
+      if (await evaluate(expr)) return true;
+      await sleep(100);
+    }
+    throw new Error(`timed out waiting for ${expr}`);
+  };
+
+  assert((await evaluate('document.querySelector("main").innerText')).includes('Copy from your phone'), 'popup shows the welcome view');
+  assert(await evaluate('typeof chrome.storage.local.get === "function"'), 'storage API available');
+  await snap('1-welcome');
+
+  step = 'pair';
+  await evaluate('document.querySelector("button.primary").click()');
+  await waitFor('!!document.querySelector(".qr-card svg path")');
+  ok('QR code rendered');
+  await snap('2-pairing');
+  const stored = await evaluate('chrome.storage.local.get("pairing").then(r => r.pairing && { state: r.pairing.state, kty: r.pairing.extPrivJwk.kty, crv: r.pairing.extPrivJwk.crv, name: r.pairing.name })');
+  assert(stored && stored.state === 'pending' && stored.crv === 'X25519', `pairing stored (${JSON.stringify(stored)})`);
+
+  const rect = await evaluate('(() => { const r = document.querySelector(".qr-card").getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; })()');
+  const shot = await s('Page.captureScreenshot', { format: 'png', clip: { x: rect.x - 20, y: rect.y - 20, width: rect.w + 40, height: rect.h + 40, scale: 2 } });
+  const png = join(profile, 'qr.png');
+  writeFileSync(png, Buffer.from(shot.data, 'base64'));
+  const qrText = execFileSync('zbarimg', ['--raw', '-q', png]).toString('utf8').trim();
+  assert(qrText.startsWith('vauleto-pair:1:'), 'QR from the real popup decodes with zbarimg');
+
+  if (port !== null) await drive(evaluate, waitFor, qrText);
+
+  await sleep(300);
+  if (problems.length) throw new Error(`console problems:\n${problems.join('\n')}`);
+  ok('no console errors or exceptions');
+  console.log('CHROME PASS');
+}
+
+async function drive(evaluate, waitFor, qrText) {
+  step = 'connect from popup';
+  console.log(`PAIR ${qrText}`);
+  console.log('PAIRS_DONE');
+  assert((await nextLine()) === 'GO', 'phone stored the pairing');
+  await evaluate(`(() => { const i = document.querySelector('input[type=text]'); i.value = '${target}';
+    i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter' })); })()`);
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  assert((await evaluate('document.getElementById("status").innerText')).startsWith('Connected to'), 'popup connected and listed documents');
+  const titles = await evaluate('[...document.querySelectorAll(".doc-title")].map(e => e.textContent)');
+  assert(titles.includes('Passport'), `documents shown: ${titles.join(', ')}`);
+  await snap('3-docs');
+
+  step = 'search and copy';
+  await evaluate(`(() => { const s = document.querySelector('input[type=search]'); s.value = 'asha'; s.dispatchEvent(new Event('input')); })()`);
+  assert((await evaluate('document.querySelectorAll("li.doc").length')) === 1, 'search filters by person');
+  assert(await evaluate('document.querySelectorAll(".field").length === 4'), 'single match expands to its fields');
+  await evaluate('document.querySelector(".field").click()');
+  await waitFor('!document.getElementById("toast").hidden');
+  const toastText = await evaluate('document.getElementById("toast").textContent');
+  assert(/^Copied Number|^Could not write/.test(toastText), `field fetched; toast: "${toastText}"`);
+
+  step = 'push';
+  await evaluate('document.getElementById("toast").hidden = true');
+  console.log('WAITPUSH');
+  assert((await nextLine()) === 'PUSHED', 'phone pushed a value');
+  await sleep(300);
+  await snap('4-expanded-toast');
+  await waitFor('!document.getElementById("toast").hidden && document.getElementById("toast").textContent.includes("OTP")');
+  ok(`push shown: "${await evaluate('document.getElementById("toast").textContent')}"`);
+  const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
+  assert(!leaked.includes('P1234567') && !leaked.includes('424242'), 'no values in extension storage');
+}
+
+const timer = setTimeout(() => { console.log(`CHROME FAIL timeout at step ${step}`); cleanup(1); }, 90000);
+function cleanup(code) {
+  clearTimeout(timer);
+  try { chrome.kill('SIGKILL'); } catch { /* ignore */ }
+  try { rmSync(profile, { recursive: true, force: true }); } catch { /* ignore */ }
+  rl.close();
+  process.exit(code);
+}
+chrome.on('error', (e) => { console.log(`CHROME SKIP cannot start ${chromeBin}: ${e.message}`); cleanup(2); });
+main().then(() => cleanup(0), (e) => {
+  console.log(`CHROME FAIL at step ${step}: ${e.message}`);
+  if (logs.length) console.log(logs.join('\n'));
+  cleanup(1);
+});

@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Builds store packages of the extension: dist/vauleto-link-<version>-chrome.zip
+# and dist/vauleto-link-<version>-firefox.zip. The code is identical (one
+# manifest serves both browsers); only the file name differs. Tests, docs and
+# this script are left out.
+set -euo pipefail
+cd "$(dirname "$0")"
+version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' manifest.json | head -n1)
+mkdir -p dist
+files=(manifest.json popup.html popup.css popup.js src/protocol.js src/qr.js icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png)
+for f in "${files[@]}"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
+for target in chrome firefox; do
+  out="dist/vauleto-link-${version}-${target}.zip"
+  rm -f "$out"
+  # -X: no extra file attributes, so builds are reproducible apart from mtimes.
+  zip -q -X "$out" "${files[@]}"
+  echo "built $out"
+done

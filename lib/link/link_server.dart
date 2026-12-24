@@ -1,0 +1,566 @@
+// Vauleto Link: WebSocket server on the phone. Protocol: extension/PROTOCOL.md.
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:cryptography/cryptography.dart' show SimpleKeyPair;
+import 'package:flutter/foundation.dart';
+
+import 'link_crypto.dart';
+import 'link_data.dart';
+import 'link_pairing.dart';
+
+/// A browser that completed the handshake and was approved.
+class LinkConnection {
+  final int sessionId;
+  final String browserId;
+  final String name;
+  final DateTime since;
+  const LinkConnection(this.sessionId, this.browserId, this.name, this.since);
+}
+
+/// A verified browser waiting for the user to allow it on the phone.
+class LinkApprovalRequest {
+  LinkApprovalRequest(this.browserId, this.name);
+  final String browserId;
+  final String name;
+  final Completer<bool> _done = Completer<bool>();
+  bool _remember = false;
+
+  bool get isAnswered => _done.isCompleted;
+
+  /// [rememberUntilLock]: don't ask again for this browser until the link
+  /// stops (vault lock or switched off).
+  void allow({bool rememberUntilLock = false}) {
+    if (_done.isCompleted) return;
+    _remember = rememberUntilLock;
+    _done.complete(true);
+  }
+
+  void deny() {
+    if (!_done.isCompleted) _done.complete(false);
+  }
+}
+
+sealed class LinkEvent {
+  const LinkEvent();
+}
+
+class LinkConnectedEvent extends LinkEvent {
+  final String name;
+  const LinkConnectedEvent(this.name);
+}
+
+class LinkDisconnectedEvent extends LinkEvent {
+  final String name;
+  const LinkDisconnectedEvent(this.name);
+}
+
+/// A field value was sent to a browser at its request.
+class LinkValueSentEvent extends LinkEvent {
+  final String browserName;
+  final String label;
+  const LinkValueSentEvent(this.browserName, this.label);
+}
+
+/// A connection attempt failed or was refused ([reason] is a protocol code).
+class LinkRejectedEvent extends LinkEvent {
+  final String reason;
+  final String? name;
+  const LinkRejectedEvent(this.reason, [this.name]);
+}
+
+class LinkServerInfo {
+  final int port;
+
+  /// "host:port" strings to type into the browser, best first.
+  final List<String> addresses;
+  const LinkServerInfo(this.port, this.addresses);
+}
+
+/// Simple token bucket.
+class _Bucket {
+  _Bucket(this.capacity, this.refill) : _tokens = capacity.toDouble();
+  final int capacity;
+  final Duration refill; // time per token
+  double _tokens;
+  DateTime _last = DateTime.now();
+
+  bool take() {
+    final now = DateTime.now();
+    _tokens = (_tokens + now.difference(_last).inMicroseconds / refill.inMicroseconds)
+        .clamp(0, capacity.toDouble());
+    _last = now;
+    if (_tokens < 1) return false;
+    _tokens -= 1;
+    return true;
+  }
+}
+
+class LinkServer {
+  LinkServer({PairingStore? store}) : store = store ?? SecurePairingStore();
+
+  /// The app's server.
+  static final LinkServer instance = LinkServer();
+
+  PairingStore store;
+
+  /// Shown to the browser once connected.
+  String phoneName = 'Vauleto';
+
+  /// Decides approvals instead of the UI (tests). Null: ask the user through
+  /// [approvals].
+  Future<bool> Function(LinkApprovalRequest request)? approvalHook;
+
+  Duration approvalTimeout = const Duration(seconds: 60);
+  Duration handshakeTimeout = const Duration(seconds: 15);
+  int maxSessions = 4;
+  int getBurst = 10;
+  Duration getRefill = const Duration(seconds: 3);
+  int requestBurst = 30;
+  Duration requestRefill = const Duration(milliseconds: 500);
+
+  /// Non-null while listening.
+  final ValueNotifier<LinkServerInfo?> info = ValueNotifier(null);
+
+  /// Approved, connected browsers.
+  final ValueNotifier<List<LinkConnection>> connections = ValueNotifier(const []);
+
+  /// Connections waiting for Allow / Deny.
+  final ValueNotifier<List<LinkApprovalRequest>> approvals = ValueNotifier(const []);
+
+  final StreamController<LinkEvent> _events = StreamController<LinkEvent>.broadcast();
+  Stream<LinkEvent> get events => _events.stream;
+
+  HttpServer? _http;
+  LinkDataSource? _source;
+  Timer? _watch;
+  final Set<_Session> _sessions = {};
+  final Set<String> _trusted = {};
+  int _nextSessionId = 1;
+  Future<void>? _starting;
+
+  bool get isRunning => _http != null;
+  bool get isConnected => connections.value.isNotEmpty;
+
+  /// Starts listening (no-op when already running). Tries [port] and the next
+  /// four, then any free port. Stops by itself once [source] becomes
+  /// unavailable (vault locked).
+  Future<LinkServerInfo> start(
+    LinkDataSource source, {
+    int port = linkDefaultPort,
+    InternetAddress? bindAddress,
+  }) async {
+    _source = source;
+    if (_starting != null) await _starting;
+    if (_http != null) return info.value!;
+    final c = Completer<void>();
+    _starting = c.future;
+    try {
+      final address = bindAddress ?? InternetAddress.anyIPv4;
+      HttpServer? server;
+      for (final p in [if (port != 0) ...[port, port + 1, port + 2, port + 3, port + 4], 0]) {
+        try {
+          server = await HttpServer.bind(address, p);
+          break;
+        } on SocketException {
+          continue;
+        }
+      }
+      if (server == null) throw const SocketException('No free port');
+      server.idleTimeout = const Duration(seconds: 30);
+      _http = server;
+      server.listen(_onRequest, onError: (_) {});
+      _watch = Timer.periodic(const Duration(seconds: 2), (_) {
+        if (!(_source?.isAvailable ?? false)) stop();
+      });
+      final addresses = address.isLoopback
+          ? ['${address.address}:${server.port}']
+          : [for (final a in await lanAddresses()) '$a:${server.port}'];
+      info.value = LinkServerInfo(server.port, addresses);
+      return info.value!;
+    } finally {
+      _starting = null;
+      c.complete();
+    }
+  }
+
+  /// Refreshes the shown addresses (e.g. after joining another Wi-Fi).
+  Future<void> refreshAddresses() async {
+    final cur = info.value;
+    if (cur == null || _http == null || _http!.address.isLoopback) return;
+    info.value = LinkServerInfo(cur.port, [for (final a in await lanAddresses()) '$a:${cur.port}']);
+  }
+
+  /// Closes every connection and stops listening. Safe to call any time
+  /// (e.g. from VaultNotifier.lockVault).
+  Future<void> stop() async {
+    _watch?.cancel();
+    _watch = null;
+    final server = _http;
+    _http = null;
+    _source = null;
+    _trusted.clear();
+    for (final a in approvals.value) {
+      a.deny();
+    }
+    approvals.value = const [];
+    for (final s in _sessions.toList()) {
+      s.close(1001);
+    }
+    _sessions.clear();
+    connections.value = const [];
+    info.value = null;
+    await server?.close(force: true);
+  }
+
+  /// Sends a value to every connected browser (it copies it there). Returns
+  /// whether at least one browser received it.
+  Future<bool> pushValue(String label, String value) async {
+    var sent = false;
+    for (final s in _sessions.toList()) {
+      if (s.isReady && await s.sendMessage({'type': 'push', 'label': label, 'value': value})) {
+        sent = true;
+      }
+    }
+    return sent;
+  }
+
+  /// Drops one connected browser.
+  void disconnect(int sessionId) {
+    for (final s in _sessions.toList()) {
+      if (s.id == sessionId) s.close(1000);
+    }
+  }
+
+  /// Private IPv4 addresses of this device, Wi-Fi / hotspot first.
+  static Future<List<String>> lanAddresses() async {
+    List<NetworkInterface> ifaces;
+    try {
+      ifaces = await NetworkInterface.list(includeLoopback: false, type: InternetAddressType.IPv4);
+    } catch (_) {
+      return const [];
+    }
+    bool isPrivate(InternetAddress a) {
+      final b = a.rawAddress;
+      return b[0] == 10 ||
+          (b[0] == 172 && b[1] >= 16 && b[1] <= 31) ||
+          (b[0] == 192 && b[1] == 168);
+    }
+
+    int rank(NetworkInterface i) {
+      final n = i.name.toLowerCase();
+      if (n.startsWith('wlan') || n.startsWith('ap') || n.startsWith('swlan')) return 0;
+      if (n.startsWith('eth') || n.startsWith('en') || n.startsWith('rndis') || n.startsWith('usb')) return 1;
+      if (n.startsWith('rmnet') || n.startsWith('ccmni') || n.startsWith('tun')) return 3;
+      return 2;
+    }
+
+    final sorted = ifaces.toList()..sort((a, b) => rank(a).compareTo(rank(b)));
+    return [
+      for (final i in sorted)
+        for (final a in i.addresses)
+          if (isPrivate(a) && rank(i) < 3) a.address,
+    ];
+  }
+
+  // ------------------------------------------------------------ internals --
+
+  static bool _originAllowed(String? origin) {
+    if (origin == null || origin.isEmpty || origin == 'null') return true;
+    return origin.startsWith('chrome-extension://') ||
+        origin.startsWith('moz-extension://') ||
+        origin.startsWith('safari-web-extension://');
+  }
+
+  Future<void> _onRequest(HttpRequest req) async {
+    try {
+      if (req.uri.path != '/v1' ||
+          !WebSocketTransformer.isUpgradeRequest(req) ||
+          !_originAllowed(req.headers.value('origin'))) {
+        req.response.statusCode = HttpStatus.forbidden;
+        await req.response.close();
+        return;
+      }
+      if (_sessions.length >= maxSessions) {
+        req.response.statusCode = HttpStatus.serviceUnavailable;
+        await req.response.close();
+        return;
+      }
+      // No compression: compressing secrets next to attacker-influenced data
+      // can leak them through sizes.
+      final ws = await WebSocketTransformer.upgrade(req, compression: CompressionOptions.compressionOff);
+      if (_http == null) {
+        await ws.close(1001);
+        return;
+      }
+      final s = _Session(this, _nextSessionId++, ws);
+      _sessions.add(s);
+      s.start();
+    } catch (_) {
+      // Bad request or the client went away.
+    }
+  }
+
+  void _emit(LinkEvent e) {
+    if (!_events.isClosed) _events.add(e);
+  }
+
+  void _sessionReady(_Session s) {
+    connections.value = [
+      ...connections.value,
+      LinkConnection(s.id, s.browser!.id, s.browser!.name, DateTime.now()),
+    ];
+    _emit(LinkConnectedEvent(s.browser!.name));
+  }
+
+  void _sessionClosed(_Session s) {
+    _sessions.remove(s);
+    if (connections.value.any((c) => c.sessionId == s.id)) {
+      connections.value = connections.value.where((c) => c.sessionId != s.id).toList();
+      _emit(LinkDisconnectedEvent(s.browser?.name ?? 'Browser'));
+    }
+  }
+
+  Future<bool> _approve(PairedBrowser b, void Function(LinkApprovalRequest) created) async {
+    if (_trusted.contains(b.id)) return true;
+    final req = LinkApprovalRequest(b.id, b.name);
+    created(req);
+    final hook = approvalHook;
+    if (hook != null) return hook(req);
+    approvals.value = [...approvals.value, req];
+    try {
+      final ok = await req._done.future.timeout(approvalTimeout, onTimeout: () => false);
+      if (ok && req._remember && _http != null) _trusted.add(b.id);
+      return ok;
+    } finally {
+      approvals.value = approvals.value.where((r) => r != req).toList();
+    }
+  }
+}
+
+enum _State { hello, confirm, approval, ready, closed }
+
+class _Session {
+  _Session(this.server, this.id, this.ws);
+
+  final LinkServer server;
+  final int id;
+  final WebSocket ws;
+  _State _state = _State.hello;
+  PairedBrowser? browser;
+  FrameCipher? _cipher;
+  Uint8List? _transcript;
+  LinkSessionKeys? _keys;
+  Timer? _deadline;
+  Future<void> _chain = Future.value();
+  Future<void> _sendChain = Future.value();
+  late final _Bucket _gets = _Bucket(server.getBurst, server.getRefill);
+  late final _Bucket _requests = _Bucket(server.requestBurst, server.requestRefill);
+  LinkApprovalRequest? _pendingApproval;
+
+  bool get isReady => _state == _State.ready;
+
+  void start() {
+    _deadline = Timer(server.handshakeTimeout, () => _fail('timeout'));
+    ws.listen(
+      (data) => _chain = _chain.then((_) => _onData(data)).catchError((Object e) {
+        _fail(e is LinkProtocolException ? e.code : 'protocol');
+      }),
+      onDone: () => close(ws.closeCode ?? 1000),
+      onError: (_) => close(1011),
+      cancelOnError: true,
+    );
+  }
+
+  void _sendPlainError(String code) {
+    try {
+      ws.add(jsonEncode({'t': 'error', 'code': code}));
+    } catch (_) {}
+  }
+
+  void _fail(String code, {bool tellPeer = true}) {
+    if (_state == _State.closed) return;
+    if (tellPeer && _state.index <= _State.confirm.index) _sendPlainError(code);
+    server._emit(LinkRejectedEvent(code, browser?.name));
+    close(1008);
+  }
+
+  void close(int code) {
+    if (_state == _State.closed) return;
+    _state = _State.closed;
+    _deadline?.cancel();
+    _pendingApproval?.deny();
+    try {
+      ws.close(code);
+    } catch (_) {}
+    server._sessionClosed(this);
+  }
+
+  Future<bool> sendMessage(Map<String, Object?> m) {
+    final cipher = _cipher;
+    if (cipher == null || _state == _State.closed) return Future.value(false);
+    final done = Completer<bool>();
+    _sendChain = _sendChain.then((_) async {
+      try {
+        final frame = await cipher.seal(m);
+        if (_state == _State.closed) return done.complete(false);
+        ws.add(frame);
+        done.complete(true);
+      } catch (_) {
+        done.complete(false);
+      }
+    });
+    return done.future;
+  }
+
+  Map<String, Object?> _parseText(Object? data) {
+    if (data is! String || data.length > 4096) {
+      throw const LinkProtocolException('protocol', 'expected text');
+    }
+    final Object? m;
+    try {
+      m = jsonDecode(data);
+    } on FormatException {
+      throw const LinkProtocolException('protocol', 'bad json');
+    }
+    if (m is! Map<String, Object?>) throw const LinkProtocolException('protocol', 'bad json');
+    return m;
+  }
+
+  Future<void> _onData(Object? data) async {
+    switch (_state) {
+      case _State.hello:
+        await _onHello(_parseText(data));
+      case _State.confirm:
+        await _onConfirm(_parseText(data));
+      case _State.approval:
+        throw const LinkProtocolException('protocol', 'message before approval');
+      case _State.ready:
+        if (data is! List<int> || data.length > 64 * 1024) {
+          throw const LinkProtocolException('protocol', 'expected binary frame');
+        }
+        await _onRequest(await _cipher!.open(data));
+      case _State.closed:
+        return;
+    }
+  }
+
+  Future<void> _onHello(Map<String, Object?> m) async {
+    if (m['t'] != 'hello') throw const LinkProtocolException('protocol', 'expected hello');
+    if (m['v'] != linkProtocolVersion) throw const LinkProtocolException('version');
+    final extLong = b64uDecode(m['id'], linkKeyLength);
+    final extEph = b64uDecode(m['e'], linkKeyLength);
+    final extNonce = b64uDecode(m['n'], linkNonceLength);
+    final b = await server.store.find(b64uEncode(extLong));
+    if (b == null) throw const LinkProtocolException('unknown_browser');
+    browser = b;
+    final SimpleKeyPair eph = await newX25519KeyPair();
+    final ephPub = await x25519PublicBytes(eph);
+    final phoneNonce = linkRandomBytes(linkNonceLength);
+    final dh1 = await x25519(eph, extEph);
+    final dh2 = await x25519(eph, extLong);
+    final t = buildTranscript(
+      extLong: extLong,
+      extEph: extEph,
+      extNonce: extNonce,
+      phoneEph: ephPub,
+      phoneNonce: phoneNonce,
+    );
+    final keys = await deriveSessionKeys(dh1, dh2, b64uDecode(b.secret, linkKeyLength), t);
+    _keys = keys;
+    _transcript = t;
+    if (_state == _State.closed) return;
+    _state = _State.confirm;
+    ws.add(jsonEncode({
+      't': 'hello2',
+      'e': b64uEncode(ephPub),
+      'n': b64uEncode(phoneNonce),
+      'c': b64uEncode(await confirmPhone(keys, t)),
+    }));
+  }
+
+  Future<void> _onConfirm(Map<String, Object?> m) async {
+    if (m['t'] != 'confirm') throw const LinkProtocolException('protocol', 'expected confirm');
+    final got = b64uDecode(m['c'], 32);
+    final want = await confirmExt(_keys!, _transcript!);
+    if (!constantTimeEquals(got, want)) throw const LinkProtocolException('bad_confirm');
+    _cipher = FrameCipher(sendKey: _keys!.p2e, recvKey: _keys!.e2p);
+    _keys = null;
+    _transcript = null;
+    _deadline?.cancel();
+    _state = _State.approval;
+    await sendMessage({'type': 'pending'});
+    unawaited(_awaitApproval());
+  }
+
+  Future<void> _awaitApproval() async {
+    final b = browser!;
+    final bool ok;
+    try {
+      ok = await server._approve(b, (r) => _pendingApproval = r);
+    } catch (_) {
+      return _fail('denied');
+    }
+    _pendingApproval = null;
+    if (_state != _State.approval) return;
+    if (!ok) {
+      server._emit(LinkRejectedEvent('denied', b.name));
+      await sendMessage({'type': 'error', 'code': 'denied'});
+      await _sendChain;
+      close(1008);
+      return;
+    }
+    _state = _State.ready;
+    unawaited(server.store.touch(b.id).catchError((_) {}));
+    await sendMessage({'type': 'ready', 'phone': server.phoneName, 'v': linkProtocolVersion});
+    server._sessionReady(this);
+  }
+
+  Future<void> _reply(Object? rid, Map<String, Object?> body) => sendMessage({...body, 'rid': rid});
+
+  Future<void> _onRequest(Map<String, Object?> m) async {
+    final rid = m['rid'];
+    if (rid is! int) throw const LinkProtocolException('protocol', 'missing rid');
+    if (!_requests.take()) {
+      await _reply(rid, {'type': 'error', 'code': 'rate_limited'});
+      return;
+    }
+    final source = server._source;
+    if (source == null || !source.isAvailable) {
+      await _reply(rid, {'type': 'error', 'code': 'locked'});
+      unawaited(server.stop());
+      return;
+    }
+    switch (m['type']) {
+      case 'ping':
+        await _reply(rid, {'type': 'pong'});
+      case 'list':
+        await _reply(rid, {
+          'type': 'list',
+          'docs': [for (final d in source.listDocs()) d.toJson()],
+        });
+      case 'get':
+        final docId = m['id'], path = m['path'];
+        if (docId is! String || path is! String || docId.length > 256 || path.length > 2048) {
+          await _reply(rid, {'type': 'error', 'code': 'bad_request'});
+          return;
+        }
+        if (!_gets.take()) {
+          await _reply(rid, {'type': 'error', 'code': 'rate_limited'});
+          return;
+        }
+        final v = source.value(docId, path);
+        if (v == null) {
+          await _reply(rid, {'type': 'error', 'code': 'not_found'});
+          return;
+        }
+        await _reply(rid, {'type': 'value', 'label': v.label, 'value': v.value});
+        server._emit(LinkValueSentEvent(browser!.name, v.label));
+      case 'bye':
+        close(1000);
+      default:
+        await _reply(rid, {'type': 'error', 'code': 'unsupported'});
+    }
+  }
+}

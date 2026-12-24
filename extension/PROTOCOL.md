@@ -1,0 +1,176 @@
+# Vauleto Link protocol, version 1
+
+Vauleto Link lets a browser extension copy fields from the Vauleto app on a
+phone in the same local network. There is no server, account or cloud: the
+phone listens on the LAN and the extension connects to it directly.
+
+Implementations:
+
+- Browser: `extension/src/protocol.js` (WebCrypto + WebSocket), used by the popup
+  and by the Node tests.
+- Phone: `lib/link/link_crypto.dart` and `lib/link/link_server.dart`
+  (`package:cryptography`, `dart:io`).
+
+Notation: `b64u` is base64url without padding (strict alphabet; wrong lengths
+are rejected). `||` is concatenation. All keys and nonces are 32 bytes.
+
+## 1. Pairing (once per browser)
+
+1. The extension generates a long-term X25519 key pair (`extLong`) and a
+   random 32-byte pairing secret `S`. Both are kept in `storage.local`
+   (private key as JWK). The record holds no vault data.
+2. It shows a QR code (byte mode, error correction M) containing
+
+   ```
+   vauleto-pair:1:<b64u extLong public>:<b64u S>:<percent-encoded browser name>
+   ```
+
+   (about 120 bytes, a version 8 QR code).
+3. The phone scans it (camera or a picture, decoded on device by ML Kit), asks
+   "Pair with <name>?" and stores `{id = b64u extLong public, secret = S, name,
+   created}` in Android Keystore-backed secure storage. Pairing the same key
+   again replaces the old record; at most 10 browsers are kept.
+
+The phone has no long-term key. It proves itself by knowing `S`; the browser
+proves itself by knowing `S` and the `extLong` private key.
+
+## 2. Transport
+
+The phone runs a WebSocket server (`dart:io`) only while the vault is unlocked
+and the user has switched Browser link on. It binds all IPv4 interfaces on
+port 47123 (or 47124..47127, else any free port) and shows its private LAN
+addresses (`10/8`, `172.16/12`, `192.168/16`, Wi-Fi and hotspot first) as
+`host:port`. The extension connects to `ws://host:port/v1`.
+
+The server refuses (HTTP 403) any other path and any `Origin` other than
+`chrome-extension://`, `moz-extension://` or `safari-web-extension://` (or no
+Origin), so ordinary web pages cannot talk to it. At most 4 sockets are open
+at once. Per-message compression is off (compression next to secrets can leak
+them through sizes). Plain `ws://` is deliberate: browsers do not accept
+self-signed certificates for `wss://`, and all security comes from the
+handshake below.
+
+## 3. Handshake
+
+Messages 1-3 are JSON text frames.
+
+```
+ext -> phone  {"t":"hello","v":1,"id":b64u(extLong.pub),"e":b64u(eExt.pub),"n":b64u(Ne)}
+phone -> ext  {"t":"hello2","e":b64u(ePhone.pub),"n":b64u(Np),"c":b64u(confirmPhone)}
+ext -> phone  {"t":"confirm","c":b64u(confirmExt)}
+```
+
+- `eExt`, `ePhone` are fresh X25519 key pairs; `Ne`, `Np` 32 random bytes.
+- The phone looks up `id`; unknown keys get `{"t":"error","code":"unknown_browser"}`.
+- Both sides compute
+
+  ```
+  dh1 = X25519(eExt, ePhone)            // forward secrecy
+  dh2 = X25519(extLong, ePhone)         // authenticates the browser key
+  T   = "vauleto-link v1" || 0x00 || extLong.pub || eExt.pub || Ne || ePhone.pub || Np
+  OKM = HKDF-SHA256(ikm = dh1 || dh2, salt = S, info = T, length = 128)
+  kE2P = OKM[0..32]   kP2E = OKM[32..64]   macExt = OKM[64..96]   macPhone = OKM[96..128]
+  confirmPhone = HMAC-SHA256(macPhone, "phone" || T)
+  confirmExt   = HMAC-SHA256(macExt,   "ext"   || T)
+  ```
+
+  An all-zero X25519 output (low-order point) aborts the handshake.
+- The extension checks `confirmPhone` (constant time) before sending anything
+  else; mismatch → `phone_auth_failed`, close. The phone checks `confirmExt`;
+  mismatch → `{"t":"error","code":"bad_confirm"}`, close.
+- From here on every frame is an encrypted binary frame (section 4). The phone
+  sends `{"type":"pending"}`, then asks the user: "<name> wants to connect"
+  (Allow / Deny, optionally "Don't ask again until Vauleto locks"). No answer
+  within 60 s counts as Deny. Then it sends `{"type":"ready","phone":"Vauleto","v":1}`
+  or `{"type":"error","code":"denied"}` and closes. The browser may send
+  nothing before `ready`; anything it sends earlier closes the connection.
+- The handshake must finish within 15 s of connecting (approval excluded).
+
+## 4. Encrypted frames
+
+```
+frame = counter (8 bytes, big-endian) || AES-256-GCM(key, nonce, plaintext, aad) (ciphertext || 16-byte tag)
+nonce = 0x00000000 || counter
+aad   = counter (the 8 header bytes)
+```
+
+The extension encrypts with `kE2P`, the phone with `kP2E`. Each direction's
+counter starts at 0 and increases by one per frame; the receiver accepts only
+the exact next counter. Replays, drops, reordering, reflection of a frame back
+to its sender, tampering or a decryption failure close the connection. The
+plaintext is a UTF-8 JSON object with a string `type`. The phone accepts
+frames up to 64 KiB.
+
+## 5. Messages
+
+Requests carry an integer `rid`; replies echo it.
+
+| Direction | Message | Reply |
+|---|---|---|
+| ext → phone | `{"type":"list","rid":1}` | `{"type":"list","rid":1,"docs":[Doc…]}` |
+| ext → phone | `{"type":"get","rid":2,"id":"…","path":"…"}` | `{"type":"value","rid":2,"label":"Number","value":"P1234567"}` |
+| ext → phone | `{"type":"ping","rid":3}` | `{"type":"pong","rid":3}` |
+| ext → phone | `{"type":"bye","rid":4}` | (phone closes) |
+| phone → ext | `{"type":"push","label":"…","value":"…"}` | none |
+| either | `{"type":"error","rid":n,"code":"…"}` | |
+
+`Doc = {"id","title","person"?,"tags":[…],"primary"?: path,"fields":[{"path","label"}]}`.
+The list never contains values. `path` is the field's full label in the vault
+(`"Passport > Number"`, `"Passport > Emails [2]"`, or the title for a
+single-value document) and is unique within a document. `primary` is the
+field the app shows on the document card (usually the document number).
+
+Error codes: `unknown_browser`, `bad_confirm`, `denied`, `version`,
+`protocol`, `timeout` (handshake); `not_found`, `bad_request`,
+`rate_limited`, `locked`, `unsupported` (requests). The browser adds
+`unreachable`, `phone_auth_failed`, `closed`, `replay`, `address`.
+
+Limits: 30 requests burst then 2/s; `get` 10 burst then one per 3 s (per
+connection). When the vault locks the server answers `locked` and stops; it
+also stops within 2 s of locking on its own, and when the user switches it off.
+
+## 6. Security properties
+
+- **Confidentiality and integrity on the LAN.** Everything after the
+  handshake is AES-256-GCM with per-direction keys from a fresh ephemeral
+  exchange: passive observers learn only sizes and timing (document count and
+  title/label lengths, value lengths).
+- **Mutual authentication.** Only a browser holding both the `extLong` private
+  key and `S` can produce `confirmExt`; only a phone holding `S` for that key
+  can produce `confirmPhone`. A man in the middle without `S` cannot derive the
+  keys (both DH results and `S` go into HKDF, together with a transcript of all
+  public values and nonces).
+- **QR leak.** The QR shows `extLong` public and `S`, not the private key.
+  Someone who photographs it cannot connect as that browser, but could
+  pretend to be the phone to that browser (show fake documents, push values
+  into its clipboard). Keep the code private; unpair and pair again if it
+  leaks.
+- **User in the loop.** Each connection needs Allow on the unlocked phone,
+  so a stolen extension profile (key + `S` in `storage.local`) still cannot
+  read the vault without the user approving on the phone.
+- **Forward secrecy.** Session keys come from ephemeral keys; recording the
+  traffic and later stealing `S` and `extLong` does not decrypt it (`dh1`
+  needs an ephemeral private key that is gone).
+- **Replay.** Fresh nonces from both sides make every session's keys unique;
+  strict counters reject replays within a session.
+- **Minimal exposure.** The list has no values; values travel only when
+  the user clicks a field (or pushes one from the phone). Gets are rate
+  limited. The phone shows a "Connected to <name>" pill and a snackbar for
+  every value sent.
+
+## 7. Limits
+
+- The phone's listening port is visible to the whole LAN (it refuses anyone
+  without a pairing, but can be probed or flooded). The server only runs while
+  the vault is unlocked and the link is on.
+- `ws://` from an extension page to a LAN address may be affected by future
+  browser "local network access" rules.
+- Values copied in the browser sit in the system clipboard (and any clipboard
+  history/manager). The popup clears it after 30 s only while it stays open
+  and focused; the popup closes as soon as you click into a page.
+- `storage.local` is not encrypted at rest; anyone with access to the browser
+  profile gets the pairing (but still needs Allow on the phone).
+- The `hello` message shows the browser's public key in clear, so someone on
+  the LAN can tell the same browser connecting again (it reveals nothing else).
+- There is no revocation message: removing a browser on the phone makes its
+  next handshake fail with `unknown_browser`; open connections are closed.

@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'lifecycle/app_lifecycle_manager.dart';
+import 'link/link_overlay.dart';
 import 'providers/vault_provider.dart';
 import 'screens/backup_screen.dart';
 import 'services/app_settings.dart';
@@ -94,7 +95,7 @@ class KeyVaultApp extends ConsumerWidget {
             darkTheme: AppTheme.build(AppTheme.scheme(themeSettings.themeId, Brightness.dark, darkDynamic)),
             themeMode: themeSettings.mode,
             themeAnimationDuration: const Duration(milliseconds: 300),
-            builder: (context, child) => _SolidNavigationBar(child: child!),
+            builder: (context, child) => LinkOverlay(child: _SolidNavigationBar(child: child!)),
             home: const VaultHomeScreen(),
           ),
         );

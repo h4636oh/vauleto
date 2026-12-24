@@ -12,6 +12,7 @@ import '../widgets/vauleto_app_icon.dart';
 import '../widgets/motion.dart';
 import 'onboarding_guide_screen.dart';
 import 'backup_screen.dart';
+import 'link_screen.dart';
 
 /// Mihon-inspired flat settings: logo header, icon rows, sparse subtitles, group dividers.
 class SettingsScreen extends ConsumerStatefulWidget {
@@ -192,6 +193,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: () {
               VauletoMotion.selectionHaptic();
               VauletoMotion.push(context, const BackupScreen());
+            },
+          ),
+          _SettingsNavRow(
+            icon: LucideIcons.monitorSmartphone,
+            title: 'Browser link',
+            onTap: () {
+              VauletoMotion.selectionHaptic();
+              VauletoMotion.push(context, const LinkScreen());
             },
           ),
           _SettingsNavRow(

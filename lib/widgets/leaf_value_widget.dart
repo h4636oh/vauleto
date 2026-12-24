@@ -1,3 +1,5 @@
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../link/link_actions.dart';
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../security/native_bridge.dart';
@@ -39,7 +41,9 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
       ..clearSnackBars()
       ..showSnackBar(
         SnackBar(
-          content: Text('Copied ${_label.isEmpty ? 'text' : _label} · clears in 30 s'),
+          content: Text(
+            'Copied ${_label.isEmpty ? 'text' : _label} · clears in 30 s',
+          ),
           duration: const Duration(seconds: 2),
         ),
       );
@@ -68,6 +72,12 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                 title: const Text('Share field'),
                 onTap: () => Navigator.pop(ctx, 'share'),
               ),
+              if (canSendToComputer)
+                ListTile(
+                  leading: const Icon(LucideIcons.monitorUp),
+                  title: const Text('Send to computer'),
+                  onTap: () => Navigator.pop(ctx, 'computer'),
+                ),
               const SizedBox(height: 8),
             ],
           ),
@@ -76,14 +86,16 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
     );
     if (!mounted || selected == null) return;
     switch (selected) {
+      case 'computer':
+        await sendToComputer(context, label: _label, value: widget.value);
       case 'copy':
         await _copy();
       case 'share':
         final ok = await ShareService.shareFieldText(_label, widget.value);
         if (!ok && mounted) {
-          ScaffoldMessenger.of(context).showSnackBar(
-            const SnackBar(content: Text('Share failed')),
-          );
+          ScaffoldMessenger.of(
+            context,
+          ).showSnackBar(const SnackBar(content: Text('Share failed')));
         }
     }
   }
@@ -110,7 +122,9 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
             vertical: compact ? 8 : 12,
           ),
           decoration: BoxDecoration(
-            color: _copied ? cs.primaryContainer.withValues(alpha: 0.55) : cs.surfaceContainerLow,
+            color: _copied
+                ? cs.primaryContainer.withValues(alpha: 0.55)
+                : cs.surfaceContainerLow,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
               color: cs.outlineVariant.withValues(alpha: 0.35),
