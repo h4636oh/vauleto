@@ -1,8 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import '../models/vault_entry.dart';
-import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/app_settings.dart';
 import '../theme/app_theme.dart';
@@ -139,9 +137,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
-    final vaultState = ref.watch(vaultProvider);
     final themeSettings = ref.watch(themeProvider);
-    final notifier = ref.read(vaultProvider.notifier);
     final onSurface = colorScheme.onSurface;
     final muted = colorScheme.onSurfaceVariant;
 
@@ -163,12 +159,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'Theme',
             subtitle: themeChoices().firstWhere((c) => c.$1 == themeSettings.themeId, orElse: () => themeChoices().first).$2,
             onTap: () => _pickTheme(context),
-          ),
-          _SettingsNavRow(
-            icon: LucideIcons.arrowUpDown,
-            title: 'Sort documents',
-            subtitle: _sortLabel(vaultState.sortMode),
-            onTap: () => _pickSortMode(context, vaultState.sortMode, notifier),
           ),
           _SettingsNavRow(
             icon: LucideIcons.timer,
@@ -297,57 +287,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
       ),
     );
-  }
-
-  String _sortLabel(VaultSortMode mode) {
-    switch (mode) {
-      case VaultSortMode.recent:
-        return 'Recently updated';
-      case VaultSortMode.alphabetical:
-        return 'Name A–Z';
-      case VaultSortMode.favoritesFirst:
-        return 'Favorites first';
-      case VaultSortMode.expiringSoon:
-        return 'Expiring soon';
-    }
-  }
-
-  Future<void> _pickSortMode(
-    BuildContext context,
-    VaultSortMode current,
-    VaultNotifier notifier,
-  ) async {
-    final selected = await showModalBottomSheet<VaultSortMode>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const _SheetTitle('Sort documents'),
-            for (final mode in VaultSortMode.values)
-              ListTile(
-                leading: Icon(
-                  switch (mode) {
-                    VaultSortMode.recent => LucideIcons.clock,
-                    VaultSortMode.alphabetical => LucideIcons.aLargeSmall,
-                    VaultSortMode.favoritesFirst => LucideIcons.star,
-                    VaultSortMode.expiringSoon => LucideIcons.calendarClock,
-                  },
-                ),
-                title: Text(_sortLabel(mode)),
-                trailing: mode == current ? const Icon(LucideIcons.check) : null,
-                onTap: () => Navigator.pop(ctx, mode),
-              ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (selected != null) {
-      await notifier.setSortMode(selected);
-    }
   }
 
   Future<void> _pickLockTimeout(BuildContext context) async {

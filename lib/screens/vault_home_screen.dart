@@ -577,7 +577,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     );
   }
 
-  /// Filter & sort, beside Settings: a funnel with a small sort arrow, and a
+  /// Filter & sort, beside Settings: a funnel, with a
   /// dot while a filter is on. Hidden when there is nothing to filter.
   Widget _filterButton(VaultState state, ColorScheme cs) {
     if (state.entries.isEmpty) return const SizedBox.shrink();
@@ -590,7 +590,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         isLabelVisible: filtering,
         smallSize: 8,
         backgroundColor: cs.primary,
-        child: FilterSortIcon(color: filtering ? cs.primary : null),
+        child: Icon(LucideIcons.funnel, color: filtering ? cs.primary : null),
       ),
     );
   }
@@ -1477,29 +1477,6 @@ class _Notice extends StatelessWidget {
               ),
           ],
         ),
-      ),
-    );
-  }
-}
-
-/// A funnel with a small up/down arrow at its lower right: filter and sort
-/// in one glyph, at normal icon size.
-class FilterSortIcon extends StatelessWidget {
-  final Color? color;
-  const FilterSortIcon({super.key, this.color});
-
-  @override
-  Widget build(BuildContext context) {
-    final c = color ?? IconTheme.of(context).color;
-    return SizedBox(
-      width: 24,
-      height: 24,
-      child: Stack(
-        clipBehavior: Clip.none,
-        children: [
-          Positioned(left: 0, top: 0, child: Icon(LucideIcons.funnel, size: 19, color: c)),
-          Positioned(right: -2, bottom: -2, child: Icon(LucideIcons.arrowDownUp, size: 12, color: c)),
-        ],
       ),
     );
   }

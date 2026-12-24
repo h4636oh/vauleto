@@ -672,21 +672,7 @@ class MockFilterSort extends StatelessWidget {
               height: 40,
               decoration: BoxDecoration(color: cs.primaryContainer, shape: BoxShape.circle),
               child: Center(
-                child: SizedBox(
-                  width: 24,
-                  height: 24,
-                  child: Stack(
-                    clipBehavior: Clip.none,
-                    children: [
-                      Icon(LucideIcons.funnel, size: 19, color: cs.onPrimaryContainer),
-                      Positioned(
-                        right: -2,
-                        bottom: -2,
-                        child: Icon(LucideIcons.arrowDownUp, size: 12, color: cs.onPrimaryContainer),
-                      ),
-                    ],
-                  ),
-                ),
+                child: Icon(LucideIcons.funnel, size: 20, color: cs.onPrimaryContainer),
               ),
             ),
             const SizedBox(width: 8),
