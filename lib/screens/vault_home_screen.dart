@@ -8,6 +8,7 @@ import '../security/native_bridge.dart';
 import '../services/document_scanner_service.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/motion.dart';
+import '../widgets/person_picker.dart';
 import '../widgets/share_entry_sheet.dart';
 import '../widgets/swipe_actions.dart';
 import '../widgets/loading_indicator.dart';
@@ -701,12 +702,13 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     final cs = theme.colorScheme;
     final notifier = ref.read(vaultProvider.notifier);
 
-    final expiringCount = state.entries.where(needsAttention).length;
+    bool attention(VaultEntry e) => needsAttention(e) && state.matchesPerson(e);
+    final expiringCount = state.entries.where(attention).length;
     final tags = state.allTags.toList()..sort();
 
     var docs = state.filteredEntries;
     if (_expiringOnly) {
-      docs = state.entries.where(needsAttention).toList()
+      docs = state.entries.where(attention).toList()
         ..sort((a, b) => (a.expiresAt ?? 0).compareTo(b.expiresAt ?? 0));
     }
 
@@ -757,6 +759,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           ),
         ),
       ),
+      if (state.hasPeople) _buildPeopleRow(context, state),
       if (state.entries.isEmpty)
         SliverFillRemaining(
           hasScrollBody: false,
@@ -793,6 +796,160 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           ),
         ),
     ];
+  }
+
+  /// Person filter chips; only built when someone is assigned a document.
+  /// Long-press a person to rename or remove them.
+  Widget _buildPeopleRow(BuildContext context, VaultState state) {
+    final notifier = ref.read(vaultProvider.notifier);
+    final people = state.knownPeople;
+    final current = state.effectivePerson;
+    final hasUnassigned = state.entries.any((e) => e.person == null);
+
+    Future<void> select(String? person) async {
+      await VauletoMotion.selectionHaptic();
+      await notifier.setSelectedPerson(person);
+    }
+
+    Widget chip({
+      required Widget avatar,
+      required String label,
+      required bool selected,
+      required VoidCallback onTap,
+      VoidCallback? onLongPress,
+    }) {
+      return Padding(
+        padding: const EdgeInsets.only(right: 8),
+        child: GestureDetector(
+          onLongPress: onLongPress,
+          child: FilterChip(
+            avatar: avatar,
+            label: Text(label),
+            selected: selected,
+            showCheckmark: false,
+            onSelected: (_) => onTap(),
+          ),
+        ),
+      );
+    }
+
+    final iconColor = Theme.of(context).colorScheme.onSurfaceVariant;
+    return SliverToBoxAdapter(
+      child: SizedBox(
+        height: 48,
+        child: ListView(
+          scrollDirection: Axis.horizontal,
+          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+          children: [
+            chip(
+              avatar: Icon(LucideIcons.users, size: 16, color: iconColor),
+              label: 'Everyone',
+              selected: current == null,
+              onTap: () => select(null),
+            ),
+            for (final p in people)
+              chip(
+                avatar: PersonAvatar(name: p, size: 20),
+                label: p,
+                selected: current == p,
+                onTap: () => select(p),
+                onLongPress: () => _managePerson(p),
+              ),
+            if (hasUnassigned)
+              chip(
+                avatar: Icon(LucideIcons.user, size: 16, color: iconColor),
+                label: 'Me',
+                selected: current == VaultState.unassignedPerson,
+                onTap: () => select(VaultState.unassignedPerson),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  /// Rename or remove a person across all their documents.
+  Future<void> _managePerson(String person) async {
+    VauletoMotion.mediumHaptic();
+    final notifier = ref.read(vaultProvider.notifier);
+    final count = ref.read(vaultProvider).entries.where((e) => e.belongsTo(person)).length;
+    final docs = count == 1 ? '1 document' : '$count documents';
+    final choice = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) {
+        final theme = Theme.of(ctx);
+        final cs = theme.colorScheme;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              ListTile(
+                leading: PersonAvatar(name: person, size: 40),
+                title: Text(
+                  person,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                ),
+                subtitle: Text(docs),
+              ),
+              const Divider(height: 8),
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Rename'),
+                onTap: () => Navigator.pop(ctx, 'rename'),
+              ),
+              ListTile(
+                leading: Icon(Icons.person_remove_outlined, color: cs.error),
+                title: Text('Remove', style: TextStyle(color: cs.error)),
+                subtitle: const Text('Documents are kept, just not assigned'),
+                onTap: () => Navigator.pop(ctx, 'remove'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
+    );
+    if (!mounted || choice == null) return;
+
+    try {
+      if (choice == 'rename') {
+        final name = await _askPersonName(person);
+        if (name == null || name == person) return;
+        await notifier.renamePerson(person, name);
+      } else if (choice == 'remove') {
+        final ok = await showDialog<bool>(
+          context: context,
+          builder: (ctx) => AlertDialog(
+            title: Text('Remove $person?'),
+            content: Text('Their $docs stay in the vault, no longer assigned to anyone.'),
+            actions: [
+              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+            ],
+          ),
+        );
+        if (ok != true) return;
+        await notifier.removePerson(person);
+      }
+    } catch (e) {
+      if (mounted) _snack('Could not update $person: $e');
+    }
+  }
+
+  /// New name for [current]; null if cancelled or blank.
+  Future<String?> _askPersonName(String current) {
+    final others = ref
+        .read(vaultProvider)
+        .knownPeople
+        .where((p) => p.toLowerCase() != current.toLowerCase())
+        .toList();
+    return showDialog<String>(
+      context: context,
+      builder: (_) => _PersonNameDialog(current: current, others: others),
+    );
   }
 
   Widget _cardFor(VaultEntry e, {Key? key}) => _DocumentCard(
@@ -869,6 +1026,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     for (final e in state.entries) {
       final titleHit =
           e.rootKey.toLowerCase().contains(q) ||
+          (e.person?.toLowerCase().contains(q) ?? false) ||
           e.tags.any(
             (t) =>
                 t.toLowerCase().contains(q) ||
@@ -1233,6 +1391,13 @@ class _DocumentCard extends StatelessWidget {
                               color: cs.primary,
                             ),
                           ],
+                          if (entry.person != null) ...[
+                            const SizedBox(width: 6),
+                            Tooltip(
+                              message: entry.person!,
+                              child: PersonAvatar(name: entry.person!, size: 18),
+                            ),
+                          ],
                         ],
                       ),
                       if (primary != null) ...[
@@ -1258,6 +1423,64 @@ class _DocumentCard extends StatelessWidget {
   }
 }
 
+
+/// Asks for a person's new name; pops with the normalized name.
+class _PersonNameDialog extends StatefulWidget {
+  final String current;
+
+  /// Other people, to warn that the rename merges into one of them.
+  final List<String> others;
+  const _PersonNameDialog({required this.current, required this.others});
+
+  @override
+  State<_PersonNameDialog> createState() => _PersonNameDialogState();
+}
+
+class _PersonNameDialogState extends State<_PersonNameDialog> {
+  late final _controller = TextEditingController(text: widget.current);
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ListenableBuilder(
+      listenable: _controller,
+      builder: (context, _) {
+        final name = VaultEntry.normalizePerson(_controller.text);
+        final merges = name != null &&
+            widget.others.any((p) => p.toLowerCase() == name.toLowerCase());
+        void submit() {
+          if (name != null) Navigator.pop(context, name);
+        }
+
+        return AlertDialog(
+          title: const Text('Rename person'),
+          content: TextField(
+            controller: _controller,
+            autofocus: true,
+            textCapitalization: TextCapitalization.words,
+            onSubmitted: (_) => submit(),
+            decoration: InputDecoration(
+              labelText: 'Name',
+              helperText: merges ? 'Merges with the existing $name' : null,
+            ),
+          ),
+          actions: [
+            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            FilledButton(
+              onPressed: name == null ? null : submit,
+              child: const Text('Rename'),
+            ),
+          ],
+        );
+      },
+    );
+  }
+}
 
 enum _NoticeTone { info, error }
 

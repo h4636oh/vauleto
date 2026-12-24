@@ -187,7 +187,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           _groupDivider(colorScheme),
 
           _SettingsNavRow(
-            icon: LucideIcons.database,
+            icon: LucideIcons.archive,
             title: 'Backup and restore',
             onTap: () {
               VauletoMotion.selectionHaptic();

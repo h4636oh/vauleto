@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
+import 'package:google_mlkit_barcode_scanning/google_mlkit_barcode_scanning.dart' as bc;
 import 'package:google_mlkit_document_scanner/google_mlkit_document_scanner.dart';
 import 'package:google_mlkit_text_recognition/google_mlkit_text_recognition.dart';
 import 'package:image/image.dart' as img;
@@ -12,6 +13,7 @@ import 'package:path_provider/path_provider.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
 import 'app_settings.dart';
+import 'scan_barcodes.dart';
 
 /// A recognised line and where it sits on its page, in image pixels.
 class OcrLine {
@@ -32,6 +34,9 @@ class ExtractedDocumentResult {
   final String sourceName;
   final bool isPdf;
 
+  /// QR / PDF417 codes found on photo pages (read on-device).
+  final List<ScanBarcode> barcodes;
+
   ExtractedDocumentResult({
     required this.extractedLines,
     String? imageBase64,
@@ -39,6 +44,7 @@ class ExtractedDocumentResult {
     required this.sourceName,
     this.isPdf = false,
     this.ocrLines = const [],
+    this.barcodes = const [],
   }) : images = images ?? [?imageBase64];
 
   /// First page, used for previews.
@@ -227,8 +233,10 @@ class DocumentScannerService {
   static Future<ExtractedDocumentResult> recognizePages(List<Uint8List> pages, String sourceName) async {
     final lines = <String>[];
     final boxes = <OcrLine>[];
+    final codes = <ScanBarcode>[];
     final dir = await getTemporaryDirectory();
     final reader = await _MultiScriptReader.open();
+    final barcodes = _BarcodeReader();
     try {
       for (var i = 0; i < pages.length; i++) {
         final temp = File('${dir.path}/vauleto_ocr_${DateTime.now().microsecondsSinceEpoch}_$i.jpg');
@@ -238,6 +246,7 @@ class DocumentScannerService {
             lines.add(t);
             boxes.add(OcrLine(t, box, i));
           }
+          codes.addAll(await barcodes.read(temp.path));
         } catch (e) {
           debugPrint('OCR failed on page ${i + 1}: $e');
         } finally {
@@ -246,10 +255,12 @@ class DocumentScannerService {
       }
     } finally {
       await reader.close();
+      await barcodes.close();
     }
     return ExtractedDocumentResult(
       extractedLines: lines,
       ocrLines: boxes,
+      barcodes: codes,
       images: [for (final p in pages) 'data:image/jpeg;base64,${base64Encode(p)}'],
       sourceName: sourceName,
     );
@@ -272,6 +283,7 @@ class DocumentScannerService {
     return ExtractedDocumentResult(
       extractedLines: read.extractedLines,
       ocrLines: read.ocrLines,
+      barcodes: read.barcodes,
       images: dataUris,
       sourceName: sourceName,
     );
@@ -348,6 +360,7 @@ class DocumentScannerService {
       final bytes = base64Decode(rawBase64);
       final List<String> lines = [];
       final boxes = <OcrLine>[];
+      final codes = <ScanBarcode>[];
 
       if (isPdf) {
         try {
@@ -384,6 +397,8 @@ class DocumentScannerService {
             lines.add(text);
             boxes.add(OcrLine(text, box, 0));
           }
+          final barcodes = _BarcodeReader();
+          codes.addAll(await barcodes.read(temp.path).whenComplete(barcodes.close));
           try {
             await temp.delete();
           } catch (_) {}
@@ -397,12 +412,45 @@ class DocumentScannerService {
           sourceName: name,
           isPdf: false,
           ocrLines: boxes,
+          barcodes: codes,
         );
       }
     } catch (e) {
       debugPrint('Error processing shared media: $e');
       return null;
     }
+  }
+}
+
+/// ML Kit's bundled barcode model, for the codes ID documents carry
+/// (Aadhaar QR, PDF417 on licences). Failures just mean no barcodes.
+class _BarcodeReader {
+  bc.BarcodeScanner? _scanner;
+
+  Future<List<ScanBarcode>> read(String path) async {
+    try {
+      _scanner ??= bc.BarcodeScanner(formats: const [
+        bc.BarcodeFormat.qrCode,
+        bc.BarcodeFormat.pdf417,
+        bc.BarcodeFormat.dataMatrix,
+        bc.BarcodeFormat.aztec,
+      ]);
+      final found = await _scanner!.processImage(bc.InputImage.fromFilePath(path));
+      return [
+        for (final b in found)
+          if ((b.rawValue ?? '').isNotEmpty || (b.rawBytes?.isNotEmpty ?? false))
+            ScanBarcode(format: b.format.name, text: b.rawValue, bytes: b.rawBytes),
+      ];
+    } catch (e) {
+      debugPrint('Barcode scan unavailable: $e');
+      return const [];
+    }
+  }
+
+  Future<void> close() async {
+    try {
+      await _scanner?.close();
+    } catch (_) {}
   }
 }
 

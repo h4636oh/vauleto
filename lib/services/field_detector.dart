@@ -3,11 +3,16 @@
 /// Everything runs on-device and is pure Dart so it can be unit tested.
 library;
 
+import 'document_type_detector.dart';
+import 'mrz.dart';
+import 'scan_barcodes.dart';
+
 enum FieldKind {
   aadhaar,
   pan,
   gstin,
   passport,
+  idNumber,
   licence,
   vehicle,
   voterId,
@@ -47,6 +52,7 @@ class DetectedField {
         FieldKind.aadhaar || FieldKind.voterId => ['ID number'],
         FieldKind.pan || FieldKind.gstin => ['Tax ID number'],
         FieldKind.passport => ['Passport number'],
+        FieldKind.idNumber => ['ID number', 'Document number'],
         FieldKind.licence => ['Licence number'],
         FieldKind.vehicle => ['Registration number'],
         FieldKind.ifsc => ['IFSC / Routing'],
@@ -77,18 +83,46 @@ class DetectionResult {
   final String? suggestedTitle;
   final List<DetectedField> fields;
 
-  const DetectionResult({this.documentType, this.suggestedTitle, this.fields = const []});
+  /// What the document was recognised as, and how sure that is (0–1).
+  final DocumentKind? documentKind;
+  final double confidence;
+
+  /// The machine readable zone, when one was read.
+  final MrzResult? mrz;
+
+  const DetectionResult({
+    this.documentType,
+    this.suggestedTitle,
+    this.fields = const [],
+    this.documentKind,
+    this.confidence = 0,
+    this.mrz,
+  });
 
   DateTime? get expiry => fields.where((f) => f.kind == FieldKind.expiry).firstOrNull?.date;
   bool get isEmpty => fields.isEmpty && suggestedTitle == null;
 }
 
 class FieldDetector {
-  static DetectionResult detect(List<String> rawLines, {DateTime? now}) {
+  /// Fields in [rawLines] (OCR or PDF text), merged with what [barcodes]
+  /// and a machine readable zone say. Priority, highest first: parsed
+  /// barcodes, MRZ values whose check digits pass, text found by labels and
+  /// patterns, MRZ values whose check digits fail.
+  static DetectionResult detect(
+    List<String> rawLines, {
+    DateTime? now,
+    List<ScanBarcode> barcodes = const [],
+  }) {
     final today = now ?? DateTime.now();
-    final lines = rawLines.map(normalizeLine).where((l) => l.isNotEmpty).toList();
+    final normalized = rawLines.map(normalizeLine).toList();
+    final mrz = Mrz.find(normalized, now: today);
+    // MRZ lines are read by the MRZ parser only, not by the patterns below.
+    final lines = [
+      for (var i = 0; i < normalized.length; i++)
+        if (normalized[i].isNotEmpty && !(mrz?.sourceLines.contains(i) ?? false)) normalized[i],
+    ];
     final text = lines.join('\n');
-    final lower = text.toLowerCase();
+    final readings = BarcodeFields.readAll(barcodes);
 
     final out = <DetectedField>[];
     final seen = <String>{};
@@ -103,42 +137,9 @@ class FieldDetector {
     }
 
     // --- Document type --------------------------------------------------
-    String? type;
-    String? title;
-    final mrz = _parseMrz(lines, today);
-    if (mrz.isNotEmpty || lower.contains('passport')) {
-      type = 'passport';
-      title = 'Passport';
-    } else if (RegExp(r'aadhaar|aadhar|uidai|unique identification|आधार').hasMatch(lower)) {
-      type = 'id';
-      title = 'Aadhaar card';
-    } else if (RegExp(r'income tax department|permanent account number').hasMatch(lower)) {
-      type = 'tax';
-      title = 'PAN card';
-    } else if (RegExp(r'driving licen[cs]e|\bdl no\b').hasMatch(lower)) {
-      type = 'licence';
-      title = 'Driving licence';
-    } else if (RegExp(r'registration certificate|chassis|engine no').hasMatch(lower)) {
-      type = 'vehicle';
-      title = 'Vehicle RC';
-    } else if (RegExp(r'election commission|elector|voter').hasMatch(lower)) {
-      type = 'id';
-      title = 'Voter ID';
-    } else if (RegExp(r'\bpolicy\b').hasMatch(lower) && RegExp(r'insur').hasMatch(lower)) {
-      type = 'insurance';
-      title = 'Insurance policy';
-    } else if (RegExp(r'\b(invoice|receipt|bill no|tax invoice|grand total)\b').hasMatch(lower)) {
-      type = 'receipt';
-      title = 'Bill';
-    } else if (RegExp(r'\b(ifsc|account no|a/c no|passbook)\b').hasMatch(lower)) {
-      type = 'bank';
-      title = 'Bank account';
-    }
-
-    out.addAll(mrz);
-    for (final f in mrz) {
-      seen.add('v|${f.value.replaceAll(RegExp(r'[\s-]'), '').toUpperCase()}');
-    }
+    final guess = DocumentTypeDetector.detect(lines, mrz: mrz, barcodes: readings);
+    final kind = guess?.kind;
+    final type = kind?.typeId;
 
     // --- Strong patterns over the whole text -----------------------------
     for (final m in RegExp(r'(?<![\dA-Z])(\d{4})\s?(\d{4})\s?(\d{4})(?![\dA-Z])').allMatches(text)) {
@@ -169,7 +170,7 @@ class FieldDetector {
       }
     }
     for (final m in RegExp(r'\b[A-Z]{3}\d{7}\b').allMatches(text)) {
-      if (type == 'id' && title == 'Voter ID') add(DetectedField(FieldKind.voterId, 'Voter ID number', m[0]!));
+      if (kind == DocumentKind.voterId) add(DetectedField(FieldKind.voterId, 'Voter ID number', m[0]!));
     }
     for (final m in RegExp(r'\b([A-Z]{2})[ -]?(\d{2})[ -]?((?:19|20)\d{2})[ -]?(\d{7})\b').allMatches(text)) {
       add(DetectedField(FieldKind.licence, 'Licence number', '${m[1]}${m[2]} ${m[3]}${m[4]}'));
@@ -202,8 +203,7 @@ class FieldDetector {
       final prev = i > 0 ? lines[i - 1].toLowerCase() : '';
 
       // Dates
-      for (final d in _findDates(line, today)) {
-        final kind = _dateKind(l, prev);
+      for (final (kind, text, date) in _datesWithKinds(line, prev, today)) {
         if (kind == FieldKind.date) {
           if (genericDates++ > 0) continue;
         }
@@ -213,7 +213,7 @@ class FieldDetector {
           FieldKind.issued => 'Issued',
           _ => 'Date',
         };
-        add(DetectedField(kind, label, d.$1, date: d.$2));
+        add(DetectedField(kind, label, text, date: date));
       }
       final yob = RegExp(r'(year of birth|yob)\D{0,6}((?:19|20)\d{2})').firstMatch(l);
       if (yob != null) add(DetectedField(FieldKind.dob, 'Year of birth', yob[2]!));
@@ -320,30 +320,119 @@ class FieldDetector {
       if (name != null) add(DetectedField(FieldKind.name, 'Name', name));
     }
 
+    // --- Merge with MRZ and barcodes ------------------------------------
+    final strongMrz = <DetectedField>[];
+    final weakMrz = <DetectedField>[];
+    if (mrz != null) {
+      for (final (f, checked) in mrzFields(mrz)) {
+        (checked ? strongMrz : weakMrz).add(f);
+      }
+    }
+    final merged = mergeFields([
+      for (final r in readings) r.fields,
+      strongMrz,
+      out,
+      weakMrz,
+    ]);
+
     // Several names/addresses in different scripts (Aadhaar prints both):
     // the Latin one fills the field, the others are kept alongside.
     for (final kind in const [FieldKind.name, FieldKind.address]) {
-      final same = out.where((f) => f.kind == kind).toList();
+      final same = merged.where((f) => f.kind == kind).toList();
       if (same.length < 2 || !same.any((f) => _isLatin(f.value))) continue;
       final primary = same.firstWhere((f) => _isLatin(f.value));
       for (final f in same) {
         if (identical(f, primary) || _isLatin(f.value)) continue;
-        out[out.indexOf(f)] = DetectedField(FieldKind.labeled, '${f.label} (original script)', f.value);
+        merged[merged.indexOf(f)] = DetectedField(FieldKind.labeled, '${f.label} (original script)', f.value);
       }
-      out
+      merged
         ..remove(primary)
-        ..insert(out.indexWhere((f) => f.kind == kind).clamp(0, out.length), primary);
+        ..insert(merged.indexWhere((f) => f.kind == kind).clamp(0, merged.length), primary);
     }
 
     // Stable order: identifiers first, then people, dates, the rest.
-    out.sort((a, b) => _rank(a.kind).compareTo(_rank(b.kind)));
-    return DetectionResult(documentType: type, suggestedTitle: title, fields: out);
+    final ordered = [for (var i = 0; i < merged.length; i++) (i, merged[i])]
+      ..sort((a, b) {
+        final r = _rank(a.$2.kind).compareTo(_rank(b.$2.kind));
+        return r != 0 ? r : a.$1.compareTo(b.$1);
+      });
+
+    // "Passport · Surname" when sure of both.
+    String? title = guess?.title;
+    if (guess != null && guess.confidence >= 0.9) {
+      final surname = [
+        for (final r in readings)
+          if (r.kind == guess.kind) r.surname,
+        if (mrz != null && mrz.validChecks >= 3) mrz.surname,
+      ].whereType<String>().where((s) => s.trim().isNotEmpty).firstOrNull;
+      if (surname != null) title = '$title · ${_titleCase(surname)}';
+    }
+    return DetectionResult(
+      documentType: type,
+      suggestedTitle: title,
+      fields: [for (final e in ordered) e.$2],
+      documentKind: kind,
+      confidence: guess?.confidence ?? 0,
+      mrz: mrz,
+    );
+  }
+
+  /// Fields from a machine readable zone, each with whether a check digit
+  /// (or, for names, the zone as a whole) vouches for it.
+  static List<(DetectedField, bool)> mrzFields(MrzResult m) {
+    final zoneOk = m.validChecks >= 3;
+    return [
+      if (m.documentNumber.isNotEmpty)
+        (
+          m.isPassport
+              ? DetectedField(FieldKind.passport, 'Passport number', m.documentNumber)
+              : DetectedField(FieldKind.idNumber, 'Document number', m.documentNumber),
+          m.documentNumberValid,
+        ),
+      if (m.fullName.isNotEmpty) (DetectedField(FieldKind.name, 'Name', m.fullName), zoneOk),
+      if (m.nationality.isNotEmpty) (DetectedField(FieldKind.nationality, 'Nationality', m.nationality), zoneOk),
+      if (m.birthDate != null)
+        (DetectedField(FieldKind.dob, 'Date of birth', _fmt(m.birthDate!), date: m.birthDate), m.birthDateValid),
+      if (m.sex != null) (DetectedField(FieldKind.gender, 'Gender', m.sex == 'F' ? 'Female' : 'Male'), zoneOk),
+      if (m.expiryDate != null)
+        (DetectedField(FieldKind.expiry, 'Expires', _fmt(m.expiryDate!), date: m.expiryDate), m.expiryDateValid),
+    ];
+  }
+
+  /// Kinds a document has only one of: a better source replaces the rest.
+  static const _singleKinds = {
+    FieldKind.name, FieldKind.dob, FieldKind.expiry, FieldKind.gender, FieldKind.nationality,
+    FieldKind.passport, FieldKind.idNumber, FieldKind.licence, FieldKind.aadhaar, FieldKind.pan,
+    FieldKind.voterId, FieldKind.issued,
+  };
+
+  /// Merges field lists given best source first. For single-valued kinds
+  /// (name, birth date, expiry, document number…) the first source that has
+  /// the kind wins and later sources' values of that kind are dropped; other
+  /// kinds are combined. The same value never appears twice.
+  static List<DetectedField> mergeFields(List<List<DetectedField>> tiers) {
+    final out = <DetectedField>[];
+    final taken = <FieldKind>{};
+    final values = <String>{};
+    for (final tier in tiers) {
+      final provided = <FieldKind>{};
+      for (final f in tier) {
+        if (_singleKinds.contains(f.kind) && taken.contains(f.kind)) continue;
+        final v = f.value.replaceAll(RegExp(r'[\s-]'), '').toUpperCase();
+        if (v.isEmpty || !values.add(v)) continue;
+        out.add(f);
+        provided.add(f.kind);
+      }
+      taken.addAll(provided);
+    }
+    return out;
   }
 
   static int _rank(FieldKind k) => switch (k) {
         FieldKind.aadhaar ||
         FieldKind.pan ||
         FieldKind.passport ||
+        FieldKind.idNumber ||
         FieldKind.licence ||
         FieldKind.vehicle ||
         FieldKind.voterId ||
@@ -691,51 +780,102 @@ class FieldDetector {
     return b.toString();
   }
 
-  static FieldKind _dateKind(String line, String prev) {
-    bool has(RegExp r) => r.hasMatch(line) || (!_anyDateLabel.hasMatch(line) && r.hasMatch(prev));
-    if (has(RegExp(r'expir|valid\s*(till|upto|up to|thru|through|until)|validity|\bexp\b|\bvalid to\b|warranty'))) {
-      return FieldKind.expiry;
-    }
-    if (has(RegExp(r'birth|\bdob\b|d\.o\.b|जन्म'))) return FieldKind.dob;
-    if (has(RegExp(r'issue|\bdoi\b|date of reg'))) return FieldKind.issued;
-    return FieldKind.date;
+  static final _expiryLabel = RegExp(
+      r'expir|valid\s*(till|til|upto|up to|thru|through|until|to)\b|validity|\bexp\b|\bexp\.?\s*date|'
+      r'good\s*thru|warranty');
+  static final _dobLabel = RegExp(r'birth|\bdob\b|d\.o\.b|जन्म');
+  static final _issuedLabel = RegExp(r'issue|\bdoi\b|date of reg|valid\s*from|member\s*since');
+
+  static FieldKind? _labelKind(String s) {
+    if (_expiryLabel.hasMatch(s)) return FieldKind.expiry;
+    if (_dobLabel.hasMatch(s)) return FieldKind.dob;
+    if (_issuedLabel.hasMatch(s)) return FieldKind.issued;
+    return null;
   }
 
-  static final _anyDateLabel = RegExp(r'expir|valid|birth|dob|issue|date');
+  static final _anyDateLabel = RegExp(r'expir|valid|birth|dob|issue|date|thru|\bexp\b');
 
-  /// Returns (display text, parsed date) for each date in [line].
-  static List<(String, DateTime)> _findDates(String line, DateTime today) {
-    final found = <(String, DateTime)>[];
-    // 31/12/2030, 31-12-2030, 31.12.2030
+  /// Dates in [line] with what each one is. The label right before a date
+  /// decides ("DOB 01/02/1990 Expiry 03/04/2031"); else the line's label;
+  /// else the line above when this line has no date label of its own.
+  static List<(FieldKind, String, DateTime)> _datesWithKinds(String line, String prevLower, DateTime today) {
+    final l = line.toLowerCase();
+    final labelled = _anyDateLabel.hasMatch(l) || _anyDateLabel.hasMatch(prevLower);
+    final found = _findDates(line, today, shortYears: labelled);
+    final out = <(FieldKind, String, DateTime)>[];
+    var lastEnd = 0;
+    for (final d in found) {
+      final seg = l.substring(lastEnd.clamp(0, d.start), d.start);
+      lastEnd = d.end;
+      final kind = _labelKind(seg) ??
+          _labelKind(l) ??
+          (_anyDateLabel.hasMatch(l) ? null : _labelKind(prevLower)) ??
+          FieldKind.date;
+      var date = d.date;
+      // Two-digit years: a birth date is never in the future.
+      if (kind == FieldKind.dob && d.shortYear && date.isAfter(today)) {
+        date = DateTime(date.year - 100, date.month, date.day);
+      }
+      out.add((kind, d.text, date));
+    }
+    // "Issue/Expiry 01/01/2020 01/01/2030": the later one is the expiry.
+    final expiries = [for (var i = 0; i < out.length; i++) if (out[i].$1 == FieldKind.expiry) i];
+    if (expiries.length > 1 && _issuedLabel.hasMatch(l)) {
+      final latest = expiries.reduce((a, b) => out[b].$3.isAfter(out[a].$3) ? b : a);
+      for (final i in expiries) {
+        if (i != latest) out[i] = (FieldKind.issued, out[i].$2, out[i].$3);
+      }
+    }
+    return out;
+  }
+
+  /// Every date in [line], in reading order. [shortYears] also accepts
+  /// dd/mm/yy, which is only safe next to a date label.
+  static List<_FoundDate> _findDates(String line, DateTime today, {bool shortYears = false}) {
+    final found = <_FoundDate>[];
+    void put(RegExpMatch m, DateTime? d, {bool shortYear = false}) {
+      if (d == null) return;
+      if (found.any((f) => m.start < f.end && f.start < m.end)) return;
+      found.add(_FoundDate(m[0]!, d, m.start, m.end, shortYear: shortYear));
+    }
+
+    // 31/12/2030, 31-12-2030, 31.12.2030; US 12/31/2030 when the day can't be a month.
     for (final m in RegExp(r'(?<!\d)(\d{1,2})[/\-.](\d{1,2})[/\-.]((?:19|20)\d{2})(?!\d)').allMatches(line)) {
-      final d = _safeDate(int.parse(m[3]!), int.parse(m[2]!), int.parse(m[1]!));
-      if (d != null) found.add((m[0]!, d));
+      final a = int.parse(m[1]!), b = int.parse(m[2]!), y = int.parse(m[3]!);
+      put(m, _safeDate(y, b, a) ?? _safeDate(y, a, b));
     }
     // 2030-12-31, 2030/12/31, 2030.12.31, 2030年12月31日, 2030. 12. 31.
     for (final m in RegExp(r'(?<!\d)((?:19|20)\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?!\d)').allMatches(line)) {
-      final d = _safeDate(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!));
-      if (d != null) found.add((m[0]!, d));
+      put(m, _safeDate(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!)));
     }
-    // 31 Dec 2030, 31-DEC-2030, Dec 31, 2030
+    // 31 Dec 2030, 31-DEC-2030, 12-Mar-2031
     for (final m in RegExp(r'(?<!\d)(\d{1,2})[\s\-/.]*(\p{L}{3,})\.?[\s\-/,.]*((?:19|20)\d{2})', unicode: true).allMatches(line)) {
       final mon = _month(m[2]!);
-      final d = mon == null ? null : _safeDate(int.parse(m[3]!), mon, int.parse(m[1]!));
-      if (d != null) found.add((m[0]!, d));
+      put(m, mon == null ? null : _safeDate(int.parse(m[3]!), mon, int.parse(m[1]!)));
     }
+    // Dec 31, 2030
     for (final m in RegExp(r'(?<!\p{L})(\p{L}{3,})\.?\s+(\d{1,2}),?\s+((?:19|20)\d{2})', unicode: true).allMatches(line)) {
       final mon = _month(m[1]!);
-      final d = mon == null ? null : _safeDate(int.parse(m[3]!), mon, int.parse(m[2]!));
-      if (d != null) found.add((m[0]!, d));
+      put(m, mon == null ? null : _safeDate(int.parse(m[3]!), mon, int.parse(m[2]!)));
     }
-    // 12/2030 (cards, licences: month/year)
+    // 31/12/30 next to a label
+    if (shortYears) {
+      for (final m in RegExp(r'(?<![\d/.\-])(\d{1,2})[/\-.](\d{1,2})[/\-.](\d{2})(?![\d/.\-])').allMatches(line)) {
+        final yy = int.parse(m[3]!);
+        final y = 2000 + yy > today.year + 30 ? 1900 + yy : 2000 + yy;
+        final a = int.parse(m[1]!), b = int.parse(m[2]!);
+        put(m, _safeDate(y, b, a), shortYear: true);
+      }
+    }
+    // 12/2030, 08/29 (cards, licences: month/year → last day of the month)
     if (found.isEmpty) {
       for (final m in RegExp(r'(?<![\d/])(0[1-9]|1[0-2])\s?/\s?((?:20)?\d{2})(?![\d/])').allMatches(line)) {
         var y = int.parse(m[2]!);
         if (y < 100) y += 2000;
-        final d = DateTime(y, int.parse(m[1]!) + 1, 0); // last day of month
-        found.add((m[0]!, d));
+        put(m, DateTime(y, int.parse(m[1]!) + 1, 0));
       }
     }
+    found.sort((a, b) => a.start.compareTo(b.start));
     return found;
   }
 
@@ -744,46 +884,6 @@ class FieldDetector {
     final dt = DateTime(y, m, d);
     if (dt.month != m) return null;
     return dt;
-  }
-
-  // -------------------------------------------------------------- MRZ
-
-  /// ICAO 9303 TD3 (passport) machine readable zone.
-  static List<DetectedField> _parseMrz(List<String> lines, DateTime today) {
-    final cleaned = lines.map((l) => l.replaceAll(' ', '').toUpperCase().replaceAll('«', '<')).toList();
-    for (var i = 0; i < cleaned.length - 1; i++) {
-      final l1 = cleaned[i];
-      final l2 = cleaned[i + 1];
-      if (!RegExp(r'^P[A-Z<][A-Z<]{3}[A-Z<]{20,}$').hasMatch(l1)) continue;
-      if (!RegExp(r'^[A-Z0-9<]{28,44}$').hasMatch(l2)) continue;
-      final out = <DetectedField>[];
-      final number = l2.substring(0, 9).replaceAll('<', '');
-      if (number.isNotEmpty) out.add(DetectedField(FieldKind.passport, 'Passport number', number));
-      final names = l1.substring(5).split('<<');
-      final surname = names.first.replaceAll('<', ' ').trim();
-      final given = names.length > 1 ? names[1].replaceAll('<', ' ').trim() : '';
-      final full = _titleCase('$given $surname'.trim());
-      if (full.isNotEmpty) out.add(DetectedField(FieldKind.name, 'Name', full));
-      final nat = l2.substring(10, 13).replaceAll('<', '');
-      if (nat.length == 3) out.add(DetectedField(FieldKind.nationality, 'Nationality', nat));
-      final dob = _mrzDate(l2.substring(13, 19), today, past: true);
-      if (dob != null) out.add(DetectedField(FieldKind.dob, 'Date of birth', _fmt(dob), date: dob));
-      if (l2.length >= 27) {
-        final exp = _mrzDate(l2.substring(21, 27), today, past: false);
-        if (exp != null) out.add(DetectedField(FieldKind.expiry, 'Expires', _fmt(exp), date: exp));
-      }
-      return out;
-    }
-    return const [];
-  }
-
-  static DateTime? _mrzDate(String yymmdd, DateTime today, {required bool past}) {
-    if (!RegExp(r'^\d{6}$').hasMatch(yymmdd)) return null;
-    final yy = int.parse(yymmdd.substring(0, 2));
-    final mm = int.parse(yymmdd.substring(2, 4));
-    final dd = int.parse(yymmdd.substring(4, 6));
-    final century = past ? (yy > today.year % 100 ? 1900 : 2000) : 2000;
-    return _safeDate(century + yy, mm, dd);
   }
 
   static String _fmt(DateTime d) =>
@@ -804,6 +904,12 @@ class FieldDetector {
     [9, 4, 5, 3, 1, 2, 6, 8, 7, 0], [4, 2, 8, 6, 5, 7, 3, 9, 0, 1],
     [2, 7, 9, 3, 8, 0, 6, 4, 1, 5], [7, 0, 4, 6, 9, 1, 3, 2, 5, 8],
   ];
+
+  /// Aadhaar numbers carry a Verhoeff check digit.
+  static bool verhoeffValid(String digits) => _verhoeff(digits);
+
+  /// Card numbers carry a Luhn check digit.
+  static bool luhnValid(String digits) => _luhn(digits);
 
   static bool _verhoeff(String digits) {
     var c = 0;
@@ -863,4 +969,13 @@ class FieldDetector {
     'KA', 'KL', 'LA', 'LD', 'MH', 'ML', 'MN', 'MP', 'MZ', 'NL', 'OD', 'OR', 'PB', 'PY', 'RJ', 'SK',
     'TN', 'TR', 'TS', 'UK', 'UP', 'WB', 'BH',
   };
+}
+
+class _FoundDate {
+  final String text;
+  final DateTime date;
+  final int start;
+  final int end;
+  final bool shortYear;
+  const _FoundDate(this.text, this.date, this.start, this.end, {this.shortYear = false});
 }

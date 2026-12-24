@@ -58,6 +58,11 @@ class VaultEntry {
 
   /// Label of the field shown on the home card; null picks one automatically.
   final String? cardField;
+
+  /// Family member this document belongs to; null means unassigned (the
+  /// vault's owner). Always trimmed and non-empty when set (see
+  /// [normalizePerson]).
+  final String? person;
   final int createdAt;
   final int updatedAt;
 
@@ -80,6 +85,7 @@ class VaultEntry {
     this.iconName,
     this.isMarkdown = false,
     this.cardField,
+    this.person,
     /// Legacy single-attachment constructor arg — migrated into [attachments].
     String? attachedImageBase64,
     required this.createdAt,
@@ -107,6 +113,17 @@ class VaultEntry {
     final list = resolvedAttachments;
     return list.isEmpty ? null : list.first.dataBase64;
   }
+
+  /// [name] trimmed with inner whitespace collapsed; null when empty.
+  static String? normalizePerson(String? name) {
+    if (name == null) return null;
+    final n = name.trim().replaceAll(RegExp(r'\s+'), ' ');
+    return n.isEmpty ? null : n;
+  }
+
+  /// Whether this document belongs to [name] (case-insensitive).
+  bool belongsTo(String name) =>
+      person != null && person!.toLowerCase() == name.trim().toLowerCase();
 
   bool get isExpired {
     if (expiresAt == null) return false;
@@ -141,6 +158,8 @@ class VaultEntry {
     bool? isMarkdown,
     String? cardField,
     bool clearCardField = false,
+    String? person,
+    bool clearPerson = false,
     int? createdAt,
     int? updatedAt,
     bool? attachmentsLoaded,
@@ -182,6 +201,7 @@ class VaultEntry {
       iconName: clearIconName ? null : (iconName ?? this.iconName),
       isMarkdown: isMarkdown ?? this.isMarkdown,
       cardField: clearCardField ? null : (cardField ?? this.cardField),
+      person: clearPerson ? null : (normalizePerson(person) ?? this.person),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       attachmentsLoaded:
@@ -205,6 +225,7 @@ class VaultEntry {
         if (iconName != null) 'iconName': iconName,
         'isMarkdown': isMarkdown,
         if (cardField != null) 'cardField': cardField,
+        if (person != null) 'person': person,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
       };
@@ -248,6 +269,7 @@ class VaultEntry {
       iconName: json['iconName'] as String?,
       isMarkdown: json['isMarkdown'] as bool? ?? false,
       cardField: json['cardField'] as String?,
+      person: normalizePerson(json['person'] is String ? json['person'] as String : null),
       createdAt: json['createdAt'] as int,
       updatedAt: json['updatedAt'] as int,
     );

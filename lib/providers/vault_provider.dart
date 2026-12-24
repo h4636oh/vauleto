@@ -8,6 +8,7 @@ import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
 import '../services/app_settings.dart';
 import '../services/document_pages.dart';
+import '../services/person_prefs.dart';
 
 class VaultState {
   final List<VaultEntry> entries;
@@ -18,6 +19,15 @@ class VaultState {
   final VaultSortMode sortMode;
   final bool favoritesOnly;
   final String? selectedTag;
+
+  /// Person filter as chosen: null for everyone, [unassignedPerson] for
+  /// documents without a person, else a name. Applied through
+  /// [effectivePerson], which ignores a choice that no longer matches.
+  final String? selectedPerson;
+
+  /// [selectedPerson] value meaning "documents not assigned to anyone".
+  static const unassignedPerson = '';
+
   final String? errorMessage;
 
   /// False between unlock and the moment every entry's attachments have been
@@ -38,6 +48,7 @@ class VaultState {
     this.sortMode = VaultSortMode.recent,
     this.favoritesOnly = false,
     this.selectedTag,
+    this.selectedPerson,
     this.errorMessage,
     this.attachmentsLoaded = true,
     this.unreadableIds = const [],
@@ -53,6 +64,8 @@ class VaultState {
     bool? favoritesOnly,
     String? selectedTag,
     bool clearSelectedTag = false,
+    String? selectedPerson,
+    bool clearSelectedPerson = false,
     String? errorMessage,
     bool clearError = false,
     bool? attachmentsLoaded,
@@ -67,6 +80,8 @@ class VaultState {
       sortMode: sortMode ?? this.sortMode,
       favoritesOnly: favoritesOnly ?? this.favoritesOnly,
       selectedTag: clearSelectedTag ? null : (selectedTag ?? this.selectedTag),
+      selectedPerson:
+          clearSelectedPerson ? null : (selectedPerson ?? this.selectedPerson),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       attachmentsLoaded: attachmentsLoaded ?? this.attachmentsLoaded,
       unreadableIds: unreadableIds ?? this.unreadableIds,
@@ -81,8 +96,54 @@ class VaultState {
     return tags;
   }
 
+  /// Distinct people across [entries], sorted case-insensitively. Names
+  /// differing only in case count once (the newest entry's spelling wins,
+  /// as entries are kept newest first).
+  List<String> get knownPeople => peopleIn(entries);
+
+  static List<String> peopleIn(Iterable<VaultEntry> entries) {
+    final byKey = <String, String>{};
+    for (final e in entries) {
+      final p = e.person;
+      if (p != null) byKey.putIfAbsent(p.toLowerCase(), () => p);
+    }
+    return byKey.values.toList()
+      ..sort((a, b) => a.toLowerCase().compareTo(b.toLowerCase()));
+  }
+
+  /// True when at least one document is assigned to someone; the person
+  /// filter only exists then.
+  bool get hasPeople => entries.any((e) => e.person != null);
+
+  /// The person filter actually in force: [selectedPerson] if it still
+  /// matches something, otherwise null (everyone).
+  String? get effectivePerson {
+    final sel = selectedPerson;
+    if (sel == null || !hasPeople) return null;
+    if (sel == unassignedPerson) {
+      return entries.any((e) => e.person == null) ? unassignedPerson : null;
+    }
+    final key = sel.toLowerCase();
+    for (final p in knownPeople) {
+      if (p.toLowerCase() == key) return p;
+    }
+    return null;
+  }
+
+  /// Whether [e] passes the person filter alone.
+  bool matchesPerson(VaultEntry e) => _personTest(effectivePerson)(e);
+
+  static bool Function(VaultEntry) _personTest(String? person) {
+    if (person == null) return (_) => true;
+    if (person == unassignedPerson) return (e) => e.person == null;
+    return (e) => e.belongsTo(person);
+  }
+
   List<VaultEntry> get filteredEntries {
     Iterable<VaultEntry> list = entries;
+
+    final person = effectivePerson;
+    if (person != null) list = list.where(_personTest(person));
 
     if (favoritesOnly) {
       list = list.where((e) => e.isFavorite);
@@ -98,6 +159,7 @@ class VaultState {
       list = list.where((e) {
         return e.rootKey.toLowerCase().contains(q) ||
             e.tags.any((t) => t.toLowerCase().contains(q)) ||
+            (e.person?.toLowerCase().contains(q) ?? false) ||
             e.payload.toYamlString().toLowerCase().contains(q);
       });
     }
@@ -143,12 +205,15 @@ class VaultNotifier extends StateNotifier<VaultState> {
     final sort = await AppSettings.getSortMode();
     final favOnly = await AppSettings.getFavoritesOnly();
     final tag = await AppSettings.getSelectedTag();
+    final person = await PersonPrefs.getSelectedPerson();
     state = state.copyWith(
       isCompactMode: compact,
       sortMode: sort,
       favoritesOnly: favOnly,
       selectedTag: tag,
       clearSelectedTag: tag == null,
+      selectedPerson: person,
+      clearSelectedPerson: person == null,
     );
   }
 
@@ -329,6 +394,49 @@ class VaultNotifier extends StateNotifier<VaultState> {
     }
   }
 
+  /// Filters the list to [person]: null for everyone,
+  /// [VaultState.unassignedPerson] for documents without a person.
+  Future<void> setSelectedPerson(String? person) async {
+    final value = person == VaultState.unassignedPerson
+        ? person
+        : VaultEntry.normalizePerson(person);
+    state = value == null
+        ? state.copyWith(clearSelectedPerson: true)
+        : state.copyWith(selectedPerson: value);
+    await PersonPrefs.setSelectedPerson(value);
+  }
+
+  /// Reassigns every document of [from] (case-insensitive) to [to], or
+  /// unassigns them when [to] is null/blank, in ONE database transaction.
+  /// Renaming onto an existing person merges the two. Documents keep their
+  /// `updatedAt`, so the list order does not jump. Returns how many changed.
+  Future<int> renamePerson(String from, String? to) async {
+    final target = VaultEntry.normalizePerson(to);
+    VaultEntry reassign(VaultEntry e) =>
+        target == null ? e.copyWith(clearPerson: true) : e.copyWith(person: target);
+
+    final affected = state.entries.where((e) => e.belongsTo(from)).toList();
+    if (affected.isEmpty) return 0;
+    final session = _lockCount;
+    await VaultDatabase.updateRecords(affected.map(reassign).toList());
+    if (session != _lockCount) return affected.length;
+
+    // Apply to the current entries (attachments may have arrived meanwhile).
+    final ids = {for (final e in affected) e.id};
+    final followSelection = state.selectedPerson != null &&
+        state.selectedPerson != VaultState.unassignedPerson &&
+        state.selectedPerson!.toLowerCase() == from.trim().toLowerCase();
+    state = state.copyWith(
+      entries: [for (final e in state.entries) ids.contains(e.id) ? reassign(e) : e],
+    );
+    // Follow a rename; after a removal show everyone again.
+    if (followSelection) await setSelectedPerson(target);
+    return affected.length;
+  }
+
+  /// Unassigns every document of [name]; nothing is deleted.
+  Future<int> removePerson(String name) => renamePerson(name, null);
+
   /// Swaps in [updated] for the entry with its id, keeping attachments known.
   List<VaultEntry> _replaceEntry(VaultEntry updated) {
     final next = _withCachedAttachments(updated);
@@ -432,4 +540,10 @@ class VaultNotifier extends StateNotifier<VaultState> {
 
 final vaultProvider = StateNotifierProvider<VaultNotifier, VaultState>((ref) {
   return VaultNotifier();
+});
+
+/// People already used in the vault (see [VaultState.knownPeople]), for
+/// pickers such as the editor's.
+final knownPeopleProvider = Provider<List<String>>((ref) {
+  return ref.watch(vaultProvider).knownPeople;
 });

@@ -2,13 +2,16 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show PlatformException;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../database/vault_database.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/crypto_service.dart';
 import '../services/app_settings.dart';
+import '../services/auto_backup.dart';
 import '../services/share_service.dart';
 import '../widgets/loading_indicator.dart';
 
@@ -301,15 +304,15 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         appBar: AppBar(
           title: const Row(
             children: [
-              Icon(Icons.import_export_rounded),
+              Icon(LucideIcons.archive),
               SizedBox(width: 8),
               Text('Offline Archive Backup'),
             ],
           ),
           bottom: const TabBar(
             tabs: [
-              Tab(icon: Icon(Icons.upload_file_rounded), text: 'Export (.vault)'),
-              Tab(icon: Icon(Icons.file_download_rounded), text: 'Import (.vault)'),
+              Tab(icon: Icon(LucideIcons.fileUp), text: 'Export (.vault)'),
+              Tab(icon: Icon(LucideIcons.fileDown), text: 'Import (.vault)'),
             ],
           ),
         ),
@@ -373,7 +376,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                                   height: 18,
                                   child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
                                 )
-                              : const Icon(Icons.shield_outlined),
+                              : const Icon(LucideIcons.fileUp),
                           label: const Text('Generate Encrypted Archive'),
                           onPressed: _isProcessing ? null : _exportBackup,
                         ),
@@ -411,6 +414,8 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                     ),
                   ),
                 ],
+                const SizedBox(height: 16),
+                _AutoBackupCard(onBackedUp: _loadLastBackup),
               ],
             ),
             ListView(
@@ -434,7 +439,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         ),
                         const SizedBox(height: 16),
                         OutlinedButton.icon(
-                          icon: const Icon(Icons.folder_open_rounded),
+                          icon: const Icon(LucideIcons.folderOpen),
                           label: Text(_pickedImportPath ?? 'Choose .vault file'),
                           onPressed: _isProcessing ? null : _pickImportFile,
                         ),
@@ -462,7 +467,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                                   height: 18,
                                   child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
                                 )
-                              : const Icon(Icons.file_download_rounded),
+                              : const Icon(LucideIcons.fileDown),
                           label: const Text('Decrypt & Import Archive'),
                           onPressed: _isProcessing ? null : _importBackup,
                         ),
@@ -557,6 +562,321 @@ class _PasswordStrength extends StatelessWidget {
             style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors[s]),
           ),
         ],
+      ),
+    );
+  }
+}
+
+/// Settings for automatic backups into a folder of the user's choice.
+class _AutoBackupCard extends ConsumerStatefulWidget {
+  /// Called after a backup made from here, so the screen's "last backup"
+  /// line can refresh.
+  final VoidCallback onBackedUp;
+
+  const _AutoBackupCard({required this.onBackedUp});
+
+  @override
+  ConsumerState<_AutoBackupCard> createState() => _AutoBackupCardState();
+}
+
+class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
+  static const int _minPasswordLength = _BackupScreenState._minPasswordLength;
+
+  final TextEditingController _password = TextEditingController();
+  AutoBackupConfig? _config;
+  bool _editingPassword = false;
+  bool _busy = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _reload();
+    AutoBackup.running.addListener(_onRunningChanged);
+  }
+
+  @override
+  void dispose() {
+    AutoBackup.running.removeListener(_onRunningChanged);
+    _password.dispose();
+    super.dispose();
+  }
+
+  void _onRunningChanged() {
+    if (!mounted) return;
+    setState(() {});
+    if (!AutoBackup.running.value) {
+      _reload();
+      widget.onBackedUp();
+    }
+  }
+
+  Future<void> _reload() async {
+    final c = await AutoBackup.loadConfig();
+    if (mounted) setState(() => _config = c);
+  }
+
+  void _snack(String text) =>
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+
+  Future<void> _chooseFolder() async {
+    try {
+      final picked = await BackupFolderChannel.pickFolder();
+      if (picked == null) return;
+      await AutoBackup.setFolder(picked.uri, picked.name);
+      await _reload();
+      if (mounted) _snack('Automatic backups go to “${picked.name}”');
+    } catch (e) {
+      if (mounted) _snack('Could not use that folder: ${e is PlatformException ? (e.message ?? e.code) : e}');
+    }
+  }
+
+  Future<void> _savePassword() async {
+    final pw = _password.text;
+    if (_PasswordStrength.score(pw, _minPasswordLength) < 2) {
+      _snack(pw.length < _minPasswordLength
+          ? 'Use at least $_minPasswordLength characters'
+          : 'Too easy to guess: use more different characters');
+      return;
+    }
+    setState(() => _busy = true);
+    try {
+      await AutoBackup.setPassword(pw);
+      _password.clear();
+      _editingPassword = false;
+      await _reload();
+      if (mounted) _snack('Backup password saved. You will need it to restore.');
+    } catch (e) {
+      if (mounted) _snack('Could not save the password: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _setFrequency(AutoBackupFrequency f) async {
+    await AppSettings.setAutoBackupFrequency(f.id);
+    await _reload();
+  }
+
+  Future<void> _setKeep(int n) async {
+    await AppSettings.setAutoBackupKeep(n);
+    await _reload();
+  }
+
+  Future<void> _backUpNow() async {
+    final container = ProviderScope.containerOf(context, listen: false);
+    final messenger = ScaffoldMessenger.of(context);
+    final result = await AutoBackup.runIfDue(
+      notifier: container.read(vaultProvider.notifier),
+      readState: () => container.read(vaultProvider),
+      force: true,
+    );
+    switch (result.status) {
+      case AutoBackupStatus.done:
+        messenger.showSnackBar(SnackBar(content: Text('Saved ${result.message}')));
+      case AutoBackupStatus.failed:
+        messenger.showSnackBar(SnackBar(content: Text(result.message ?? 'Automatic backup failed')));
+      case AutoBackupStatus.skipped:
+        messenger.showSnackBar(SnackBar(content: Text('Not backed up: ${result.message}')));
+    }
+  }
+
+  Future<void> _turnOff() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Turn off automatic backups?'),
+        content: const Text(
+          'Vauleto forgets the folder and the backup password. Backups already in the folder are kept.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Turn off')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await AutoBackup.disable();
+    await _reload();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final c = _config;
+    if (c == null) return const SizedBox.shrink();
+    final running = AutoBackup.running.value;
+    final muted = theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant);
+    final showPasswordField = !c.hasPassword || _editingPassword;
+
+    return Card(
+      color: cs.surfaceContainerHigh,
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              children: [
+                Icon(LucideIcons.folderSync, size: 20, color: cs.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    'Automatic backups',
+                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+                  ),
+                ),
+                if (c.enabled)
+                  Text('On', style: theme.textTheme.labelLarge?.copyWith(color: cs.primary)),
+              ],
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'Shortly after you unlock, Vauleto writes an encrypted .vault file into a folder you choose: '
+              'this phone, an SD card, a USB drive, or a cloud app that offers folders. '
+              'Backups only happen while the vault is unlocked.',
+              style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            ),
+            const SizedBox(height: 12),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(LucideIcons.folderOpen),
+              title: Text(c.folderName ?? 'No folder chosen'),
+              subtitle: const Text('Folder'),
+              trailing: TextButton(
+                onPressed: running ? null : _chooseFolder,
+                child: Text(c.folderUri == null ? 'Choose' : 'Change'),
+              ),
+            ),
+            const SizedBox(height: 4),
+            Text('How often', style: muted),
+            const SizedBox(height: 6),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<AutoBackupFrequency>(
+                segments: [
+                  for (final f in AutoBackupFrequency.values)
+                    ButtonSegment(value: f, label: Text(f.label)),
+                ],
+                selected: {c.frequency},
+                showSelectedIcon: false,
+                onSelectionChanged: (s) => _setFrequency(s.first),
+              ),
+            ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Expanded(child: Text('Keep the newest', style: muted)),
+                DropdownButton<int>(
+                  value: c.keep,
+                  underline: const SizedBox.shrink(),
+                  items: [
+                    for (final n in {3, 5, 10, 20, c.keep}.toList()..sort())
+                      DropdownMenuItem(value: n, child: Text('$n backups')),
+                  ],
+                  onChanged: (n) => n == null ? null : _setKeep(n),
+                ),
+              ],
+            ),
+            const SizedBox(height: 8),
+            if (showPasswordField) ...[
+              TextField(
+                controller: _password,
+                obscureText: true,
+                onChanged: (_) => setState(() {}),
+                decoration: const InputDecoration(
+                  labelText: 'Automatic backup password',
+                  prefixIcon: Icon(Icons.lock_outline_rounded),
+                ),
+              ),
+              _PasswordStrength(password: _password.text, minLength: _minPasswordLength),
+              const SizedBox(height: 8),
+              Row(
+                children: [
+                  if (c.hasPassword)
+                    TextButton(
+                      onPressed: () => setState(() {
+                        _editingPassword = false;
+                        _password.clear();
+                      }),
+                      child: const Text('Cancel'),
+                    ),
+                  const Spacer(),
+                  FilledButton.tonal(
+                    onPressed: _busy ? null : _savePassword,
+                    child: const Text('Save password'),
+                  ),
+                ],
+              ),
+              Text(
+                'Kept on this phone, encrypted with the vault key. Remember it: it is needed to restore.',
+                style: muted,
+              ),
+            ] else
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const Icon(Icons.lock_outline_rounded),
+                title: const Text('Backup password set'),
+                trailing: TextButton(
+                  onPressed: () => setState(() => _editingPassword = true),
+                  child: const Text('Change'),
+                ),
+              ),
+            const SizedBox(height: 8),
+            Row(
+              children: [
+                Icon(
+                  c.lastAt == null ? Icons.history_toggle_off_rounded : Icons.history_rounded,
+                  size: 16,
+                  color: cs.onSurfaceVariant,
+                ),
+                const SizedBox(width: 6),
+                Expanded(
+                  child: Text(
+                    c.lastAt == null
+                        ? 'No automatic backup yet'
+                        : 'Last automatic backup: ${_BackupScreenState._relativeDate(c.lastAt!, DateTime.now())}',
+                    style: muted,
+                  ),
+                ),
+              ],
+            ),
+            if (c.error != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: cs.errorContainer,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  '${c.error!.$1} (${_BackupScreenState._relativeDate(c.error!.$2, DateTime.now())})',
+                  style: theme.textTheme.bodySmall?.copyWith(color: cs.onErrorContainer),
+                ),
+              ),
+            ],
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                if (c.folderUri != null || c.hasPassword)
+                  TextButton(onPressed: running ? null : _turnOff, child: const Text('Turn off')),
+                const Spacer(),
+                FilledButton.icon(
+                  icon: running
+                      ? SizedBox(
+                          width: 18,
+                          height: 18,
+                          child: LoadingIndicator(size: 18, color: cs.onSurfaceVariant),
+                        )
+                      : const Icon(LucideIcons.fileUp),
+                  label: const Text('Back up now'),
+                  onPressed: c.enabled && !running ? _backUpNow : null,
+                ),
+              ],
+            ),
+          ],
+        ),
       ),
     );
   }

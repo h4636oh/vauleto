@@ -24,6 +24,93 @@ class AppSettings {
   static Future<void> setLastBackupAt(DateTime at) async =>
       (await SharedPreferences.getInstance()).setInt(_keyLastBackupAt, at.millisecondsSinceEpoch);
 
+  // ---- Automatic backups (see services/auto_backup.dart) ----
+
+  static const _keyAutoFolderUri = 'auto_backup_folder_uri';
+  static const _keyAutoFolderName = 'auto_backup_folder_name';
+  static const _keyAutoFrequency = 'auto_backup_frequency';
+  static const _keyAutoPassword = 'auto_backup_password_enc';
+  static const _keyAutoKeep = 'auto_backup_keep';
+  static const _keyAutoLastAt = 'auto_backup_last_at_ms';
+  static const _keyAutoError = 'auto_backup_error';
+  static const _keyAutoErrorAt = 'auto_backup_error_at_ms';
+
+  static Future<void> _setOrRemove(String key, String? value) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (value == null) {
+      await prefs.remove(key);
+    } else {
+      await prefs.setString(key, value);
+    }
+  }
+
+  /// Storage Access Framework tree URI of the automatic backup folder.
+  static Future<String?> getAutoBackupFolderUri() async =>
+      (await SharedPreferences.getInstance()).getString(_keyAutoFolderUri);
+
+  static Future<String?> getAutoBackupFolderName() async =>
+      (await SharedPreferences.getInstance()).getString(_keyAutoFolderName);
+
+  static Future<void> setAutoBackupFolder(String? uri, String? name) async {
+    await _setOrRemove(_keyAutoFolderUri, uri);
+    await _setOrRemove(_keyAutoFolderName, uri == null ? null : name);
+  }
+
+  /// 'daily', 'weekly' (default) or 'monthly'.
+  static Future<String> getAutoBackupFrequency() async =>
+      (await SharedPreferences.getInstance()).getString(_keyAutoFrequency) ?? 'weekly';
+
+  static Future<void> setAutoBackupFrequency(String value) async =>
+      (await SharedPreferences.getInstance()).setString(_keyAutoFrequency, value);
+
+  /// The automatic backup password, encrypted with the vault's database key
+  /// (CryptoService.encryptString), so it is only readable while unlocked.
+  static Future<String?> getAutoBackupPasswordEncrypted() async =>
+      (await SharedPreferences.getInstance()).getString(_keyAutoPassword);
+
+  static Future<void> setAutoBackupPasswordEncrypted(String? value) =>
+      _setOrRemove(_keyAutoPassword, value);
+
+  /// How many automatic backup files to keep in the folder (default 5).
+  static Future<int> getAutoBackupKeep() async =>
+      (await SharedPreferences.getInstance()).getInt(_keyAutoKeep) ?? 5;
+
+  static Future<void> setAutoBackupKeep(int value) async =>
+      (await SharedPreferences.getInstance()).setInt(_keyAutoKeep, value);
+
+  static Future<DateTime?> getLastAutoBackupAt() async {
+    final ms = (await SharedPreferences.getInstance()).getInt(_keyAutoLastAt);
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  static Future<void> setLastAutoBackupAt(DateTime? at) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (at == null) {
+      await prefs.remove(_keyAutoLastAt);
+    } else {
+      await prefs.setInt(_keyAutoLastAt, at.millisecondsSinceEpoch);
+    }
+  }
+
+  /// Why the last automatic backup failed, and when; null after a success.
+  static Future<(String, DateTime)?> getAutoBackupError() async {
+    final prefs = await SharedPreferences.getInstance();
+    final msg = prefs.getString(_keyAutoError);
+    if (msg == null) return null;
+    return (msg, DateTime.fromMillisecondsSinceEpoch(prefs.getInt(_keyAutoErrorAt) ?? 0));
+  }
+
+  static Future<void> setAutoBackupError(String? message, {DateTime? at}) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (message == null) {
+      await prefs.remove(_keyAutoError);
+      await prefs.remove(_keyAutoErrorAt);
+    } else {
+      await prefs.setString(_keyAutoError, message);
+      await prefs.setInt(_keyAutoErrorAt, (at ?? DateTime.now()).millisecondsSinceEpoch);
+    }
+  }
+
   /// 'dynamic' (wallpaper colours, default), 'vauleto', or a palette id.
   static Future<String> getThemeId() async =>
       (await SharedPreferences.getInstance()).getString(_keyThemeId) ?? 'dynamic';

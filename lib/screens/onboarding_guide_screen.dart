@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../security/native_bridge.dart';
 import '../widgets/motion.dart';
@@ -256,7 +257,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                       const SizedBox(height: 12),
                                       _buildBulletPoint(
                                         context,
-                                        icon: Icons.backup_rounded,
+                                        icon: LucideIcons.archive,
                                         title: '4. Local Vault Responsibility',
                                         desc:
                                             'You maintain sole responsibility for exporting and backing up your local encrypted archives.',

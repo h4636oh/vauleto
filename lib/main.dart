@@ -6,6 +6,9 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:dynamic_color/dynamic_color.dart';
 import 'lifecycle/app_lifecycle_manager.dart';
 import 'providers/vault_provider.dart';
+import 'screens/backup_screen.dart';
+import 'services/app_settings.dart';
+import 'services/auto_backup.dart';
 import 'screens/vault_home_screen.dart';
 import 'services/temp_files.dart';
 import 'theme/app_theme.dart';
@@ -26,12 +29,53 @@ void main() {
   );
 }
 
+/// For notices shown from outside any screen (automatic backups).
+final GlobalKey<ScaffoldMessengerState> _messengerKey = GlobalKey<ScaffoldMessengerState>();
+final GlobalKey<NavigatorState> _navigatorKey = GlobalKey<NavigatorState>();
+
 class KeyVaultApp extends ConsumerWidget {
   const KeyVaultApp({super.key});
+
+  /// Once per unlock, when the attachments are decrypted: run the automatic
+  /// backup if it is due. Never blocks unlock; failures become a notice.
+  static void _onVaultChanged(WidgetRef ref, VaultState? prev, VaultState next) {
+    final ready = next.isAppUnlocked && next.attachmentsLoaded;
+    final wasReady = prev != null && prev.isAppUnlocked && prev.attachmentsLoaded;
+    if (!ready || wasReady) return;
+    final container = ProviderScope.containerOf(ref.context, listen: false);
+    Future<void>.delayed(const Duration(seconds: 3), () async {
+      if (!container.read(vaultProvider).isAppUnlocked) return;
+      final previousError = await AppSettings.getAutoBackupError();
+      final result = await AutoBackup.runIfDue(
+        notifier: container.read(vaultProvider.notifier),
+        readState: () => container.read(vaultProvider),
+      );
+      final message = switch (result.status) {
+        AutoBackupStatus.failed => result.message,
+        // Not due this time, but the last attempt failed: say so again.
+        AutoBackupStatus.skipped when result.message == 'Not due' => previousError?.$1,
+        _ => null,
+      };
+      if (message == null || !container.read(vaultProvider).isAppUnlocked) return;
+      _messengerKey.currentState?.showSnackBar(
+        SnackBar(
+          content: Text(message),
+          duration: const Duration(seconds: 8),
+          action: SnackBarAction(
+            label: 'Settings',
+            onPressed: () => _navigatorKey.currentState?.push(
+              MaterialPageRoute<void>(builder: (_) => const BackupScreen()),
+            ),
+          ),
+        ),
+      );
+    });
+  }
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
     final themeSettings = ref.watch(themeProvider);
+    ref.listen<VaultState>(vaultProvider, (prev, next) => _onVaultChanged(ref, prev, next));
     return DynamicColorBuilder(
       builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
         AppTheme.dynamicLight = lightDynamic;
@@ -43,6 +87,8 @@ class KeyVaultApp extends ConsumerWidget {
           },
           child: MaterialApp(
             title: 'Vauleto',
+            scaffoldMessengerKey: _messengerKey,
+            navigatorKey: _navigatorKey,
             debugShowCheckedModeBanner: false,
             theme: AppTheme.build(AppTheme.scheme(themeSettings.themeId, Brightness.light, lightDynamic)),
             darkTheme: AppTheme.build(AppTheme.scheme(themeSettings.themeId, Brightness.dark, darkDynamic)),

@@ -20,6 +20,7 @@ import '../widgets/icon_colour_picker.dart';
 import '../widgets/media_viewer_dialog.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/motion.dart';
+import '../widgets/person_picker.dart';
 
 enum _EntryContentMode { simpleText, multiFields }
 
@@ -74,6 +75,9 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
   /// Field label shown on the home card; null = automatic.
   String? _cardField;
+
+  /// Whose document this is; null means the vault owner.
+  String? _person;
   String? _accentColor;
   String? _iconName;
   DateTime? _expiresAt;
@@ -143,6 +147,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     _isFavorite = existing.isFavorite;
     _isMarkdown = existing.isMarkdown;
     _cardField = existing.cardField;
+    _person = existing.person;
     _accentColor = existing.accentColor;
     _iconName = existing.iconName;
     _tags.addAll(existing.tags);
@@ -406,12 +411,16 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   /// or skip to keep only the file.
   ///
   /// With [replace] (scanning again while editing) picked values overwrite
-  /// fields that have the same label, and a detected expiry date wins.
+  /// fields that have the same label. The document name, icon and expiry
+  /// date are only filled in when the user hasn't set them.
   Future<void> _processScanResult(
     ExtractedDocumentResult result, {
     bool replace = false,
   }) async {
-    final detection = FieldDetector.detect(result.extractedLines);
+    final detection = FieldDetector.detect(
+      result.extractedLines,
+      barcodes: result.barcodes,
+    );
     final baseName = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
     final title = _titleController.text.trim();
     final genericTitle = title.isEmpty || title == baseName;
@@ -435,22 +444,38 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       detected: detection.fields,
     );
     if (!mounted) return;
+    final useTitle = genericTitle && detection.suggestedTitle != null;
     setState(() {
       _keepScannedFiles(result);
       if (_titleController.text.trim().isEmpty) {
         _titleController.text = baseName;
       }
     });
-    if (picked == null || picked.isEmpty) return;
+    if (picked == null || picked.isEmpty) {
+      // Only the file is kept, but it can still be named after what it is.
+      if (useTitle || _scanIconFor(detection) != null) {
+        setState(() {
+          if (useTitle) _titleController.text = detection.suggestedTitle!;
+          _iconName = _scanIconFor(detection) ?? _iconName;
+        });
+      }
+      return;
+    }
     _applyDetection(
       detection,
       picked,
       result,
-      useTitle: genericTitle && detection.suggestedTitle != null,
-      useExpiry: replace || _expiresAt == null,
+      useTitle: useTitle,
+      useExpiry: _expiresAt == null,
       replace: replace,
     );
   }
+
+  /// Icon for a recognised document, when the user hasn't chosen one.
+  String? _scanIconFor(DetectionResult detection) =>
+      _iconName == null && !_isEditing
+      ? _iconForType[detection.documentType]
+      : null;
 
   void _applyDetection(
     DetectionResult detection,
@@ -461,16 +486,16 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     bool replace = false,
   }) {
     VauletoMotion.lightHaptic();
+    DateTime? expirySet;
     setState(() {
       _keepScannedFiles(result);
 
       final hasValues =
           _fields.any((f) => f.value.text.trim().isNotEmpty) ||
           _contentController.text.trim().isNotEmpty;
-      final icon = _iconForType[detection.documentType];
+      _iconName = _scanIconFor(detection) ?? _iconName;
       if (!hasValues && !_isEditing) {
         _mode = _EntryContentMode.multiFields;
-        if (icon != null && _iconName == null) _iconName = icon;
       } else if (_mode != _EntryContentMode.multiFields) {
         // Notes keep their text; detected fields go below as lines.
         final lines = fields.map((f) => '${f.label}: ${f.value}').join('\n');
@@ -497,6 +522,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       if (useExpiry && expiry != null) {
         final e = expiry;
         _expiresAt = DateTime(e.year, e.month, e.day, 23, 59);
+        expirySet = e;
         NativeBridge.requestNotificationPermission();
       }
 
@@ -520,13 +546,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     });
     final n = fields.length;
     if (n > 0 && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            '${replace ? 'Applied' : 'Added'} $n ${n == 1 ? 'field' : 'fields'} from the scan',
-          ),
-        ),
-      );
+      final added =
+          '${replace ? 'Applied' : 'Added'} $n ${n == 1 ? 'field' : 'fields'} from the scan';
+      final expiryNote = expirySet == null
+          ? ''
+          : '\nExpiry date set from scan: ${DateFormat('d MMM y').format(expirySet!)}';
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text('$added$expiryNote')));
     }
   }
 
@@ -667,6 +694,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         iconName: _iconName,
         isMarkdown: _isMarkdown && _mode == _EntryContentMode.simpleText,
         cardField: _effectiveCardField,
+        person: _person,
         createdAt: now,
         updatedAt: now,
       );
@@ -697,6 +725,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                     _isMarkdown && _mode == _EntryContentMode.simpleText,
                 cardField: _effectiveCardField,
                 clearCardField: _effectiveCardField == null,
+                person: _person,
+                clearPerson: _person == null,
                 updatedAt: now,
               );
       await ref.read(vaultProvider.notifier).updateEntry(updatedEntry);
@@ -1286,6 +1316,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                       VauletoMotion.selectionHaptic();
                       setState(() => _tags.remove(t));
                     },
+                  ),
+
+                  // Person
+                  _sectionTitle(context, 'Belongs to'),
+                  PersonPicker(
+                    value: _person,
+                    known: ref.watch(knownPeopleProvider),
+                    onChanged: (p) => setState(() => _person = p),
                   ),
                 ],
               ),

@@ -1,13 +1,26 @@
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data';
+
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:path_provider/path_provider.dart';
+import 'package:share_plus/share_plus.dart';
+import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
+import '../screens/mask_editor_screen.dart';
 import '../services/share_service.dart';
 import 'document_widgets.dart';
 import 'motion.dart';
 
+/// What the sheet hands back: whether to include the text, which
+/// attachments, and masked copies to send instead of some photos.
+typedef _Picked = ({bool text, Set<String> ids, Map<String, Uint8List> masked});
+
 /// Pick what to share from a document: its text and any attached files.
-/// Everything starts selected. With no attachments it shares the text
-/// straight away.
+/// Everything starts selected. Photos can be masked (areas blacked out) for
+/// this share only; the stored photo is never changed. With no attachments
+/// it shares the text straight away.
 class ShareEntrySheet extends StatefulWidget {
   final VaultEntry entry;
   const ShareEntrySheet._(this.entry);
@@ -20,15 +33,72 @@ class ShareEntrySheet extends StatefulWidget {
       return;
     }
     VauletoMotion.selectionHaptic();
-    final picked = await showModalBottomSheet<(bool, Set<String>)>(
+    final picked = await showModalBottomSheet<_Picked>(
       context: context,
       showDragHandle: true,
       isScrollControlled: true,
       builder: (_) => ShareEntrySheet._(entry),
     );
     if (picked == null) return;
-    final ok = await ShareService.shareEntry(entry, includeText: picked.$1, attachmentIds: picked.$2);
+    final masked = {
+      for (final e in picked.masked.entries)
+        if (picked.ids.contains(e.key)) e.key: e.value,
+    };
+    final ok = masked.isEmpty
+        ? await ShareService.shareEntry(entry, includeText: picked.text, attachmentIds: picked.ids)
+        : await _shareWithMasks(entry, includeText: picked.text, attachmentIds: picked.ids, masked: masked);
     if (!ok) messenger.showSnackBar(const SnackBar(content: Text('Share failed')));
+  }
+
+  /// Like [ShareService.shareEntry], but sends [masked] JPEG bytes in place
+  /// of those attachments. Files go to a folder of their own in the cache
+  /// and are deleted once the share sheet returns.
+  static Future<bool> _shareWithMasks(
+    VaultEntry entry, {
+    required bool includeText,
+    required Set<String> attachmentIds,
+    required Map<String, Uint8List> masked,
+  }) async {
+    final chosen = entry.resolvedAttachments.where((a) => attachmentIds.contains(a.id)).toList();
+    final text = includeText ? ShareService.entryText(entry) : null;
+    if (chosen.isEmpty) return false;
+
+    return AppLifecycleManager.runWithPickerIgnore(() async {
+      Directory? dir;
+      try {
+        final tempDir = await getTemporaryDirectory();
+        dir = await Directory('${tempDir.path}/share-${DateTime.now().microsecondsSinceEpoch}').create();
+        final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
+        final base = safe.isEmpty ? 'document' : safe;
+        final files = <XFile>[];
+        for (var i = 0; i < chosen.length; i++) {
+          final att = chosen[i];
+          final Uint8List bytes;
+          final replacement = masked[att.id];
+          if (replacement != null) {
+            bytes = replacement;
+          } else {
+            final raw = att.dataBase64;
+            bytes = base64Decode(raw.contains(',') ? raw.split(',').last : raw);
+          }
+          final isPdf = replacement == null && att.isPdf;
+          final ext = isPdf ? 'pdf' : 'jpg';
+          final name = chosen.length == 1 ? '$base.$ext' : '$base ${i + 1}.$ext';
+          final file = File('${dir.path}/$name');
+          await file.writeAsBytes(bytes, flush: true);
+          files.add(XFile(file.path, mimeType: isPdf ? 'application/pdf' : 'image/jpeg', name: name));
+        }
+        await Share.shareXFiles(files, text: text, subject: entry.rootKey);
+        return true;
+      } catch (e) {
+        debugPrint('Error sharing masked document: $e');
+        return false;
+      } finally {
+        try {
+          if (dir != null && await dir.exists()) await dir.delete(recursive: true);
+        } catch (_) {}
+      }
+    });
   }
 
   @override
@@ -39,6 +109,9 @@ class _ShareEntrySheetState extends State<ShareEntrySheet> {
   late final List<VaultAttachment> _files = widget.entry.resolvedAttachments;
   late final Set<String> _selected = {for (final a in _files) a.id};
   bool _text = true;
+
+  /// Masked copies for this share only, by attachment id.
+  final Map<String, MaskResult> _masks = {};
 
   bool get _all => _text && _selected.length == _files.length;
   int get _count => (_text ? 1 : 0) + _selected.length;
@@ -53,21 +126,71 @@ class _ShareEntrySheetState extends State<ShareEntrySheet> {
     });
   }
 
+  void _toggle(VaultAttachment a, bool on) {
+    setState(() => on ? _selected.add(a.id) : _selected.remove(a.id));
+  }
+
+  Future<void> _mask(VaultAttachment a) async {
+    final raw = a.dataBase64;
+    final Uint8List bytes;
+    try {
+      bytes = base64Decode(raw.contains(',') ? raw.split(',').last : raw);
+    } catch (_) {
+      return;
+    }
+    final result = await MaskEditorScreen.open(
+      context,
+      bytes,
+      initialBoxes: _masks[a.id]?.boxes ?? const [],
+    );
+    if (result == null || !mounted) return;
+    setState(() {
+      if (result.boxes.isEmpty) {
+        _masks.remove(a.id);
+      } else {
+        _masks[a.id] = result;
+        _selected.add(a.id);
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
-    Widget thumb(VaultAttachment a) => ClipRRect(
-          borderRadius: BorderRadius.circular(10),
-          child: SizedBox.square(
-            dimension: 44,
-            child: a.isPdf
-                ? ColoredBox(
-                    color: cs.errorContainer,
-                    child: Icon(Icons.picture_as_pdf_rounded, color: cs.onErrorContainer, size: 22),
-                  )
-                : AttachmentImage(attachment: a, height: null),
+    Widget thumb(VaultAttachment a) {
+      final masked = _masks[a.id];
+      return ClipRRect(
+        borderRadius: BorderRadius.circular(10),
+        child: SizedBox.square(
+          dimension: 44,
+          child: a.isPdf
+              ? ColoredBox(
+                  color: cs.errorContainer,
+                  child: Icon(Icons.picture_as_pdf_rounded, color: cs.onErrorContainer, size: 22),
+                )
+              : masked != null
+                  ? Image.memory(masked.bytes, fit: BoxFit.cover, cacheHeight: (44 * MediaQuery.devicePixelRatioOf(context)).round())
+                  : AttachmentImage(attachment: a, height: null),
+        ),
+      );
+    }
+
+    Widget maskedBadge() => Align(
+          alignment: Alignment.centerLeft,
+          child: Container(
+            margin: const EdgeInsets.only(top: 4),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+            decoration: BoxDecoration(color: cs.tertiaryContainer, borderRadius: BorderRadius.circular(8)),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Icon(LucideIcons.squareDashed, size: 12, color: cs.onTertiaryContainer),
+                const SizedBox(width: 4),
+                Text('Masked', style: theme.textTheme.labelSmall?.copyWith(color: cs.onTertiaryContainer)),
+              ],
+            ),
           ),
         );
 
@@ -112,18 +235,36 @@ class _ShareEntrySheetState extends State<ShareEntrySheet> {
                     title: const Text('Text'),
                   ),
                   for (var i = 0; i < _files.length; i++)
-                    CheckboxListTile(
-                      value: _selected.contains(_files[i].id),
-                      onChanged: (v) => setState(() {
-                        v == true ? _selected.add(_files[i].id) : _selected.remove(_files[i].id);
-                      }),
-                      secondary: thumb(_files[i]),
-                      title: Text(
-                        _files[i].name ?? (_files[i].isPdf ? 'PDF ${i + 1}' : 'Photo ${i + 1}'),
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                      ),
-                    ),
+                    Builder(builder: (context) {
+                      final a = _files[i];
+                      final on = _selected.contains(a.id);
+                      final isMasked = _masks.containsKey(a.id);
+                      return ListTile(
+                        onTap: () => _toggle(a, !on),
+                        leading: thumb(a),
+                        title: Text(
+                          a.name ?? (a.isPdf ? 'PDF ${i + 1}' : 'Photo ${i + 1}'),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        subtitle: isMasked ? maskedBadge() : null,
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (!a.isPdf)
+                              IconButton(
+                                tooltip: isMasked ? 'Edit mask' : 'Mask',
+                                onPressed: () => _mask(a),
+                                icon: Icon(
+                                  LucideIcons.squareDashed,
+                                  color: isMasked ? cs.tertiary : null,
+                                ),
+                              ),
+                            Checkbox(value: on, onChanged: (v) => _toggle(a, v ?? false)),
+                          ],
+                        ),
+                      );
+                    }),
                 ],
               ),
             ),
@@ -132,7 +273,13 @@ class _ShareEntrySheetState extends State<ShareEntrySheet> {
               child: FilledButton.icon(
                 icon: const Icon(Icons.share_rounded),
                 label: Text(_count == 0 ? 'Share' : 'Share $_count'),
-                onPressed: _count == 0 ? null : () => Navigator.pop(context, (_text, Set.of(_selected))),
+                onPressed: _count == 0
+                    ? null
+                    : () => Navigator.pop<_Picked>(context, (
+                          text: _text,
+                          ids: Set.of(_selected),
+                          masked: {for (final e in _masks.entries) e.key: e.value.bytes},
+                        )),
               ),
             ),
           ],

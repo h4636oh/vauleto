@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:path_provider/path_provider.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
@@ -12,10 +13,15 @@ import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../widgets/document_pages_header.dart';
 import '../widgets/document_widgets.dart';
+import '../widgets/export_pdf_sheet.dart';
 import '../widgets/motion.dart';
 import '../widgets/share_entry_sheet.dart';
 import '../widgets/node_tree_view.dart';
 import 'entry_editor_screen.dart';
+import 'present_mode_screen.dart';
+
+/// Items of the detail screen's 3-dot menu.
+enum _MenuAction { share, exportPdf, delete }
 
 /// One document: its photos, copyable fields and files.
 class CredentialDetailScreen extends ConsumerStatefulWidget {
@@ -104,6 +110,29 @@ class _CredentialDetailScreenState
       );
   }
 
+  Future<void> _onMenu(_MenuAction action, VaultEntry entry) async {
+    switch (action) {
+      case _MenuAction.share:
+        await ShareEntrySheet.show(context, entry);
+      case _MenuAction.exportPdf:
+        await _exportPdf(entry);
+      case _MenuAction.delete:
+        await _delete(entry);
+    }
+  }
+
+  /// Attachments decrypt in the background after unlock; wait for them so
+  /// the PDF (and the picker) include every file.
+  Future<void> _exportPdf(VaultEntry entry) async {
+    if (!entry.attachmentsLoaded) {
+      await ref.read(vaultProvider.notifier).attachmentsReady;
+      if (!mounted) return;
+      entry = ref.read(vaultProvider).entries.where((e) => e.id == entry.id).firstOrNull ?? entry;
+    }
+    if (!mounted) return;
+    await ExportPdfSheet.show(context, entry);
+  }
+
   @override
   Widget build(BuildContext context) {
     // Follow edits made while this page is open.
@@ -122,6 +151,11 @@ class _CredentialDetailScreenState
       appBar: AppBar(
         title: Text(entry.rootKey, overflow: TextOverflow.ellipsis),
         actions: [
+          IconButton(
+            tooltip: 'Present',
+            icon: const Icon(LucideIcons.presentation),
+            onPressed: () => PresentModeScreen.open(context, entry),
+          ),
           IconButton(
             tooltip: entry.isFavorite
                 ? 'Remove from favorites'
@@ -142,33 +176,26 @@ class _CredentialDetailScreenState
               EntryEditorScreen(existingEntry: entry),
             ),
           ),
-          PopupMenuButton<String>(
-            onSelected: (v) async {
-              switch (v) {
-                case 'share':
-                  await ShareEntrySheet.show(context, entry);
-                case 'delete':
-                  await _delete(entry);
-              }
+          PopupMenuButton<_MenuAction>(
+            onSelected: (action) => _onMenu(action, entry),
+            itemBuilder: (ctx) {
+              final error = Theme.of(ctx).colorScheme.error;
+              PopupMenuItem<_MenuAction> item(_MenuAction value, IconData icon, String label, {Color? color}) =>
+                  PopupMenuItem(
+                    value: value,
+                    child: ListTile(
+                      leading: Icon(icon, color: color),
+                      title: Text(label, style: color == null ? null : TextStyle(color: color)),
+                      contentPadding: EdgeInsets.zero,
+                    ),
+                  );
+              // Add new actions to _MenuAction and here, in menu order.
+              return [
+                item(_MenuAction.share, Icons.share_rounded, 'Share'),
+                item(_MenuAction.exportPdf, LucideIcons.fileText, 'Export as PDF'),
+                item(_MenuAction.delete, Icons.delete_outline_rounded, 'Delete', color: error),
+              ];
             },
-            itemBuilder: (ctx) => [
-              const PopupMenuItem(
-                value: 'share',
-                child: ListTile(
-                  leading: Icon(Icons.share_rounded),
-                  title: Text('Share'),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-              PopupMenuItem(
-                value: 'delete',
-                child: ListTile(
-                  leading: Icon(Icons.delete_outline_rounded, color: Theme.of(ctx).colorScheme.error),
-                  title: Text('Delete', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
-                  contentPadding: EdgeInsets.zero,
-                ),
-              ),
-            ],
           ),
         ],
       ),

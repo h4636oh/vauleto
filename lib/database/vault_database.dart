@@ -233,6 +233,7 @@ class VaultDatabase {
       if (entry.iconName != null) 'iconName': entry.iconName,
       'isMarkdown': entry.isMarkdown,
       if (entry.cardField != null) 'cardField': entry.cardField,
+      if (entry.person != null) 'person': entry.person,
     };
   }
 
@@ -382,6 +383,38 @@ class VaultDatabase {
     });
   }
 
+  /// Rewrites the record rows of [entries] (name, encrypted payload and
+  /// `updated_at`) in ONE transaction: all or none. Attachments are never
+  /// read or touched, so entries whose attachments are not loaded yet are
+  /// fine. Ids that are not stored are skipped. Returns how many rows changed.
+  static Future<int> updateRecords(List<VaultEntry> entries) async {
+    if (entries.isEmpty) return 0;
+    final db = await instance;
+    return db.transaction((txn) async {
+      var changed = 0;
+      for (final entry in entries) {
+        changed += await txn.update(
+          'vault_records',
+          {
+            'root_key': entry.rootKey,
+            'encrypted_payload':
+                await CryptoService.encryptString(jsonEncode(_packageMap(entry))),
+            'updated_at': entry.updatedAt,
+          },
+          where: 'id = ?',
+          whereArgs: [entry.id],
+        );
+        debugAfterUpdateRecord?.call(entry.id);
+      }
+      return changed;
+    });
+  }
+
+  /// Test hook: called inside [updateRecords]' transaction after each row;
+  /// throwing from it aborts the whole write.
+  @visibleForTesting
+  static void Function(String id)? debugAfterUpdateRecord;
+
   /// Test hook: called inside [upsertEntries]' transaction after the entry
   /// at that index was written; throwing from it aborts the whole write.
   @visibleForTesting
@@ -522,6 +555,7 @@ class VaultDatabase {
           if (decoded['iconName'] != null) 'iconName': decoded['iconName'],
           'isMarkdown': decoded['isMarkdown'] ?? false,
           if (decoded['cardField'] != null) 'cardField': decoded['cardField'],
+          if (decoded['person'] != null) 'person': decoded['person'],
           'createdAt': map['created_at'],
           'updatedAt': map['updated_at'],
         });
