@@ -15,14 +15,29 @@ class CryptoService {
 
   static SecretKey? _cachedKey;
 
+  /// The one key lookup in flight. Concurrent first uses must share it:
+  /// otherwise each would create its own key, only one would be stored, and
+  /// whatever the others encrypted could never be decrypted again.
+  static Future<SecretKey>? _keyLoad;
+
   /// Unit tests have no secure storage: hand the key in directly.
   @visibleForTesting
   static void debugSetKey(List<int> keyBytes) => _cachedKey = SecretKey(keyBytes);
 
   /// Initializes or retrieves the hardware-backed database master encryption key.
-  static Future<SecretKey> _getDatabaseMasterKey() async {
-    if (_cachedKey != null) return _cachedKey!;
+  static Future<SecretKey> _getDatabaseMasterKey() {
+    final cached = _cachedKey;
+    if (cached != null) return Future.value(cached);
+    final load = _keyLoad ??= _loadOrCreateKey();
+    // A failed lookup must not stick: let the next call try again.
+    load.catchError((Object _) {
+      if (identical(_keyLoad, load)) _keyLoad = null;
+      return SecretKey(const []);
+    });
+    return load;
+  }
 
+  static Future<SecretKey> _loadOrCreateKey() async {
     String? base64Key = await _storage.read(key: _keyAlias);
     if (base64Key == null) {
       final algorithm = AesGcm.with256bits();
@@ -179,5 +194,6 @@ class CryptoService {
   /// Clears in-memory keys from volatile memory.
   static void wipeInMemoryKey() {
     _cachedKey = null;
+    _keyLoad = null;
   }
 }

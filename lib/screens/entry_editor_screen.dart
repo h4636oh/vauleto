@@ -622,7 +622,20 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       ? _cardField
       : null;
 
+  /// Set while a save is running, so a double tap can't save twice.
+  bool _saving = false;
+
   Future<void> _saveEntry() async {
+    if (_saving) return;
+    _saving = true;
+    try {
+      await _saveEntryOnce();
+    } finally {
+      if (mounted) _saving = false;
+    }
+  }
+
+  Future<void> _saveEntryOnce() async {
     if (!_formKey.currentState!.validate()) return;
 
     final payload = _buildPayload();
