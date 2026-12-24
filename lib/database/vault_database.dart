@@ -7,6 +7,31 @@ import 'package:sqflite/sqflite.dart';
 import '../models/vault_entry.dart';
 import '../security/crypto_service.dart';
 
+/// What [VaultDatabase.readAllEntries] found.
+class VaultReadResult {
+  /// Readable entries, newest first.
+  final List<VaultEntry> entries;
+
+  /// Ids of rows that could not be decrypted or parsed (for example written
+  /// with another key, or corrupted). They are never deleted automatically.
+  final List<String> unreadableIds;
+
+  const VaultReadResult(this.entries, this.unreadableIds);
+}
+
+/// Counts from [VaultDatabase.upsertEntries].
+class VaultUpsertResult {
+  /// Ids that did not exist before.
+  final int added;
+
+  /// Ids that existed and were replaced (attachments included).
+  final int replaced;
+
+  const VaultUpsertResult({required this.added, required this.replaced});
+
+  int get total => added + replaced;
+}
+
 /// Encrypted on-device storage.
 ///
 /// Schema v2:
@@ -344,12 +369,106 @@ class VaultDatabase {
     });
   }
 
-  /// Fetches and decrypts all records, newest first.
+  /// Deletes several entries and their attachments in one transaction.
+  static Future<void> deleteEntries(Iterable<String> ids) async {
+    final list = ids.toSet().toList();
+    if (list.isEmpty) return;
+    final db = await instance;
+    await db.transaction((txn) async {
+      for (final id in list) {
+        await txn.delete('vault_attachments', where: 'record_id = ?', whereArgs: [id]);
+        await txn.delete('vault_records', where: 'id = ?', whereArgs: [id]);
+      }
+    });
+  }
+
+  /// Test hook: called inside [upsertEntries]' transaction after the entry
+  /// at that index was written; throwing from it aborts the whole write.
+  @visibleForTesting
+  static void Function(int index)? debugAfterUpsert;
+
+  /// Writes all [entries] in ONE transaction: either every entry is stored
+  /// or, if anything throws, none is. An existing id is replaced, its old
+  /// attachments removed and the entry's own written (every entry must have
+  /// its attachments loaded). When an id occurs more than once, the last wins.
+  ///
+  /// Encryption happens inside the transaction one entry at a time, so
+  /// memory stays bounded; [onProgress] is called after each entry is
+  /// written (nothing is visible to other readers until the commit).
+  static Future<VaultUpsertResult> upsertEntries(
+    List<VaultEntry> entries, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    for (final e in entries) {
+      if (!e.attachmentsLoaded) {
+        throw ArgumentError('Entry ${e.id} has no loaded attachments');
+      }
+    }
+    final byId = <String, VaultEntry>{for (final e in entries) e.id: e};
+    final unique = byId.values.toList();
+    final total = unique.length;
+    final db = await instance;
+    return db.transaction((txn) async {
+      var added = 0;
+      var replaced = 0;
+      for (var i = 0; i < total; i++) {
+        final entry = unique[i];
+        final existing = await txn.query(
+          'vault_records',
+          columns: ['id'],
+          where: 'id = ?',
+          whereArgs: [entry.id],
+        );
+        if (existing.isEmpty) {
+          added++;
+        } else {
+          replaced++;
+        }
+        await txn.insert(
+          'vault_records',
+          {
+            'id': entry.id,
+            'root_key': entry.rootKey,
+            'encrypted_payload':
+                await CryptoService.encryptString(jsonEncode(_packageMap(entry))),
+            'created_at': entry.createdAt,
+            'updated_at': entry.updatedAt,
+          },
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        );
+        // Replace wholesale: attachment ids from another device could
+        // collide with different data under the same id.
+        await txn.delete('vault_attachments', where: 'record_id = ?', whereArgs: [entry.id]);
+        final seen = <String>{};
+        var position = 0;
+        for (final a in entry.resolvedAttachments) {
+          if (!seen.add(a.id)) continue;
+          await txn.insert('vault_attachments', {
+            'id': a.id,
+            'record_id': entry.id,
+            'position': position++,
+            'encrypted_data': await _encryptAttachment(a),
+          });
+        }
+        debugAfterUpsert?.call(i);
+        onProgress?.call(i + 1, total);
+      }
+      return VaultUpsertResult(added: added, replaced: replaced);
+    });
+  }
+
+  /// Fetches and decrypts all records, newest first; unreadable rows are
+  /// left out (see [readAllEntries] to learn which).
+  static Future<List<VaultEntry>> getAllEntries({bool withAttachments = true}) async =>
+      (await readAllEntries(withAttachments: withAttachments)).entries;
+
+  /// Fetches and decrypts all records, newest first, and reports the ids of
+  /// rows that could not be decrypted or parsed.
   ///
   /// With [withAttachments] false the attachments are not read at all: the
   /// entries come back with `attachmentsLoaded == false` and empty
   /// attachment lists (fill them in from [getAllAttachments]).
-  static Future<List<VaultEntry>> getAllEntries({bool withAttachments = true}) async {
+  static Future<VaultReadResult> readAllEntries({bool withAttachments = true}) async {
     final db = await instance;
     final maps = await db.rawQuery('''
       SELECT id, root_key, created_at, updated_at,
@@ -378,10 +497,14 @@ class VaultDatabase {
     final attachments = withAttachments ? await getAllAttachments() : null;
 
     final List<VaultEntry> entries = [];
+    final unreadable = <String>[];
     for (var i = 0; i < maps.length; i++) {
       final map = maps[i];
       final decoded = decrypted[i];
-      if (decoded == null) continue;
+      if (decoded == null) {
+        unreadable.add(map['id'] as String);
+        continue;
+      }
       try {
         final payloadMap = decoded.containsKey('payload')
             ? decoded['payload'] as Map<String, dynamic>
@@ -408,10 +531,11 @@ class VaultDatabase {
               : entry.copyWith(attachments: attachments[entry.id] ?? const []),
         );
       } catch (e) {
-        // If decryption fails for a specific corrupted entry, continue
+        // Decrypted but not a valid entry: report it, keep loading the rest.
+        unreadable.add(map['id'] as String);
       }
     }
-    return entries;
+    return VaultReadResult(entries, unreadable);
   }
 
   /// Decrypts every attachment (on a background isolate), grouped by record

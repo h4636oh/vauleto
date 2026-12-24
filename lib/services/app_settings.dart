@@ -12,6 +12,17 @@ class AppSettings {
   static const _keyScanScripts = 'scan_scripts';
   static const _keyThemeId = 'theme_id';
   static const _keyThemeMode = 'theme_mode';
+  static const _keyLastBackupAt = 'last_backup_at_ms';
+
+  /// When an encrypted backup was last handed to the user (shared/saved),
+  /// or null if never.
+  static Future<DateTime?> getLastBackupAt() async {
+    final ms = (await SharedPreferences.getInstance()).getInt(_keyLastBackupAt);
+    return ms == null ? null : DateTime.fromMillisecondsSinceEpoch(ms);
+  }
+
+  static Future<void> setLastBackupAt(DateTime at) async =>
+      (await SharedPreferences.getInstance()).setInt(_keyLastBackupAt, at.millisecondsSinceEpoch);
 
   /// 'dynamic' (wallpaper colours, default), 'vauleto', or a palette id.
   static Future<String> getThemeId() async =>

@@ -1,5 +1,6 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:path_provider/path_provider.dart';
@@ -10,27 +11,68 @@ import '../services/share_service.dart';
 
 /// Full-screen view of a document's pages: swipe between them, pinch to
 /// zoom, with a page indicator when there is more than one.
+///
+/// Pages are either given up front as data URIs ([pages]), or, for long
+/// documents, counted up front and drawn only as they come into view
+/// ([MediaViewerDialog.lazy]).
 class MediaViewerDialog extends StatefulWidget {
-  final List<String> pages;
+  final List<String>? pages;
+  final int pageCount;
+
+  /// JPEG bytes of a page, drawn on demand; null if it can't be drawn.
+  final Future<Uint8List?> Function(int index)? loadPage;
+
+  /// The page's bytes if available without waiting.
+  final Uint8List? Function(int index)? cachedPage;
+
   final int initialPage;
   final String title;
 
   const MediaViewerDialog({
     super.key,
-    required this.pages,
+    required List<String> this.pages,
     this.initialPage = 0,
     required this.title,
-  });
+  })  : pageCount = pages.length,
+        loadPage = null,
+        cachedPage = null;
 
-  /// [imageBase64] alone shows one page; [pages] shows several, opening on
+  const MediaViewerDialog.lazy({
+    super.key,
+    required this.pageCount,
+    required Future<Uint8List?> Function(int index) this.loadPage,
+    this.cachedPage,
+    this.initialPage = 0,
+    required this.title,
+  }) : pages = null;
+
+  /// [imageBase64] alone shows one page; [pages] shows several; or
+  /// [pageCount] pages fetched with [loadPage] as they are shown. Opens on
   /// [initialPage].
   static void show(
     BuildContext context, {
     String? imageBase64,
     List<String>? pages,
+    int? pageCount,
+    Future<Uint8List?> Function(int index)? loadPage,
+    Uint8List? Function(int index)? cachedPage,
     int initialPage = 0,
     required String title,
   }) {
+    if (loadPage != null && pageCount != null) {
+      if (pageCount <= 0) return;
+      showDialog(
+        context: context,
+        builder: (ctx) => MediaViewerDialog.lazy(
+          pageCount: pageCount,
+          loadPage: loadPage,
+          cachedPage: cachedPage,
+          initialPage: initialPage.clamp(0, pageCount - 1),
+          title: title,
+        ),
+      );
+      return;
+    }
     final all = pages ?? [?imageBase64];
     if (all.isEmpty) return;
     showDialog(
@@ -54,8 +96,15 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
   /// While zoomed in, a drag pans the image instead of turning the page.
   bool _zoomed = false;
 
-  String get imageBase64 => widget.pages[_page];
   String get title => widget.title;
+
+  /// The page being shown, as a data URI (drawn first if need be).
+  Future<String?> _currentData() async {
+    final pages = widget.pages;
+    if (pages != null) return pages[_page];
+    final bytes = await widget.loadPage!(_page);
+    return bytes == null ? null : 'data:image/jpeg;base64,${base64Encode(bytes)}';
+  }
 
   @override
   void dispose() {
@@ -63,7 +112,7 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
     super.dispose();
   }
 
-  Future<void> _openPdf(BuildContext context) async {
+  Future<void> _openPdf(BuildContext context, String imageBase64) async {
     try {
       final pureBase64 = imageBase64.contains(',') ? imageBase64.split(',').last : imageBase64;
       final bytes = base64Decode(pureBase64);
@@ -106,19 +155,25 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
               FilledButton.icon(
                 icon: const Icon(Icons.open_in_new_rounded),
                 label: const Text('Open PDF'),
-                onPressed: () => _openPdf(context),
+                onPressed: () => _openPdf(context, data),
               ),
             ],
           ),
         ),
       );
     }
+    return _zoomableImage(base64Decode(pure));
+  }
+
+  void _onZoomChanged(bool z) {
+    if (z != _zoomed) setState(() => _zoomed = z);
+  }
+
+  Widget _zoomableImage(Uint8List bytes) {
     return _ZoomablePage(
-      onZoomChanged: (z) {
-        if (z != _zoomed) setState(() => _zoomed = z);
-      },
+      onZoomChanged: _onZoomChanged,
       child: Image.memory(
-        base64Decode(pure),
+        bytes,
         fit: BoxFit.contain,
         gaplessPlayback: true,
         errorBuilder: (ctx, err, stack) => const Center(
@@ -131,7 +186,7 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final count = widget.pages.length;
+    final count = widget.pageCount;
 
     return Dialog.fullscreen(
       child: Scaffold(
@@ -146,6 +201,15 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
               icon: const Icon(Icons.share_rounded),
               tooltip: count > 1 ? 'Share this page' : 'Share',
               onPressed: () async {
+                final imageBase64 = await _currentData();
+                if (imageBase64 == null) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      const SnackBar(content: Text('Could not share')),
+                    );
+                  }
+                  return;
+                }
                 final dummyEntry = VaultEntry(
                   id: 'temp',
                   rootKey: title,
@@ -175,7 +239,16 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
                 _page = i;
                 _zoomed = false;
               }),
-              itemBuilder: (ctx, i) => _pageView(ctx, widget.pages[i]),
+              itemBuilder: (ctx, i) {
+                final pages = widget.pages;
+                if (pages != null) return _pageView(ctx, pages[i]);
+                return _LazyPage(
+                  key: ValueKey(i),
+                  initial: widget.cachedPage?.call(i),
+                  load: () => widget.loadPage!(i),
+                  builder: _zoomableImage,
+                );
+              },
             ),
             if (count > 1)
               Positioned(
@@ -192,8 +265,9 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
                     child: Row(
                       mainAxisSize: MainAxisSize.min,
                       children: [
-                        for (var i = 0; i < count; i++)
-                          AnimatedContainer(
+                        if (count <= _maxDots) ...[
+                          for (var i = 0; i < count; i++)
+                            AnimatedContainer(
                             duration: const Duration(milliseconds: 200),
                             margin: const EdgeInsets.symmetric(horizontal: 3),
                             width: i == _page ? 16 : 6,
@@ -204,8 +278,9 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
                                   : cs.onInverseSurface.withValues(alpha: 0.4),
                               borderRadius: BorderRadius.circular(3),
                             ),
-                          ),
-                        const SizedBox(width: 8),
+                            ),
+                          const SizedBox(width: 8),
+                        ],
                         Text(
                           '${_page + 1} / $count',
                           style: Theme.of(context).textTheme.labelMedium?.copyWith(color: cs.onInverseSurface),
@@ -219,6 +294,48 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
         ),
       ),
     );
+  }
+}
+
+/// Beyond this many pages the indicator shows only "n / N".
+const _maxDots = 8;
+
+/// A page drawn on demand: a spinner until its bytes arrive, then [builder].
+class _LazyPage extends StatefulWidget {
+  final Uint8List? initial;
+  final Future<Uint8List?> Function() load;
+  final Widget Function(Uint8List bytes) builder;
+  const _LazyPage({super.key, required this.initial, required this.load, required this.builder});
+
+  @override
+  State<_LazyPage> createState() => _LazyPageState();
+}
+
+class _LazyPageState extends State<_LazyPage> {
+  Uint8List? _bytes;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _bytes = widget.initial;
+    if (_bytes == null) {
+      widget.load().then((b) {
+        if (mounted) setState(() => b == null ? _failed = true : _bytes = b);
+      }, onError: (_) {
+        if (mounted) setState(() => _failed = true);
+      });
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final bytes = _bytes;
+    if (bytes != null) return widget.builder(bytes);
+    if (_failed) {
+      return const Center(child: Icon(Icons.broken_image_rounded, size: 64, color: Colors.grey));
+    }
+    return const Center(child: CircularProgressIndicator());
   }
 }
 

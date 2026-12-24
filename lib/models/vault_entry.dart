@@ -32,7 +32,16 @@ class VaultAttachment {
   }
 }
 
-enum VaultSortMode { recent, alphabetical, favoritesFirst }
+/// Persisted by name (see AppSettings.setSortMode); append new modes only.
+enum VaultSortMode {
+  recent,
+  alphabetical,
+  favoritesFirst,
+
+  /// Entries with an expiry date first, soonest (already expired) first;
+  /// the rest after them, most recently updated first.
+  expiringSoon,
+}
 
 class VaultEntry {
   final String id;
@@ -242,6 +251,29 @@ class VaultEntry {
       createdAt: json['createdAt'] as int,
       updatedAt: json['updatedAt'] as int,
     );
+  }
+
+  /// Parses a backup's decoded JSON (a list of entry maps) completely, so
+  /// that nothing is written when any item is bad. Throws a
+  /// [FormatException] naming the first bad item (1-based).
+  static List<VaultEntry> listFromBackupJson(Object? decoded) {
+    if (decoded is! List) {
+      throw const FormatException('Backup does not contain a list of documents');
+    }
+    final out = <VaultEntry>[];
+    for (var i = 0; i < decoded.length; i++) {
+      final item = decoded[i];
+      try {
+        if (item is! Map<String, dynamic>) throw const FormatException('not an object');
+        final e = VaultEntry.fromJson(item);
+        if (e.id.trim().isEmpty) throw const FormatException('empty id');
+        out.add(e);
+      } catch (e) {
+        final why = e is FormatException ? e.message : e.toString();
+        throw FormatException('Document ${i + 1} of ${decoded.length} is invalid: $why');
+      }
+    }
+    return out;
   }
 
   /// All non-empty leaf fields as label-value maps.

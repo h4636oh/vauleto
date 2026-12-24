@@ -8,6 +8,7 @@ import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/crypto_service.dart';
+import '../services/app_settings.dart';
 import '../services/share_service.dart';
 import '../widgets/loading_indicator.dart';
 
@@ -27,6 +28,47 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   String? _pickedImportPath;
   String? _pickedImportContent;
   bool _isProcessing = false;
+
+  /// Import progress: entries written so far / total, null when not importing.
+  int? _importDone;
+  int? _importTotal;
+
+  DateTime? _lastBackupAt;
+  bool _lastBackupLoaded = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadLastBackup();
+  }
+
+  Future<void> _loadLastBackup() async {
+    final at = await AppSettings.getLastBackupAt();
+    if (!mounted) return;
+    setState(() {
+      _lastBackupAt = at;
+      _lastBackupLoaded = true;
+    });
+  }
+
+  /// "today", "yesterday", "3 days ago", "2 weeks ago", "5 months ago"...
+  static String _relativeDate(DateTime at, DateTime now) {
+    final days = DateTime(now.year, now.month, now.day)
+        .difference(DateTime(at.year, at.month, at.day))
+        .inDays;
+    if (days <= 0) return 'today';
+    if (days == 1) return 'yesterday';
+    if (days < 14) return '$days days ago';
+    if (days < 60) return '${days ~/ 7} weeks ago';
+    if (days < 730) return '${days ~/ 30} months ago';
+    return '${days ~/ 365} years ago';
+  }
+
+  String get _lastBackupText {
+    final at = _lastBackupAt;
+    if (at == null) return 'Never backed up';
+    return 'Last backup: ${_relativeDate(at, DateTime.now())}';
+  }
 
   @override
   void dispose() {
@@ -97,7 +139,14 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       payload,
       filename: 'vauleto-backup-$stamp.vault',
     );
-    if (!ok && mounted) {
+    if (ok) {
+      // The share sheet returned without error: the archive was written and
+      // handed over. (The platform does not tell us whether the user then
+      // dismissed the sheet, so this is the best "user has the file" signal.)
+      final now = DateTime.now();
+      await AppSettings.setLastBackupAt(now);
+      if (mounted) setState(() => _lastBackupAt = now);
+    } else if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
         const SnackBar(content: Text('Could not share backup file')),
       );
@@ -161,35 +210,83 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       );
       if (confirmed != true) return;
     }
+    if (!mounted) return;
 
-    setState(() => _isProcessing = true);
+    setState(() {
+      _isProcessing = true;
+      _importDone = null;
+      _importTotal = null;
+    });
+    final messenger = ScaffoldMessenger.of(context);
+    void fail(String message) {
+      if (!mounted) return;
+      setState(() {
+        _isProcessing = false;
+        _importDone = _importTotal = null;
+      });
+      messenger.showSnackBar(
+        SnackBar(content: Text(message), backgroundColor: Colors.redAccent),
+      );
+    }
+
+    final String decryptedJson;
     try {
-      final decryptedJson = await CryptoService.decryptArchive(
+      decryptedJson = await CryptoService.decryptArchive(
         archiveJson: payload,
         password: password,
       );
+    } catch (_) {
+      fail('Import failed: invalid password or corrupted .vault file');
+      return;
+    }
 
-      final List<dynamic> rawList = jsonDecode(decryptedJson);
-      for (final item in rawList) {
-        final entry = VaultEntry.fromJson(item as Map<String, dynamic>);
-        await ref.read(vaultProvider.notifier).addEntry(entry);
-      }
+    // Parse everything before writing anything: one bad item fails the import.
+    final List<VaultEntry> entries;
+    try {
+      entries = VaultEntry.listFromBackupJson(jsonDecode(decryptedJson));
+    } on FormatException catch (e) {
+      fail('Import failed, nothing was changed: ${e.message}');
+      return;
+    }
+    if (entries.isEmpty) {
+      fail('This backup contains no documents');
+      return;
+    }
 
-      if (!mounted) return;
-      setState(() => _isProcessing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Imported ${rawList.length} vault record(s)')),
+    try {
+      if (mounted) setState(() => _importTotal = entries.length);
+      final result = await ref.read(vaultProvider.notifier).importEntriesDetailed(
+        entries,
+        onProgress: (done, total) {
+          if (mounted) {
+            setState(() {
+              _importDone = done;
+              _importTotal = total;
+            });
+          }
+        },
       );
-      Navigator.of(context).pop();
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _isProcessing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Import failed: invalid password or corrupted .vault file'),
-          backgroundColor: Colors.redAccent,
+
+      final parts = [
+        if (result.added > 0) '${result.added} new',
+        if (result.replaced > 0) '${result.replaced} replaced',
+      ];
+      messenger.showSnackBar(
+        SnackBar(
+          content: Text(
+            'Imported ${result.total} document${result.total == 1 ? '' : 's'}'
+            '${parts.isEmpty ? '' : ' (${parts.join(', ')})'}',
+          ),
         ),
       );
+      if (!mounted) return;
+      setState(() {
+        _isProcessing = false;
+        _importDone = _importTotal = null;
+      });
+      Navigator.of(context).pop();
+    } catch (e) {
+      fail('Import failed, nothing was changed: $e');
     }
   }
 
@@ -247,6 +344,26 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                             prefixIcon: Icon(Icons.lock_outline_rounded),
                           ),
                         ),
+                        if (_lastBackupLoaded) ...[
+                          const SizedBox(height: 8),
+                          Row(
+                            children: [
+                              Icon(
+                                _lastBackupAt == null
+                                    ? Icons.history_toggle_off_rounded
+                                    : Icons.history_rounded,
+                                size: 16,
+                                color: colorScheme.onSurfaceVariant,
+                              ),
+                              const SizedBox(width: 6),
+                              Text(
+                                _lastBackupText,
+                                style: theme.textTheme.bodySmall
+                                    ?.copyWith(color: colorScheme.onSurfaceVariant),
+                              ),
+                            ],
+                          ),
+                        ],
                         _PasswordStrength(password: _exportPasswordController.text, minLength: _minPasswordLength),
                         const SizedBox(height: 16),
                         FilledButton.icon(
@@ -349,6 +466,26 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                           label: const Text('Decrypt & Import Archive'),
                           onPressed: _isProcessing ? null : _importBackup,
                         ),
+                        if (_importTotal != null) ...[
+                          const SizedBox(height: 16),
+                          ClipRRect(
+                            borderRadius: BorderRadius.circular(4),
+                            child: LinearProgressIndicator(
+                              value: _importDone == null ? null : _importDone! / _importTotal!,
+                              minHeight: 6,
+                            ),
+                          ),
+                          const SizedBox(height: 6),
+                          Text(
+                            _importDone == null
+                                ? 'Preparing ${_importTotal!} document(s)…'
+                                : _importDone! < _importTotal!
+                                    ? 'Encrypting ${_importDone!} of ${_importTotal!}…'
+                                    : 'Saving ${_importTotal!} document(s)…',
+                            style: theme.textTheme.bodySmall
+                                ?.copyWith(color: colorScheme.onSurfaceVariant),
+                          ),
+                        ],
                       ],
                     ),
                   ),

@@ -25,9 +25,14 @@ class DocumentPagesHeader extends StatefulWidget {
 }
 
 class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
-  late Future<List<DocPage>> _pages;
-  List<DocPage>? _ready;
+  /// Beyond this many pages the indicator shows only "n / N".
+  static const _maxDots = 8;
+
+  EntryPages? _ready;
   int _page = 0;
+
+  /// Bumped per load so a slow, outdated load can't replace a newer one.
+  int _loadId = 0;
 
   @override
   void initState() {
@@ -42,14 +47,21 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
   }
 
   void _load() {
+    final id = ++_loadId;
     _ready = DocumentPages.cachedForEntry(widget.entry);
-    _pages = _ready != null ? Future.value(_ready!) : DocumentPages.forEntry(widget.entry);
-    _pages.then((p) {
-      if (!mounted) return;
+    if (_ready != null) {
+      if (_page >= _ready!.length) _page = 0;
+      return;
+    }
+    DocumentPages.forEntry(widget.entry).then((p) {
+      if (!mounted || id != _loadId) return;
       setState(() {
         _ready = p;
         if (_page >= p.length) _page = 0;
       });
+    }, onError: (_) {
+      if (!mounted || id != _loadId) return;
+      setState(() => _ready = DocumentPages.cachedForEntry(widget.entry));
     });
   }
 
@@ -60,12 +72,48 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
     return (width * 0.8).clamp(200.0, max);
   }
 
-  void _openViewer(List<DocPage> pages, int index) {
+  void _openViewer(EntryPages pages, int index) {
     MediaViewerDialog.show(
       context,
-      pages: [for (final p in pages) p.dataUri],
+      pageCount: pages.length,
+      loadPage: (i) async => (await pages.load(i))?.bytes,
+      cachedPage: (i) => pages.cachedAt(i)?.bytes,
       initialPage: index,
       title: widget.entry.rootKey,
+    );
+  }
+
+  Widget _indicator(ColorScheme cs, int count) {
+    final fg = cs.onInverseSurface;
+    return IgnorePointer(
+      child: Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        decoration: BoxDecoration(
+          color: cs.inverseSurface.withValues(alpha: 0.6),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: count <= _maxDots
+            ? Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  for (var i = 0; i < count; i++)
+                    AnimatedContainer(
+                      duration: VauletoMotion.fast,
+                      margin: const EdgeInsets.symmetric(horizontal: 3),
+                      width: i == _page ? 16 : 6,
+                      height: 6,
+                      decoration: BoxDecoration(
+                        color: i == _page ? fg : fg.withValues(alpha: 0.45),
+                        borderRadius: BorderRadius.circular(3),
+                      ),
+                    ),
+                ],
+              )
+            : Text(
+                '${_page + 1} / $count',
+                style: Theme.of(context).textTheme.labelMedium?.copyWith(color: fg),
+              ),
+      ),
     );
   }
 
@@ -89,58 +137,98 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
             child: DocumentThumb(entry: widget.entry, size: 72),
           );
         } else {
-          strip = PageView.builder(
-            itemCount: pages.length,
-            onPageChanged: (i) => setState(() => _page = i),
-            itemBuilder: (ctx, i) => _PageTile(
-              page: pages[i],
-              onTap: () => _openViewer(pages, i),
-              onOpenPdf: pages[i].fromPdf ? () => widget.onOpenPdf(pages[i].source) : null,
-            ),
+          // The page indicator sits over the pages, so the strip keeps one
+          // height whatever the page count.
+          strip = Stack(
+            fit: StackFit.expand,
+            children: [
+              PageView.builder(
+                itemCount: pages.length,
+                onPageChanged: (i) => setState(() => _page = i),
+                itemBuilder: (ctx, i) {
+                  final source = pages.sourceAt(i);
+                  return _LazyTile(
+                    key: ValueKey('${source.id}:$i'),
+                    pages: pages,
+                    index: i,
+                    onTap: () => _openViewer(pages, i),
+                    onOpenPdf: source.isPdf ? () => widget.onOpenPdf(source) : null,
+                  );
+                },
+              ),
+              if (pages.length > 1)
+                Positioned(left: 0, right: 0, bottom: 10, child: Center(child: _indicator(cs, pages.length))),
+            ],
           );
         }
 
-        return Column(
-          children: [
-            Hero(
-              tag: 'doc-thumb-${widget.entry.id}',
-              flightShuttleBuilder: (ctx, anim, dir, from, to) => AnimatedBuilder(
-                animation: anim,
-                builder: (ctx, _) => ClipRRect(
-                  borderRadius: BorderRadius.circular(14 + 6 * anim.value),
-                  child: pages != null && pages.isNotEmpty
-                      ? Image.memory(pages.first.bytes, fit: BoxFit.cover, gaplessPlayback: true)
-                      : ColoredBox(color: cs.surfaceContainerHigh),
-                ),
-              ),
-              child: SizedBox(
-                height: height,
-                child: ClipRRect(borderRadius: BorderRadius.circular(20), child: strip),
-              ),
+        final first = pages?.cachedAt(0);
+        return Hero(
+          tag: 'doc-thumb-${widget.entry.id}',
+          flightShuttleBuilder: (ctx, anim, dir, from, to) => AnimatedBuilder(
+            animation: anim,
+            builder: (ctx, _) => ClipRRect(
+              borderRadius: BorderRadius.circular(14 + 6 * anim.value),
+              child: first != null
+                  ? Image.memory(first.bytes, fit: BoxFit.cover, gaplessPlayback: true)
+                  : ColoredBox(color: cs.surfaceContainerHigh),
             ),
-            if (pages != null && pages.length > 1)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    for (var i = 0; i < pages.length; i++)
-                      AnimatedContainer(
-                        duration: VauletoMotion.fast,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        width: i == _page ? 16 : 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: i == _page ? cs.primary : cs.outlineVariant,
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-          ],
+          ),
+          child: SizedBox(
+            height: height,
+            child: ClipRRect(borderRadius: BorderRadius.circular(20), child: strip),
+          ),
         );
       },
+    );
+  }
+}
+
+/// One page of the strip, drawn when it first comes into view.
+class _LazyTile extends StatefulWidget {
+  final EntryPages pages;
+  final int index;
+  final VoidCallback onTap;
+  final VoidCallback? onOpenPdf;
+  const _LazyTile({super.key, required this.pages, required this.index, required this.onTap, this.onOpenPdf});
+
+  @override
+  State<_LazyTile> createState() => _LazyTileState();
+}
+
+class _LazyTileState extends State<_LazyTile> {
+  DocPage? _page;
+  bool _failed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _page = widget.pages.cachedAt(widget.index);
+    // Even when this page is ready, asking keeps the next ones coming.
+    widget.pages.load(widget.index).then((p) {
+      if (!mounted || identical(p, _page)) return;
+      setState(() => p == null ? _failed = true : _page = p);
+    }, onError: (_) {
+      if (mounted && _page == null) setState(() => _failed = true);
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final page = _page;
+    if (page != null) {
+      return _PageTile(page: page, onTap: widget.onTap, onOpenPdf: widget.onOpenPdf);
+    }
+    return GestureDetector(
+      onTap: _failed ? widget.onOpenPdf : null,
+      child: Container(
+        color: cs.surfaceContainerHigh,
+        alignment: Alignment.center,
+        child: _failed
+            ? Icon(Icons.broken_image_rounded, size: 48, color: cs.onSurfaceVariant)
+            : const LoadingIndicator.small(),
+      ),
     );
   }
 }

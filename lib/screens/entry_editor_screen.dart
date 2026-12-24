@@ -861,22 +861,25 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       MediaViewerDialog.show(context, imageBase64: a.dataBase64, title: title);
       return;
     }
-    List<DocPage> pages;
+    int count;
     try {
-      pages = DocumentPages.cached(a) ?? await DocumentPages.forAttachment(a);
+      count = await DocumentPages.pageCount(a);
     } catch (_) {
-      pages = const [];
+      count = 0;
     }
     if (!mounted) return;
-    if (pages.isEmpty) {
+    if (count == 0) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(const SnackBar(content: Text("Couldn't open this PDF")));
       return;
     }
+    // Pages are drawn as they are swiped to, a few at a time.
     MediaViewerDialog.show(
       context,
-      pages: [for (final p in pages) p.dataUri],
+      pageCount: count,
+      loadPage: (i) async => (await DocumentPages.page(a, i))?.bytes,
+      cachedPage: (i) => DocumentPages.cachedPage(a, i)?.bytes,
       title: a.name ?? title,
     );
   }

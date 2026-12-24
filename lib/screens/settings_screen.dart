@@ -315,6 +315,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         return 'A–Z';
       case VaultSortMode.favoritesFirst:
         return 'Favorites first';
+      case VaultSortMode.expiringSoon:
+        return 'Expiring soon';
     }
   }
 

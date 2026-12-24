@@ -15,7 +15,9 @@ import '../widgets/vauleto_app_icon.dart';
 import 'credential_detail_screen.dart';
 import 'entry_editor_screen.dart';
 import 'onboarding_guide_screen.dart';
+import 'backup_screen.dart';
 import 'settings_screen.dart';
+import '../services/app_settings.dart';
 
 /// Home: search everything, copy the numbers you need, browse documents.
 class VaultHomeScreen extends ConsumerStatefulWidget {
@@ -37,6 +39,89 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   /// FAB label collapses while scrolling down through the list.
   bool _fabExtended = true;
+
+  /// When the last backup was made; read each time the list is shown.
+  DateTime? _lastBackup;
+  bool _backupDateKnown = false;
+  bool _backupNudgeDismissed = false;
+
+  static const _backupNudgeAfter = Duration(days: 30);
+
+  Future<void> _refreshBackupDate() async {
+    final at = await AppSettings.getLastBackupAt();
+    if (!mounted) return;
+    setState(() {
+      _lastBackup = at;
+      _backupDateKnown = true;
+    });
+  }
+
+  Future<void> _openBackup() async {
+    await VauletoMotion.push(context, const BackupScreen());
+    _refreshBackupDate();
+  }
+
+  Future<void> _confirmDeleteUnreadable(int count) async {
+    final cs = Theme.of(context).colorScheme;
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(count == 1 ? 'Delete unreadable document?' : 'Delete $count unreadable documents?'),
+        content: const Text(
+          "These can't be decrypted with this phone's key, so they can't be opened or "
+          'recovered here. If you have a backup that contains them, restore it instead. '
+          'Deleting cannot be undone.',
+        ),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(
+            style: FilledButton.styleFrom(backgroundColor: cs.error, foregroundColor: cs.onError),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok == true) await ref.read(vaultProvider.notifier).deleteUnreadable();
+  }
+
+  /// Notices above the list: documents that can't be opened, and a nudge
+  /// when the vault hasn't been backed up for a while.
+  List<Widget> _buildNotices(BuildContext context, VaultState state) {
+    final out = <Widget>[];
+    final unreadable = state.unreadableIds.length;
+    if (unreadable > 0) {
+      out.add(_Notice(
+        icon: LucideIcons.fileWarning,
+        tone: _NoticeTone.error,
+        text: unreadable == 1
+            ? "1 document can't be opened"
+            : "$unreadable documents can't be opened",
+        action: 'Review',
+        onAction: () => _confirmDeleteUnreadable(unreadable),
+      ));
+    }
+    if (!_backupDateKnown && state.isAppUnlocked) _refreshBackupDate();
+    final stale = _lastBackup == null || DateTime.now().difference(_lastBackup!) > _backupNudgeAfter;
+    if (_backupDateKnown && stale && !_backupNudgeDismissed && state.entries.isNotEmpty) {
+      out.add(_Notice(
+        icon: LucideIcons.archive,
+        tone: _NoticeTone.info,
+        text: _lastBackup == null
+            ? 'No backup yet'
+            : 'Last backup ${DateTime.now().difference(_lastBackup!).inDays} days ago',
+        action: 'Back up',
+        onAction: _openBackup,
+        onDismiss: () => setState(() => _backupNudgeDismissed = true),
+      ));
+    }
+    return [
+      for (final n in out)
+        SliverToBoxAdapter(
+          child: Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: n),
+        ),
+    ];
+  }
 
   /// Cards that already played their entrance; scrolling back never replays it.
   final Set<String> _introduced = {};
@@ -170,7 +255,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 
   void _openSettings() {
-    _unfocusThen(() => VauletoMotion.push(context, const SettingsScreen()));
+    _unfocusThen(() async {
+      await VauletoMotion.push(context, const SettingsScreen());
+      _refreshBackupDate(); // a backup may have been made from Settings
+    });
   }
 
   void _clearSearch() {
@@ -259,6 +347,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         return 'Name A–Z';
       case VaultSortMode.favoritesFirst:
         return 'Favorites first';
+      case VaultSortMode.expiringSoon:
+        return 'Expiring soon';
     }
   }
 
@@ -275,11 +365,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             for (final mode in VaultSortMode.values)
               ListTile(
                 leading: Icon(
-                  mode == VaultSortMode.recent
-                      ? LucideIcons.clock
-                      : mode == VaultSortMode.alphabetical
-                      ? LucideIcons.aLargeSmall
-                      : LucideIcons.star,
+                  switch (mode) {
+                    VaultSortMode.recent => LucideIcons.clock,
+                    VaultSortMode.alphabetical => LucideIcons.aLargeSmall,
+                    VaultSortMode.favoritesFirst => LucideIcons.star,
+                    VaultSortMode.expiringSoon => LucideIcons.calendarClock,
+                  },
                 ),
                 title: Text(_sortLabel(mode)),
                 trailing: mode == current
@@ -437,6 +528,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       }
       if (prev?.isAppUnlocked == true && next.isAppUnlocked == false) {
         _autoUnlockAttempted = false;
+        _backupDateKnown = false;
+        _backupNudgeDismissed = false;
         _searchController.clear();
         _introduced.clear();
       }
@@ -576,6 +669,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     if (searching) {
       slivers.addAll(_buildSearchResults(context, state, query));
     } else {
+      slivers.addAll(_buildNotices(context, state));
       slivers.addAll(_buildBrowse(context, state));
     }
 
@@ -1158,6 +1252,61 @@ class _DocumentCard extends StatelessWidget {
               ],
             ),
           ),
+        ),
+      ),
+    );
+  }
+}
+
+
+enum _NoticeTone { info, error }
+
+class _Notice extends StatelessWidget {
+  final IconData icon;
+  final _NoticeTone tone;
+  final String text;
+  final String action;
+  final VoidCallback onAction;
+  final VoidCallback? onDismiss;
+
+  const _Notice({
+    required this.icon,
+    required this.tone,
+    required this.text,
+    required this.action,
+    required this.onAction,
+    this.onDismiss,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final bg = tone == _NoticeTone.error ? cs.errorContainer : cs.secondaryContainer;
+    final fg = tone == _NoticeTone.error ? cs.onErrorContainer : cs.onSecondaryContainer;
+    return Material(
+      color: bg,
+      borderRadius: BorderRadius.circular(16),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 6, 6, 6),
+        child: Row(
+          children: [
+            Icon(icon, size: 20, color: fg),
+            const SizedBox(width: 12),
+            Expanded(
+              child: Text(text, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: fg)),
+            ),
+            TextButton(
+              onPressed: onAction,
+              style: TextButton.styleFrom(foregroundColor: fg),
+              child: Text(action),
+            ),
+            if (onDismiss != null)
+              IconButton(
+                tooltip: 'Not now',
+                onPressed: onDismiss,
+                icon: Icon(Icons.close_rounded, size: 18, color: fg),
+              ),
+          ],
         ),
       ),
     );

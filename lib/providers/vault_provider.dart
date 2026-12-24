@@ -25,6 +25,10 @@ class VaultState {
   /// otherwise, including while locked.
   final bool attachmentsLoaded;
 
+  /// Ids of stored documents that could not be decrypted or read at the last
+  /// load. Never deleted automatically; see [VaultNotifier.deleteUnreadable].
+  final List<String> unreadableIds;
+
   const VaultState({
     required this.entries,
     this.isLoading = false,
@@ -36,6 +40,7 @@ class VaultState {
     this.selectedTag,
     this.errorMessage,
     this.attachmentsLoaded = true,
+    this.unreadableIds = const [],
   });
 
   VaultState copyWith({
@@ -51,6 +56,7 @@ class VaultState {
     String? errorMessage,
     bool clearError = false,
     bool? attachmentsLoaded,
+    List<String>? unreadableIds,
   }) {
     return VaultState(
       entries: entries ?? this.entries,
@@ -63,6 +69,7 @@ class VaultState {
       selectedTag: clearSelectedTag ? null : (selectedTag ?? this.selectedTag),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
       attachmentsLoaded: attachmentsLoaded ?? this.attachmentsLoaded,
+      unreadableIds: unreadableIds ?? this.unreadableIds,
     );
   }
 
@@ -95,17 +102,32 @@ class VaultState {
       });
     }
 
-    final sorted = list.toList();
-    switch (sortMode) {
+    return sortEntries(list, sortMode);
+  }
+
+  /// [entries] as a new list in [mode]'s order.
+  static List<VaultEntry> sortEntries(Iterable<VaultEntry> entries, VaultSortMode mode) {
+    final sorted = entries.toList();
+    int recent(VaultEntry a, VaultEntry b) => b.updatedAt.compareTo(a.updatedAt);
+    switch (mode) {
       case VaultSortMode.alphabetical:
         sorted.sort((a, b) => a.rootKey.toLowerCase().compareTo(b.rootKey.toLowerCase()));
       case VaultSortMode.favoritesFirst:
         sorted.sort((a, b) {
           if (a.isFavorite != b.isFavorite) return a.isFavorite ? -1 : 1;
-          return b.updatedAt.compareTo(a.updatedAt);
+          return recent(a, b);
         });
       case VaultSortMode.recent:
-        sorted.sort((a, b) => b.updatedAt.compareTo(a.updatedAt));
+        sorted.sort(recent);
+      case VaultSortMode.expiringSoon:
+        // Ascending expiry puts already expired documents first, then the
+        // soonest to expire; documents without expiry go last.
+        sorted.sort((a, b) {
+          final ea = a.expiresAt, eb = b.expiresAt;
+          if (ea != null && eb != null && ea != eb) return ea.compareTo(eb);
+          if ((ea == null) != (eb == null)) return ea == null ? 1 : -1;
+          return recent(a, b);
+        });
     }
     return sorted;
   }
@@ -209,16 +231,17 @@ class VaultNotifier extends StateNotifier<VaultState> {
       attachmentsLoaded: _attachmentCacheComplete,
     );
     try {
-      final records = await VaultDatabase.getAllEntries(withAttachments: false);
+      final read = await VaultDatabase.readAllEntries(withAttachments: false);
       if (session != _lockCount) {
         state = state.copyWith(isLoading: false);
         return;
       }
-      final list = records.map(_withCachedAttachments).toList();
+      final list = read.entries.map(_withCachedAttachments).toList();
       state = state.copyWith(
         entries: list,
         isLoading: false,
         attachmentsLoaded: _attachmentCacheComplete,
+        unreadableIds: List.unmodifiable(read.unreadableIds),
       );
       if (!_attachmentCacheComplete) _startAttachmentLoad(session);
 
@@ -272,6 +295,7 @@ class VaultNotifier extends StateNotifier<VaultState> {
       searchQuery: '',
       clearError: true,
       attachmentsLoaded: true,
+      unreadableIds: const [],
     );
   }
 
@@ -360,6 +384,49 @@ class VaultNotifier extends StateNotifier<VaultState> {
     _rememberAttachments(entry);
     await VaultDatabase.insertEntry(entry);
     await loadVault();
+  }
+
+  /// Permanently deletes the documents listed in [VaultState.unreadableIds]
+  /// (and their attachments), then clears the list. Only on user request.
+  Future<void> deleteUnreadable() async {
+    final ids = state.unreadableIds;
+    if (ids.isEmpty) return;
+    await VaultDatabase.deleteEntries(ids);
+    for (final id in ids) {
+      _attachmentCache.remove(id);
+    }
+    final gone = ids.toSet();
+    state = state.copyWith(
+      unreadableIds: state.unreadableIds.where((id) => !gone.contains(id)).toList(),
+    );
+  }
+
+  /// Restores [entries] (e.g. from a backup) in ONE database transaction:
+  /// all are written or, if anything fails, none. Same id replaces the
+  /// stored entry including its attachments. Reloads once afterwards.
+  /// Returns how many entries were written.
+  Future<int> importEntries(
+    List<VaultEntry> entries, {
+    void Function(int done, int total)? onProgress,
+  }) async =>
+      (await importEntriesDetailed(entries, onProgress: onProgress)).total;
+
+  /// [importEntries], also telling how many were new and how many replaced.
+  Future<VaultUpsertResult> importEntriesDetailed(
+    List<VaultEntry> entries, {
+    void Function(int done, int total)? onProgress,
+  }) async {
+    final session = _lockCount;
+    final result = await VaultDatabase.upsertEntries(entries, onProgress: onProgress);
+    if (session == _lockCount) {
+      // Committed: these are now the stored attachments, so a reload (or a
+      // background load that read older rows) need not decrypt them again.
+      for (final e in entries) {
+        _rememberAttachments(e);
+      }
+      await loadVault();
+    }
+    return result;
   }
 }
 

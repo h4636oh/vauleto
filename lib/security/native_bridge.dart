@@ -90,21 +90,57 @@ class NativeBridge {
     }
   }
 
-  /// Draws the pages of a PDF as JPEG images, [width] pixels wide.
-  static Future<List<Uint8List>> renderPdfPages(
-    Uint8List pdf, {
-    int width = 1080,
-    int maxPages = 20,
-  }) async {
+  /// Number of pages in a PDF; 0 if it can't be read.
+  static Future<int> pdfPageCount(Uint8List pdf) async {
     try {
-      final pages = await _channel.invokeListMethod<Uint8List>('renderPdfPages', {
-        'bytes': pdf,
-        'width': width,
-        'maxPages': maxPages,
-      });
-      return pages ?? const [];
+      return await _channel.invokeMethod<int>('pdfPageCount', {'bytes': pdf}) ?? 0;
     } on PlatformException catch (_) {
-      return const [];
+      return 0;
     }
   }
+
+  /// Draws pages [from] until [from] + [count] of a PDF as JPEG images,
+  /// [width] pixels wide (fewer at the end of the document). Also reports
+  /// the document's page count; an unreadable PDF gives 0 pages.
+  static Future<PdfRender> renderPdfPages(
+    Uint8List pdf, {
+    int from = 0,
+    int count = 6,
+    int width = 1080,
+  }) async {
+    try {
+      final res = await _channel.invokeMapMethod<String, Object?>('renderPdfPages', {
+        'bytes': pdf,
+        'width': width,
+        'from': from,
+        'count': count,
+      });
+      if (res == null) return PdfRender.empty;
+      final pages = [for (final p in (res['pages'] as List? ?? const [])) p as Uint8List];
+      final aspects = [for (final a in (res['aspects'] as List? ?? const [])) (a as num).toDouble()];
+      return PdfRender(
+        pageCount: (res['pageCount'] as num?)?.toInt() ?? 0,
+        pages: pages,
+        aspects: aspects.length == pages.length ? aspects : null,
+      );
+    } on PlatformException catch (_) {
+      return PdfRender.empty;
+    }
+  }
+}
+
+/// Result of [NativeBridge.renderPdfPages].
+class PdfRender {
+  /// Pages in the whole document.
+  final int pageCount;
+
+  /// The requested pages, as JPEG bytes.
+  final List<Uint8List> pages;
+
+  /// Width / height of each page in [pages], when known.
+  final List<double>? aspects;
+
+  const PdfRender({required this.pageCount, required this.pages, this.aspects});
+
+  static const empty = PdfRender(pageCount: 0, pages: []);
 }

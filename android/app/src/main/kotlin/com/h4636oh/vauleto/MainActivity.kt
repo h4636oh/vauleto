@@ -161,23 +161,43 @@ class MainActivity : FlutterFragmentActivity() {
                         result.success(false)
                     }
                 }
-                "renderPdfPages" -> {
+                "pdfPageCount" -> {
                     val bytes = call.argument<ByteArray>("bytes")
-                    val width = call.argument<Int>("width") ?: 1080
-                    val maxPages = call.argument<Int>("maxPages") ?: 20
                     if (bytes == null) {
-                        result.success(emptyList<ByteArray>())
+                        result.success(0)
                         return@setMethodCallHandler
                     }
                     val main = Handler(Looper.getMainLooper())
-                    Thread {
-                        val pages = try {
-                            PdfPages.render(cacheDir, bytes, width, maxPages)
-                        } catch (e: Exception) {
-                            emptyList()
+                    PdfPages.executor.execute {
+                        val count = try {
+                            PdfPages.pageCount(cacheDir, bytes)
+                        } catch (e: Throwable) {
+                            0
                         }
-                        main.post { result.success(pages) }
-                    }.start()
+                        main.post { result.success(count) }
+                    }
+                }
+                "renderPdfPages" -> {
+                    // Pages [from, from + count) of the PDF, plus its page count.
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val width = call.argument<Int>("width") ?: 1080
+                    val from = call.argument<Int>("from") ?: 0
+                    val count = call.argument<Int>("count") ?: call.argument<Int>("maxPages") ?: 20
+                    val empty = mapOf("pageCount" to 0, "pages" to emptyList<ByteArray>(), "aspects" to emptyList<Double>())
+                    if (bytes == null) {
+                        result.success(empty)
+                        return@setMethodCallHandler
+                    }
+                    val main = Handler(Looper.getMainLooper())
+                    PdfPages.executor.execute {
+                        val reply = try {
+                            val r = PdfPages.render(cacheDir, bytes, width, from, count)
+                            mapOf("pageCount" to r.pageCount, "pages" to r.pages, "aspects" to r.aspects)
+                        } catch (e: Throwable) {
+                            empty
+                        }
+                        main.post { result.success(reply) }
+                    }
                 }
                 "openExternalFile" -> {
                     val path = call.argument<String>("path") ?: ""
