@@ -29,7 +29,10 @@ class OnboardingGuideScreen extends StatefulWidget {
   /// replay the welcome from its first page.
   static void show(BuildContext context, {bool isFirstLaunch = false}) {
     if (isFirstLaunch) {
-      VauletoMotion.push(context, const OnboardingGuideScreen(isFirstLaunch: true));
+      VauletoMotion.push(
+        context,
+        const OnboardingGuideScreen(isFirstLaunch: true),
+      );
     } else {
       VauletoMotion.push(context, const _WalkthroughWithWelcome());
     }
@@ -51,7 +54,9 @@ class _WalkthroughWithWelcome extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return WalkthroughScreen(
-      onShowWelcome: () => Navigator.of(context).pushReplacement(_fadeRoute(const OnboardingGuideScreen())),
+      onShowWelcome: () => Navigator.of(
+        context,
+      ).pushReplacement(_fadeRoute(const OnboardingGuideScreen())),
     );
   }
 }
@@ -60,10 +65,11 @@ Route<void> _fadeRoute(Widget page) => PageRouteBuilder<void>(
   transitionDuration: VauletoMotion.normal,
   reverseTransitionDuration: VauletoMotion.fast,
   pageBuilder: (context, animation, secondaryAnimation) => page,
-  transitionsBuilder: (context, animation, secondaryAnimation, child) => FadeTransition(
-    opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
-    child: child,
-  ),
+  transitionsBuilder: (context, animation, secondaryAnimation, child) =>
+      FadeTransition(
+        opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+        child: child,
+      ),
 );
 
 class _WelcomePage {
@@ -96,7 +102,11 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
   final PageController _controller = PageController();
   int _page = 0;
 
+  /// On first launch the license must be accepted before the app opens.
+  bool _accepted = false;
+
   bool get _isLast => _page == _welcomePages.length - 1;
+  bool get _needsAccept => widget.isFirstLaunch && !_accepted;
 
   @override
   void dispose() {
@@ -113,12 +123,18 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
   void _showMeAround() {
     OnboardingGuideScreen.markSeen();
     VauletoMotion.mediumHaptic();
-    Navigator.of(context).pushReplacement(_fadeRoute(const WalkthroughScreen(initialPage: 1)));
+    Navigator.of(
+      context,
+    ).pushReplacement(_fadeRoute(const WalkthroughScreen(initialPage: 1)));
   }
 
   void _goTo(int page) {
     VauletoMotion.selectionHaptic();
-    _controller.animateToPage(page, duration: VauletoMotion.normal, curve: Curves.easeOutCubic);
+    _controller.animateToPage(
+      page,
+      duration: VauletoMotion.normal,
+      curve: Curves.easeOutCubic,
+    );
   }
 
   @override
@@ -126,75 +142,85 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
-    return Scaffold(
-      body: SafeArea(
-        child: Column(
-          children: [
-            // Skip sits top right until the last page, which has its own choices.
-            SizedBox(
-              height: 56,
-              child: Align(
-                alignment: Alignment.centerRight,
-                child: Padding(
-                  padding: const EdgeInsets.only(right: 8),
-                  child: AnimatedOpacity(
-                    opacity: _isLast ? 0 : 1,
-                    duration: VauletoMotion.fast,
-                    child: IgnorePointer(
-                      ignoring: _isLast,
-                      child: TextButton(
-                        key: const ValueKey('welcome-skip'),
-                        onPressed: _close,
-                        child: const Text('Skip'),
+    return PopScope(
+      canPop: !_needsAccept,
+      child: Scaffold(
+        body: SafeArea(
+          child: Column(
+            children: [
+              // Skip sits top right until the last page, which has its own choices.
+              // On first launch it jumps to that page, where the license is.
+              SizedBox(
+                height: 56,
+                child: Align(
+                  alignment: Alignment.centerRight,
+                  child: Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: AnimatedOpacity(
+                      opacity: _isLast ? 0 : 1,
+                      duration: VauletoMotion.fast,
+                      child: IgnorePointer(
+                        ignoring: _isLast,
+                        child: TextButton(
+                          key: const ValueKey('welcome-skip'),
+                          onPressed: widget.isFirstLaunch
+                              ? () => _goTo(_welcomePages.length - 1)
+                              : _close,
+                          child: const Text('Skip'),
+                        ),
                       ),
                     ),
                   ),
                 ),
               ),
-            ),
-            Expanded(
-              child: PageView.builder(
-                controller: _controller,
-                itemCount: _welcomePages.length,
-                onPageChanged: (i) => setState(() => _page = i),
-                itemBuilder: (context, i) {
-                  final p = _welcomePages[i];
-                  return _WelcomeBody(page: p, active: i == _page);
-                },
+              Expanded(
+                child: PageView.builder(
+                  controller: _controller,
+                  itemCount: _welcomePages.length,
+                  onPageChanged: (i) => setState(() => _page = i),
+                  itemBuilder: (context, i) {
+                    final p = _welcomePages[i];
+                    return _WelcomeBody(page: p, active: i == _page);
+                  },
+                ),
               ),
-            ),
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                for (var i = 0; i < _welcomePages.length; i++)
-                  AnimatedContainer(
-                    duration: VauletoMotion.fast,
-                    curve: Curves.easeOutCubic,
-                    margin: const EdgeInsets.symmetric(horizontal: 4),
-                    width: i == _page ? 24 : 8,
-                    height: 8,
-                    decoration: BoxDecoration(
-                      color: i == _page ? cs.primary : cs.outlineVariant,
-                      borderRadius: BorderRadius.circular(4),
+              Row(
+                mainAxisAlignment: MainAxisAlignment.center,
+                children: [
+                  for (var i = 0; i < _welcomePages.length; i++)
+                    AnimatedContainer(
+                      duration: VauletoMotion.fast,
+                      curve: Curves.easeOutCubic,
+                      margin: const EdgeInsets.symmetric(horizontal: 4),
+                      width: i == _page ? 24 : 8,
+                      height: 8,
+                      decoration: BoxDecoration(
+                        color: i == _page ? cs.primary : cs.outlineVariant,
+                        borderRadius: BorderRadius.circular(4),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 16),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+                child: AnimatedSwitcher(
+                  duration: VauletoMotion.normal,
+                  switchInCurve: Curves.easeOutCubic,
+                  switchOutCurve: Curves.easeInCubic,
+                  transitionBuilder: (child, animation) => FadeTransition(
+                    opacity: animation,
+                    child: SizeTransition(
+                      sizeFactor: animation,
+                      alignment: Alignment.bottomCenter,
+                      child: child,
                     ),
                   ),
-              ],
-            ),
-            const SizedBox(height: 16),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
-              child: AnimatedSwitcher(
-                duration: VauletoMotion.normal,
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, animation) => FadeTransition(
-                  opacity: animation,
-                  child: SizeTransition(sizeFactor: animation, alignment: Alignment.bottomCenter, child: child),
+                  child: _isLast ? _lastButtons(theme) : _nextButton(),
                 ),
-                child: _isLast ? _lastButtons(theme) : _nextButton(),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );
@@ -223,10 +249,12 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
           width: double.infinity,
           child: FilledButton(
             key: const ValueKey('welcome-get-started'),
-            onPressed: () {
-              VauletoMotion.mediumHaptic();
-              _close();
-            },
+            onPressed: _needsAccept
+                ? null
+                : () {
+                    VauletoMotion.mediumHaptic();
+                    _close();
+                  },
             child: const Text('Get started'),
           ),
         ),
@@ -237,25 +265,40 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
             key: const ValueKey('welcome-show-around'),
             icon: const Icon(Icons.map_outlined),
             label: const Text('Show me around'),
-            onPressed: _showMeAround,
+            onPressed: _needsAccept ? null : _showMeAround,
           ),
         ),
         if (widget.isFirstLaunch) ...[
           const SizedBox(height: 8),
+          CheckboxListTile(
+            key: const ValueKey('welcome-accept'),
+            value: _accepted,
+            onChanged: (v) => setState(() => _accepted = v ?? false),
+            controlAffinity: ListTileControlAffinity.leading,
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            title: const Text('I accept the license'),
+          ),
           Wrap(
             alignment: WrapAlignment.center,
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
                 'Vauleto is free software under the GNU GPL v2.',
-                style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: cs.onSurfaceVariant,
+                ),
               ),
               TextButton(
                 style: TextButton.styleFrom(
                   visualDensity: VisualDensity.compact,
-                  textStyle: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                  textStyle: theme.textTheme.bodySmall?.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
                 ),
-                onPressed: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html'),
+                onPressed: () => NativeBridge.launchUrl(
+                  'https://www.gnu.org/licenses/gpl-2.0.html',
+                ),
                 child: const Text('Read the license'),
               ),
             ],
@@ -294,13 +337,18 @@ class _WelcomeBody extends StatelessWidget {
               Text(
                 page.title,
                 textAlign: TextAlign.center,
-                style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800),
+                style: theme.textTheme.headlineMedium?.copyWith(
+                  fontWeight: FontWeight.w800,
+                ),
               ),
               const SizedBox(height: 12),
               Text(
                 page.body,
                 textAlign: TextAlign.center,
-                style: theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant, height: 1.45),
+                style: theme.textTheme.bodyLarge?.copyWith(
+                  color: cs.onSurfaceVariant,
+                  height: 1.45,
+                ),
               ),
             ],
           ),

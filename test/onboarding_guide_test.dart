@@ -39,16 +39,30 @@ Future<bool> _seen() async => (await SharedPreferences.getInstance()).getBool('h
 void main() {
   setUp(() => SharedPreferences.setMockInitialValues({}));
 
-  testWidgets('welcome renders and Skip closes it and marks it seen', (tester) async {
+  testWidgets('first run: Skip goes to the license, which must be accepted', (tester) async {
     await _open(tester);
 
     expect(find.text('Welcome to Vauleto'), findsOneWidget);
-    expect(find.byKey(const ValueKey('welcome-skip')), findsOneWidget);
-
     await tester.tap(find.byKey(const ValueKey('welcome-skip')));
     await tester.pumpAndSettle();
 
-    expect(find.text('Welcome to Vauleto'), findsNothing);
+    // Skip lands on the last page; nothing closes until the box is ticked.
+    expect(find.text('Add your first document'), findsOneWidget);
+    expect(find.text('I accept the license'), findsOneWidget);
+    await tester.tap(find.byKey(const ValueKey('welcome-get-started')));
+    await tester.pumpAndSettle();
+    expect(find.text('open guide'), findsNothing);
+    expect(await _seen(), isFalse);
+
+    // Back is blocked too.
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Add your first document'), findsOneWidget);
+
+    await tester.tap(find.byKey(const ValueKey('welcome-accept')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('welcome-get-started')));
+    await tester.pumpAndSettle();
     expect(find.text('open guide'), findsOneWidget);
     expect(await _seen(), isTrue);
   });
@@ -65,6 +79,8 @@ void main() {
     expect(find.text('Add your first document'), findsOneWidget);
     expect(find.text('Show me around'), findsOneWidget);
 
+    await tester.tap(find.byKey(const ValueKey('welcome-accept')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('welcome-get-started')));
     await tester.pumpAndSettle();
     expect(find.text('open guide'), findsOneWidget);
@@ -77,6 +93,8 @@ void main() {
       await tester.tap(find.byKey(const ValueKey('welcome-next')));
       await tester.pumpAndSettle();
     }
+    await tester.tap(find.byKey(const ValueKey('welcome-accept')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('welcome-show-around')));
     await tester.pumpAndSettle();
 
