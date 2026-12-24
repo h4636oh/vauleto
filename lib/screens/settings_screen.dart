@@ -211,23 +211,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             title: 'License',
             onTap: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html'),
           ),
-
-          _groupDivider(colorScheme),
-
           _SettingsNavRow(
             icon: LucideIcons.info,
             title: 'About',
             onTap: () => _showAbout(context, theme, muted),
-          ),
-          _SettingsNavRow(
-            icon: LucideIcons.circleHelp,
-            title: 'Help',
-            onTap: () => OnboardingGuideScreen.show(context),
-          ),
-          _SettingsNavRow(
-            icon: LucideIcons.heartHandshake,
-            title: 'Support',
-            onTap: () => NativeBridge.launchUrl('https://h4636oh.com'),
           ),
 
           _groupDivider(colorScheme),

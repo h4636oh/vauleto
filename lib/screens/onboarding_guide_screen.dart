@@ -1,20 +1,22 @@
 import 'package:flutter/material.dart';
-import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../security/native_bridge.dart';
-import '../widgets/motion.dart';
 
+import '../security/native_bridge.dart';
+import '../widgets/guide_art.dart';
+import '../widgets/motion.dart';
+import 'guide/walkthrough_screen.dart';
+
+/// The welcome (three short pages) shown on first run. Its last page offers
+/// the walkthrough, "How to use Vauleto". From Settings → Guide, [show]
+/// opens the walkthrough straight away.
 class OnboardingGuideScreen extends StatefulWidget {
   final bool isFirstLaunch;
 
-  const OnboardingGuideScreen({
-    super.key,
-    this.isFirstLaunch = false,
-  });
+  const OnboardingGuideScreen({super.key, this.isFirstLaunch = false});
 
   static const String _keyHasSeen = 'has_seen_vaulet_onboarding_v2';
 
-  /// Automatically opens the full-page guide on first launch.
+  /// Opens the welcome on first launch.
   static Future<void> showIfFirstLaunch(BuildContext context) async {
     final prefs = await SharedPreferences.getInstance();
     final hasSeen = prefs.getBool(_keyHasSeen) ?? false;
@@ -23,12 +25,14 @@ class OnboardingGuideScreen extends StatefulWidget {
     }
   }
 
-  /// Navigates to the full-page guide screen.
+  /// First launch: the welcome. Otherwise: the walkthrough, which can
+  /// replay the welcome from its first page.
   static void show(BuildContext context, {bool isFirstLaunch = false}) {
-    VauletoMotion.push(
-      context,
-      OnboardingGuideScreen(isFirstLaunch: isFirstLaunch),
-    );
+    if (isFirstLaunch) {
+      VauletoMotion.push(context, const OnboardingGuideScreen(isFirstLaunch: true));
+    } else {
+      VauletoMotion.push(context, const _WalkthroughWithWelcome());
+    }
   }
 
   static Future<void> markSeen() async {
@@ -40,371 +44,266 @@ class OnboardingGuideScreen extends StatefulWidget {
   State<OnboardingGuideScreen> createState() => _OnboardingGuideScreenState();
 }
 
+/// The walkthrough as opened from Settings, with "See the welcome again".
+class _WalkthroughWithWelcome extends StatelessWidget {
+  const _WalkthroughWithWelcome();
+
+  @override
+  Widget build(BuildContext context) {
+    return WalkthroughScreen(
+      onShowWelcome: () => Navigator.of(context).pushReplacement(_fadeRoute(const OnboardingGuideScreen())),
+    );
+  }
+}
+
+Route<void> _fadeRoute(Widget page) => PageRouteBuilder<void>(
+  transitionDuration: VauletoMotion.normal,
+  reverseTransitionDuration: VauletoMotion.fast,
+  pageBuilder: (context, animation, secondaryAnimation) => page,
+  transitionsBuilder: (context, animation, secondaryAnimation, child) => FadeTransition(
+    opacity: CurvedAnimation(parent: animation, curve: Curves.easeOut),
+    child: child,
+  ),
+);
+
+class _WelcomePage {
+  final WelcomeArt Function() art;
+  final String title;
+  final String body;
+
+  const _WelcomePage(this.art, this.title, this.body);
+}
+
+final _welcomePages = [
+  _WelcomePage(
+    WelcomeArt.vault,
+    'Welcome to Vauleto',
+    'Your IDs, cards and papers in one place, ready whenever you need a number.',
+  ),
+  _WelcomePage(
+    WelcomeArt.privacy,
+    'Only on this phone',
+    'Everything is encrypted and opens with your fingerprint or PIN. No account, no cloud.',
+  ),
+  _WelcomePage(
+    WelcomeArt.scan,
+    'Add your first document',
+    'Tap Add, then Auto, and scan it. Vauleto fills in the name, numbers and expiry date for you.',
+  ),
+];
+
 class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
-  final PageController _pageController = PageController();
-  int _currentPage = 0;
-  bool _agreedToTerms = false;
+  final PageController _controller = PageController();
+  int _page = 0;
 
-  static const List<Map<String, dynamic>> _featurePages = [
-    {
-      'icon': Icons.document_scanner_rounded,
-      'title': 'Scan once, find it forever',
-      'subtitle': 'IDs, bills, certificates, policies',
-      'description':
-          'Tap Add and scan a document or pick a photo or PDF. Vauleto reads the text on your phone so names and numbers become fields you can search and copy.',
-      'type': 'info',
-    },
-    {
-      'icon': Icons.content_copy_rounded,
-      'title': 'Numbers in one tap',
-      'subtitle': 'Search · tap to copy · auto-clearing clipboard',
-      'description':
-          'Search for “passport” or the last digits of a number. Tap any field to copy it; the clipboard clears itself after 30 seconds.',
-      'type': 'info',
-    },
-    {
-      'icon': Icons.lock_rounded,
-      'title': 'Private by design',
-      'subtitle': 'Encrypted · offline · your backups',
-      'description':
-          'Everything is encrypted on this phone with AES-256-GCM and never uploaded. Make a password-protected backup from Settings → Backup and restore.',
-      'type': 'info',
-    },
-  ];
-
-  List<Map<String, dynamic>> get _pages {
-    if (widget.isFirstLaunch) {
-      return [
-        const {
-          'icon': Icons.gavel_rounded,
-          'title': 'GNU GPL v2 License & Agreement',
-          'subtitle': 'Terms of Use & Open Source License',
-          'type': 'license_agreement',
-        },
-        ..._featurePages,
-      ];
-    }
-    return _featurePages;
-  }
-
-  void _finishOnboarding() {
-    OnboardingGuideScreen.markSeen();
-    if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-  }
-
-  void _skipOrClose() {
-    // Skipping still marks seen so first-launch does not loop forever.
-    OnboardingGuideScreen.markSeen();
-    if (Navigator.of(context).canPop()) {
-      Navigator.of(context).pop();
-    }
-  }
+  bool get _isLast => _page == _welcomePages.length - 1;
 
   @override
   void dispose() {
-    _pageController.dispose();
+    _controller.dispose();
     super.dispose();
   }
 
-  Widget _buildBulletPoint(
-    BuildContext context, {
-    required IconData icon,
-    required String title,
-    required String desc,
-  }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    return Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Icon(icon, size: 20, color: colorScheme.primary),
-        const SizedBox(width: 12),
-        Expanded(
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  fontWeight: FontWeight.bold,
-                  color: colorScheme.onSurface,
-                ),
-              ),
-              const SizedBox(height: 2),
-              Text(
-                desc,
-                style: theme.textTheme.bodySmall?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                  height: 1.3,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ],
-    );
+  void _close() {
+    // Skipping counts as seen too, so the welcome never loops.
+    OnboardingGuideScreen.markSeen();
+    Navigator.of(context).maybePop();
+  }
+
+  void _showMeAround() {
+    OnboardingGuideScreen.markSeen();
+    VauletoMotion.mediumHaptic();
+    Navigator.of(context).pushReplacement(_fadeRoute(const WalkthroughScreen(initialPage: 1)));
+  }
+
+  void _goTo(int page) {
+    VauletoMotion.selectionHaptic();
+    _controller.animateToPage(page, duration: VauletoMotion.normal, curve: Curves.easeOutCubic);
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-    final isLastPage = _currentPage == _pages.length - 1;
+    final cs = theme.colorScheme;
 
     return Scaffold(
-      appBar: AppBar(
-        automaticallyImplyLeading: false,
-        title: Text('Guide · ${_currentPage + 1} of ${_pages.length}'),
-        actions: [
-          TextButton(
-            onPressed: _skipOrClose,
-            child: Text(widget.isFirstLaunch ? 'Skip' : 'Close'),
-          ),
-        ],
-      ),
       body: SafeArea(
         child: Column(
           children: [
-            // Full Page Carousel
-            Expanded(
-              child: PageView.builder(
-                controller: _pageController,
-                itemCount: _pages.length,
-                onPageChanged: (idx) {
-                  setState(() {
-                    _currentPage = idx;
-                  });
-                },
-                itemBuilder: (ctx, index) {
-                  final item = _pages[index];
-                  final pageType = item['type'] as String;
-
-                  return Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
-                    child: Center(
-                      child: SingleChildScrollView(
-                        child: Column(
-                          mainAxisAlignment: MainAxisAlignment.center,
-                          children: [
-                            Container(
-                              padding: const EdgeInsets.all(28),
-                              decoration: BoxDecoration(
-                                color: colorScheme.primaryContainer.withValues(alpha: 0.6),
-                                shape: BoxShape.circle,
-                              ),
-                              child: Icon(
-                                item['icon'] as IconData,
-                                size: 72,
-                                color: colorScheme.onPrimaryContainer,
-                              ),
-                            ),
-                            const SizedBox(height: 24),
-                            Text(
-                              item['title'] as String,
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.headlineSmall?.copyWith(
-                                fontWeight: FontWeight.bold,
-                                color: colorScheme.onSurface,
-                              ),
-                            ),
-                            const SizedBox(height: 6),
-                            Text(
-                              item['subtitle'] as String,
-                              textAlign: TextAlign.center,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w600,
-                                color: colorScheme.primary,
-                              ),
-                            ),
-                            const SizedBox(height: 16),
-                            if (pageType == 'license_agreement') ...[
-                              Card(
-                                color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(16.0),
-                                  child: Column(
-                                    crossAxisAlignment: CrossAxisAlignment.start,
-                                    children: [
-                                      _buildBulletPoint(
-                                        context,
-                                        icon: Icons.code_rounded,
-                                        title: '1. Free & Open Source (GNU GPL v2)',
-                                        desc:
-                                            'Vauleto is licensed under the GNU General Public License v2. Free to use, inspect, and modify.',
-                                      ),
-                                      const SizedBox(height: 12),
-                                      _buildBulletPoint(
-                                        context,
-                                        icon: Icons.wifi_off_rounded,
-                                        title: '2. Offline by design',
-                                        desc:
-                                            'Release builds omit INTERNET. Secrets stay on-device; you are responsible for backups and device security.',
-                                      ),
-                                      const SizedBox(height: 12),
-                                      _buildBulletPoint(
-                                        context,
-                                        icon: Icons.shield_outlined,
-                                        title: '3. Provided "AS IS" Without Warranty',
-                                        desc:
-                                            'Software is provided without guarantee. Developer is not liable for data loss or lost passcodes.',
-                                      ),
-                                      const SizedBox(height: 12),
-                                      _buildBulletPoint(
-                                        context,
-                                        icon: LucideIcons.archive,
-                                        title: '4. Local Vault Responsibility',
-                                        desc:
-                                            'You maintain sole responsibility for exporting and backing up your local encrypted archives.',
-                                      ),
-                                    ],
-                                  ),
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              SizedBox(
-                                width: double.infinity,
-                                child: OutlinedButton.icon(
-                                  icon: const Icon(Icons.open_in_new_rounded, size: 16),
-                                  label: const Text('Read Full GNU GPL v2 License'),
-                                  onPressed: () {
-                                    NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html');
-                                  },
-                                ),
-                              ),
-                              const SizedBox(height: 12),
-                              Card(
-                                color: colorScheme.surfaceContainerHigh,
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                  side: BorderSide(
-                                    color: _agreedToTerms ? colorScheme.primary : colorScheme.outline,
-                                    width: _agreedToTerms ? 1.5 : 1.0,
-                                  ),
-                                ),
-                                child: CheckboxListTile(
-                                  value: _agreedToTerms,
-                                  activeColor: colorScheme.primary,
-                                  title: Text(
-                                    'I accept the GNU GPL v2 License & Terms',
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      fontWeight: FontWeight.bold,
-                                      color: colorScheme.onSurface,
-                                    ),
-                                  ),
-                                  onChanged: (val) {
-                                    setState(() {
-                                      _agreedToTerms = val ?? false;
-                                    });
-                                  },
-                                ),
-                              ),
-                            ] else ...[
-                              Card(
-                                color: colorScheme.surfaceContainerHighest.withValues(alpha: 0.5),
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(20),
-                                ),
-                                child: Padding(
-                                  padding: const EdgeInsets.all(18.0),
-                                  child: Text(
-                                    item['description'] as String,
-                                    textAlign: TextAlign.center,
-                                    style: theme.textTheme.bodyMedium?.copyWith(
-                                      color: colorScheme.onSurfaceVariant,
-                                      height: 1.5,
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            ],
-                          ],
-                        ),
+            // Skip sits top right until the last page, which has its own choices.
+            SizedBox(
+              height: 56,
+              child: Align(
+                alignment: Alignment.centerRight,
+                child: Padding(
+                  padding: const EdgeInsets.only(right: 8),
+                  child: AnimatedOpacity(
+                    opacity: _isLast ? 0 : 1,
+                    duration: VauletoMotion.fast,
+                    child: IgnorePointer(
+                      ignoring: _isLast,
+                      child: TextButton(
+                        key: const ValueKey('welcome-skip'),
+                        onPressed: _close,
+                        child: const Text('Skip'),
                       ),
                     ),
-                  );
-                },
-              ),
-            ),
-            // Page Indicator Dots
-            Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: List.generate(
-                _pages.length,
-                (idx) => AnimatedContainer(
-                  duration: const Duration(milliseconds: 250),
-                  margin: const EdgeInsets.symmetric(horizontal: 5),
-                  width: _currentPage == idx ? 24 : 8,
-                  height: 8,
-                  decoration: BoxDecoration(
-                    color: _currentPage == idx ? colorScheme.primary : colorScheme.outlineVariant,
-                    borderRadius: BorderRadius.circular(4),
                   ),
                 ),
               ),
             ),
-            const SizedBox(height: 16),
-            // Bottom Controls
-            Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 24.0, vertical: 12.0),
-              child: Row(
-                children: [
-                  if (_currentPage > 0) ...[
-                    Expanded(
-                      child: OutlinedButton.icon(
-                        icon: const Icon(Icons.arrow_back_rounded, size: 18),
-                        label: const Text('Back'),
-                        style: OutlinedButton.styleFrom(
-                          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
-                        ),
-                        onPressed: () {
-                          VauletoMotion.selectionHaptic();
-                          _pageController.previousPage(
-                            duration: VauletoMotion.normal,
-                            curve: Curves.easeOutCubic,
-                          );
-                        },
-                      ),
-                    ),
-                    const SizedBox(width: 12),
-                  ],
-                  Expanded(
-                    child: FilledButton.icon(
-                    icon: Icon(
-                      isLastPage ? Icons.check_rounded : Icons.arrow_forward_rounded,
-                      size: 18,
-                    ),
-                    label: Text(isLastPage ? 'Got it' : 'Next'),
-                    style: FilledButton.styleFrom(
-                      padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
-                    ),
-                    onPressed: (_pages[_currentPage]['type'] == 'license_agreement' && !_agreedToTerms)
-                        ? null
-                        : (isLastPage
-                            ? () {
-                                VauletoMotion.mediumHaptic();
-                                _finishOnboarding();
-                              }
-                            : () {
-                                VauletoMotion.selectionHaptic();
-                                _pageController.nextPage(
-                                  duration: VauletoMotion.normal,
-                                  curve: Curves.easeOutCubic,
-                                );
-                              }),
+            Expanded(
+              child: PageView.builder(
+                controller: _controller,
+                itemCount: _welcomePages.length,
+                onPageChanged: (i) => setState(() => _page = i),
+                itemBuilder: (context, i) {
+                  final p = _welcomePages[i];
+                  return _WelcomeBody(page: p, active: i == _page);
+                },
+              ),
+            ),
+            Row(
+              mainAxisAlignment: MainAxisAlignment.center,
+              children: [
+                for (var i = 0; i < _welcomePages.length; i++)
+                  AnimatedContainer(
+                    duration: VauletoMotion.fast,
+                    curve: Curves.easeOutCubic,
+                    margin: const EdgeInsets.symmetric(horizontal: 4),
+                    width: i == _page ? 24 : 8,
+                    height: 8,
+                    decoration: BoxDecoration(
+                      color: i == _page ? cs.primary : cs.outlineVariant,
+                      borderRadius: BorderRadius.circular(4),
                     ),
                   ),
-                ],
+              ],
+            ),
+            const SizedBox(height: 16),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+              child: AnimatedSwitcher(
+                duration: VauletoMotion.normal,
+                switchInCurve: Curves.easeOutCubic,
+                switchOutCurve: Curves.easeInCubic,
+                transitionBuilder: (child, animation) => FadeTransition(
+                  opacity: animation,
+                  child: SizeTransition(sizeFactor: animation, alignment: Alignment.bottomCenter, child: child),
+                ),
+                child: _isLast ? _lastButtons(theme) : _nextButton(),
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+
+  Widget _nextButton() {
+    return SizedBox(
+      key: const ValueKey('next'),
+      width: double.infinity,
+      child: FilledButton.icon(
+        key: const ValueKey('welcome-next'),
+        icon: const Icon(Icons.arrow_forward_rounded),
+        label: const Text('Next'),
+        onPressed: () => _goTo(_page + 1),
+      ),
+    );
+  }
+
+  Widget _lastButtons(ThemeData theme) {
+    final cs = theme.colorScheme;
+    return Column(
+      key: const ValueKey('last'),
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        SizedBox(
+          width: double.infinity,
+          child: FilledButton(
+            key: const ValueKey('welcome-get-started'),
+            onPressed: () {
+              VauletoMotion.mediumHaptic();
+              _close();
+            },
+            child: const Text('Get started'),
+          ),
+        ),
+        const SizedBox(height: 8),
+        SizedBox(
+          width: double.infinity,
+          child: OutlinedButton.icon(
+            key: const ValueKey('welcome-show-around'),
+            icon: const Icon(Icons.map_outlined),
+            label: const Text('Show me around'),
+            onPressed: _showMeAround,
+          ),
+        ),
+        if (widget.isFirstLaunch) ...[
+          const SizedBox(height: 8),
+          Wrap(
+            alignment: WrapAlignment.center,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: [
+              Text(
+                'Vauleto is free software under the GNU GPL v2.',
+                style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+              ),
+              TextButton(
+                style: TextButton.styleFrom(
+                  visualDensity: VisualDensity.compact,
+                  textStyle: theme.textTheme.bodySmall?.copyWith(fontWeight: FontWeight.w600),
+                ),
+                onPressed: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html'),
+                child: const Text('Read the license'),
+              ),
+            ],
+          ),
+        ],
+      ],
+    );
+  }
+}
+
+class _WelcomeBody extends StatelessWidget {
+  final _WelcomePage page;
+  final bool active;
+
+  const _WelcomeBody({required this.page, required this.active});
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return LayoutBuilder(
+      builder: (context, c) => SingleChildScrollView(
+        padding: const EdgeInsets.symmetric(horizontal: 32),
+        child: ConstrainedBox(
+          constraints: BoxConstraints(minHeight: c.maxHeight),
+          child: Column(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              AnimatedScale(
+                scale: active ? 1 : 0.88,
+                duration: VauletoMotion.slow,
+                curve: Curves.easeOutCubic,
+                child: page.art(),
+              ),
+              const SizedBox(height: 32),
+              Text(
+                page.title,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800),
+              ),
+              const SizedBox(height: 12),
+              Text(
+                page.body,
+                textAlign: TextAlign.center,
+                style: theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant, height: 1.45),
+              ),
+            ],
+          ),
         ),
       ),
     );

@@ -10,6 +10,7 @@ import '../security/biometric_service.dart';
 import '../security/display_control.dart';
 import '../services/document_pages.dart';
 import '../widgets/document_widgets.dart';
+import '../widgets/page_indicator.dart';
 
 /// Shows one document to someone else (a counter, a hotel desk, a
 /// checkpoint): full screen on black, brightness up, screen kept on, pages
@@ -194,14 +195,6 @@ class _PresentModeScreenState extends ConsumerState<PresentModeScreen> with Widg
                   duration: const Duration(milliseconds: 300),
                   child: Stack(
                     children: [
-                      if (count > 1)
-                        Align(
-                          alignment: Alignment.topCenter,
-                          child: Padding(
-                            padding: const EdgeInsets.only(top: 12),
-                            child: _Pill(child: Text('${_current + 1} / $count', style: _pillText)),
-                          ),
-                        ),
                       Align(
                         alignment: Alignment.topRight,
                         child: Padding(
@@ -221,19 +214,29 @@ class _PresentModeScreenState extends ConsumerState<PresentModeScreen> with Widg
                         alignment: Alignment.bottomCenter,
                         child: Padding(
                           padding: const EdgeInsets.only(bottom: 16),
-                          child: GestureDetector(
-                            onTap: _hint,
-                            onLongPress: _requestExit,
-                            child: const _Pill(
-                              child: Row(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Icon(Icons.lock_rounded, color: Colors.white, size: 16),
-                                  SizedBox(width: 8),
-                                  Text('Hold to exit', style: _pillText),
-                                ],
+                          child: Column(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              // Same indicator as the detail header and viewer.
+                              if (count > 1) ...[
+                                PageIndicator(count: count, current: _current, onDark: true),
+                                const SizedBox(height: 12),
+                              ],
+                              GestureDetector(
+                                onTap: _hint,
+                                onLongPress: _requestExit,
+                                child: const _Pill(
+                                  child: Row(
+                                    mainAxisSize: MainAxisSize.min,
+                                    children: [
+                                      Icon(Icons.lock_rounded, color: Colors.white, size: 16),
+                                      SizedBox(width: 8),
+                                      Text('Hold to exit', style: _pillText),
+                                    ],
+                                  ),
+                                ),
                               ),
-                            ),
+                            ],
                           ),
                         ),
                       ),

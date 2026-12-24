@@ -8,6 +8,7 @@ import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
+import 'page_indicator.dart';
 
 /// Full-screen view of a document's pages: swipe between them, pinch to
 /// zoom, with a page indicator when there is more than one.
@@ -28,6 +29,10 @@ class MediaViewerDialog extends StatefulWidget {
   final int initialPage;
   final String title;
 
+  /// For a page that comes from a PDF, opens that PDF in another app;
+  /// returns null for other pages. Shown as an app-bar action.
+  final VoidCallback? Function(int index)? openPdf;
+
   const MediaViewerDialog({
     super.key,
     required List<String> this.pages,
@@ -35,7 +40,8 @@ class MediaViewerDialog extends StatefulWidget {
     required this.title,
   })  : pageCount = pages.length,
         loadPage = null,
-        cachedPage = null;
+        cachedPage = null,
+        openPdf = null;
 
   const MediaViewerDialog.lazy({
     super.key,
@@ -44,11 +50,12 @@ class MediaViewerDialog extends StatefulWidget {
     this.cachedPage,
     this.initialPage = 0,
     required this.title,
+    this.openPdf,
   }) : pages = null;
 
   /// [imageBase64] alone shows one page; [pages] shows several; or
   /// [pageCount] pages fetched with [loadPage] as they are shown. Opens on
-  /// [initialPage].
+  /// [initialPage]. [openPdf] (lazy pages only) see the field.
   static void show(
     BuildContext context, {
     String? imageBase64,
@@ -58,6 +65,7 @@ class MediaViewerDialog extends StatefulWidget {
     Uint8List? Function(int index)? cachedPage,
     int initialPage = 0,
     required String title,
+    VoidCallback? Function(int index)? openPdf,
   }) {
     if (loadPage != null && pageCount != null) {
       if (pageCount <= 0) return;
@@ -69,6 +77,7 @@ class MediaViewerDialog extends StatefulWidget {
           cachedPage: cachedPage,
           initialPage: initialPage.clamp(0, pageCount - 1),
           title: title,
+          openPdf: openPdf,
         ),
       );
       return;
@@ -188,8 +197,8 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
 
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
     final count = widget.pageCount;
+    final openPdf = widget.openPdf?.call(_page);
 
     return Dialog.fullscreen(
       child: Scaffold(
@@ -200,6 +209,12 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
             onPressed: () => Navigator.of(context).pop(),
           ),
           actions: [
+            if (openPdf != null)
+              IconButton(
+                icon: const Icon(Icons.open_in_new_rounded),
+                tooltip: 'Open in PDF app',
+                onPressed: openPdf,
+              ),
             IconButton(
               icon: const Icon(Icons.share_rounded),
               tooltip: count > 1 ? 'Share this page' : 'Share',
@@ -258,39 +273,9 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
                 left: 0,
                 right: 0,
                 bottom: 24,
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
-                    decoration: BoxDecoration(
-                      color: cs.inverseSurface.withValues(alpha: 0.75),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        if (count <= _maxDots) ...[
-                          for (var i = 0; i < count; i++)
-                            AnimatedContainer(
-                            duration: const Duration(milliseconds: 200),
-                            margin: const EdgeInsets.symmetric(horizontal: 3),
-                            width: i == _page ? 16 : 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              color: i == _page
-                                  ? cs.onInverseSurface
-                                  : cs.onInverseSurface.withValues(alpha: 0.4),
-                              borderRadius: BorderRadius.circular(3),
-                            ),
-                            ),
-                          const SizedBox(width: 8),
-                        ],
-                        Text(
-                          '${_page + 1} / $count',
-                          style: Theme.of(context).textTheme.labelMedium?.copyWith(color: cs.onInverseSurface),
-                        ),
-                      ],
-                    ),
-                  ),
+                child: SafeArea(
+                  top: false,
+                  child: Center(child: PageIndicator(count: count, current: _page)),
                 ),
               ),
           ],
@@ -299,9 +284,6 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
     );
   }
 }
-
-/// Beyond this many pages the indicator shows only "n / N".
-const _maxDots = 8;
 
 /// A page drawn on demand: a spinner until its bytes arrive, then [builder].
 class _LazyPage extends StatefulWidget {

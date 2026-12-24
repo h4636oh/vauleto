@@ -8,6 +8,7 @@ import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/document_scanner_service.dart';
 import '../widgets/document_widgets.dart';
+import '../widgets/filter_sheet.dart';
 import '../widgets/motion.dart';
 import '../widgets/person_picker.dart';
 import '../widgets/share_entry_sheet.dart';
@@ -36,8 +37,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   bool _unlockInFlight = false;
   bool _autoUnlockAttempted = false;
 
-  /// Local-only filter on top of the provider's favorites/tag filter.
-  bool _expiringOnly = false;
+  /// Local-only "Expiring" filter on top of the provider's filters; shared
+  /// with the filter sheet so taps there apply live.
+  final ValueNotifier<bool> _expiringOnly = ValueNotifier(false);
 
   /// FAB label collapses while scrolling down through the list.
   bool _fabExtended = true;
@@ -90,10 +92,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   /// Notices above the list: documents that can't be opened, and a nudge
   /// when the vault hasn't been backed up for a while.
   List<Widget> _buildNotices(BuildContext context, VaultState state) {
-    final out = <Widget>[];
     final unreadable = state.unreadableIds.length;
+    Widget? unreadableNotice;
     if (unreadable > 0) {
-      out.add(_Notice(
+      unreadableNotice = _Notice(
+        key: const ValueKey('notice-unreadable'),
         icon: LucideIcons.fileWarning,
         tone: _NoticeTone.error,
         text: unreadable == 1
@@ -101,12 +104,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             : "$unreadable documents can't be opened",
         action: 'Review',
         onAction: () => _confirmDeleteUnreadable(unreadable),
-      ));
+      );
     }
     if (!_backupDateKnown && state.isAppUnlocked) _refreshBackupDate();
     final stale = _lastBackup == null || DateTime.now().difference(_lastBackup!) > _backupNudgeAfter;
+    Widget? backupNotice;
     if (_backupDateKnown && stale && !_backupNudgeDismissed && state.entries.isNotEmpty) {
-      out.add(_Notice(
+      backupNotice = _Notice(
+        key: const ValueKey('notice-backup'),
         icon: LucideIcons.archive,
         tone: _NoticeTone.info,
         text: _lastBackup == null
@@ -115,13 +120,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         action: 'Back up',
         onAction: _openBackup,
         onDismiss: () => setState(() => _backupNudgeDismissed = true),
-      ));
+      );
     }
+    // Always present so a notice that goes away collapses and fades out.
     return [
-      for (final n in out)
-        SliverToBoxAdapter(
-          child: Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 4), child: n),
-        ),
+      for (final n in [unreadableNotice, backupNotice])
+        SliverToBoxAdapter(child: _AnimatedNotice(notice: n)),
     ];
   }
 
@@ -132,7 +136,12 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _expiringOnly.addListener(_onExpiringChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) => _promptUnlock());
+  }
+
+  void _onExpiringChanged() {
+    if (mounted) setState(() {});
   }
 
   /// Brings the browser link back after each unlock, if it was switched on.
@@ -143,6 +152,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    _expiringOnly.dispose();
     _searchController.dispose();
     _searchFocus.dispose();
     super.dispose();
@@ -346,53 +356,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     _openEditor(startWithScan: choice == 'auto');
   }
 
-  String _sortLabel(VaultSortMode mode) {
-    switch (mode) {
-      case VaultSortMode.recent:
-        return 'Recently updated';
-      case VaultSortMode.alphabetical:
-        return 'Name A–Z';
-      case VaultSortMode.favoritesFirst:
-        return 'Favorites first';
-      case VaultSortMode.expiringSoon:
-        return 'Expiring soon';
-    }
-  }
-
-  Future<void> _pickSortMode() async {
-    final notifier = ref.read(vaultProvider.notifier);
-    final current = ref.read(vaultProvider).sortMode;
-    final selected = await showModalBottomSheet<VaultSortMode>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            for (final mode in VaultSortMode.values)
-              ListTile(
-                leading: Icon(
-                  switch (mode) {
-                    VaultSortMode.recent => LucideIcons.clock,
-                    VaultSortMode.alphabetical => LucideIcons.aLargeSmall,
-                    VaultSortMode.favoritesFirst => LucideIcons.star,
-                    VaultSortMode.expiringSoon => LucideIcons.calendarClock,
-                  },
-                ),
-                title: Text(_sortLabel(mode)),
-                trailing: mode == current
-                    ? const Icon(LucideIcons.check)
-                    : null,
-                onTap: () => Navigator.pop(ctx, mode),
-              ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
-    );
-    if (selected != null) await notifier.setSortMode(selected);
-  }
-
   /// Swipe right: copies the main number (or first field); clears in 30 s.
   Future<void> _copyDocument(VaultEntry entry) async {
     final field = primaryField(entry);
@@ -562,28 +525,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   : _buildContent(context, state),
             ),
           ),
-          floatingActionButton: state.isAppUnlocked
-              ? FloatingActionButton.extended(
-                  onPressed: _showAddSheet,
-                  extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
-                  label: Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      const Icon(LucideIcons.plus),
-                      AnimatedSize(
-                        duration: VauletoMotion.normal,
-                        curve: Curves.easeOutCubic,
-                        child: _fabExtended
-                            ? const Padding(
-                                padding: EdgeInsets.only(left: 10),
-                                child: Text('Add'),
-                              )
-                            : const SizedBox.shrink(),
-                      ),
-                    ],
-                  ),
-                )
-              : null,
+          floatingActionButtonLocation: FloatingActionButtonLocation.centerFloat,
+          floatingActionButton: state.isAppUnlocked ? _buildFabs(state) : null,
         ),
         AnimatedSwitcher(
           duration: VauletoMotion.slow,
@@ -604,6 +547,74 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 ),
         ),
       ],
+    );
+  }
+
+  /// Filter (bottom-left) and Add (bottom-right); both collapse to icons
+  /// while scrolling down the list.
+  Widget _buildFabs(VaultState state) {
+    final cs = Theme.of(context).colorScheme;
+    // Filters only narrow the browse list, so hide the button when there is
+    // nothing to filter or a search is showing everything.
+    final showFilter =
+        state.entries.isNotEmpty && state.searchQuery.trim().isEmpty;
+    final filtering = HomeFilters.isActive(state, _expiringOnly.value);
+
+    Widget label(IconData icon, String text) => Row(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Icon(icon),
+        AnimatedSize(
+          duration: VauletoMotion.normal,
+          curve: Curves.easeOutCubic,
+          child: _fabExtended
+              ? Padding(
+                  padding: const EdgeInsets.only(left: 10),
+                  child: Text(text),
+                )
+              : const SizedBox.shrink(),
+        ),
+      ],
+    );
+
+    return Padding(
+      // Matches the default end-float margin so Add stays where it was.
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.end,
+        children: [
+          AnimatedScale(
+            scale: showFilter ? 1 : 0,
+            duration: VauletoMotion.fast,
+            curve: Curves.easeOutCubic,
+            child: IgnorePointer(
+              ignoring: !showFilter,
+              child: Badge(
+                isLabelVisible: filtering,
+                smallSize: 12,
+                backgroundColor: cs.primary,
+                offset: const Offset(-2, 2),
+                child: FloatingActionButton.extended(
+                  heroTag: 'home-filter-fab',
+                  tooltip: filtering ? 'Filter & sort · filtered' : 'Filter & sort',
+                  onPressed: _showFilters,
+                  backgroundColor: cs.secondaryContainer,
+                  foregroundColor: cs.onSecondaryContainer,
+                  extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  label: label(LucideIcons.slidersHorizontal, 'Filter'),
+                ),
+              ),
+            ),
+          ),
+          const Spacer(),
+          FloatingActionButton.extended(
+            heroTag: 'home-add-fab',
+            onPressed: _showAddSheet,
+            extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
+            label: label(LucideIcons.plus, 'Add'),
+          ),
+        ],
+      ),
     );
   }
 
@@ -628,11 +639,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                     fontWeight: FontWeight.w800,
                   ),
                 ),
-              ),
-              IconButton(
-                tooltip: 'Sort · ${_sortLabel(state.sortMode)}',
-                icon: const Icon(LucideIcons.arrowUpDown),
-                onPressed: state.isAppUnlocked ? _pickSortMode : null,
               ),
               IconButton(
                 tooltip: 'Settings',
@@ -707,66 +713,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   List<Widget> _buildBrowse(BuildContext context, VaultState state) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final notifier = ref.read(vaultProvider.notifier);
-
-    bool attention(VaultEntry e) => needsAttention(e) && state.matchesPerson(e);
-    final expiringCount = state.entries.where(attention).length;
-    final tags = state.allTags.toList()..sort();
 
     var docs = state.filteredEntries;
-    if (_expiringOnly) {
-      docs = state.entries.where(attention).toList()
+    if (HomeFilters.expiringActive(state, _expiringOnly.value)) {
+      docs = docs.where(needsAttention).toList()
         ..sort((a, b) => (a.expiresAt ?? 0).compareTo(b.expiresAt ?? 0));
     }
 
-    final selectedAll =
-        !_expiringOnly && !state.favoritesOnly && state.selectedTag == null;
-
-    Future<void> selectCategory({
-      bool fav = false,
-      String? tag,
-      bool expiring = false,
-    }) async {
-      await VauletoMotion.selectionHaptic();
-      setState(() => _expiringOnly = expiring);
-      await notifier.setFavoritesOnly(fav);
-      await notifier.setSelectedTag(tag);
-    }
-
     return [
-      SliverToBoxAdapter(
-        child: SizedBox(
-          height: 52,
-          child: ListView(
-            scrollDirection: Axis.horizontal,
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 4),
-            children: [
-              _categoryChip('All', selectedAll, () => selectCategory()),
-              _categoryChip(
-                'Favorites',
-                state.favoritesOnly && !_expiringOnly,
-                () => selectCategory(fav: true),
-                icon: Icons.star_rounded,
-              ),
-              if (expiringCount > 0)
-                _categoryChip(
-                  'Expiring · $expiringCount',
-                  _expiringOnly,
-                  () => selectCategory(expiring: true),
-                  icon: Icons.event_busy_rounded,
-                  warn: true,
-                ),
-              for (final t in tags)
-                _categoryChip(
-                  tagLabel(t),
-                  !_expiringOnly && state.selectedTag == t,
-                  () => selectCategory(tag: t),
-                ),
-            ],
-          ),
-        ),
-      ),
-      if (state.hasPeople) _buildPeopleRow(context, state),
       if (state.entries.isEmpty)
         SliverFillRemaining(
           hasScrollBody: false,
@@ -775,19 +729,34 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       else if (docs.isEmpty)
         SliverToBoxAdapter(
           child: Padding(
-            padding: const EdgeInsets.all(40),
-            child: Text(
-              'Nothing in this category',
-              textAlign: TextAlign.center,
-              style: theme.textTheme.bodyLarge?.copyWith(
-                color: cs.onSurfaceVariant,
-              ),
+            padding: const EdgeInsets.fromLTRB(40, 40, 40, 0),
+            child: Column(
+              children: [
+                Icon(LucideIcons.funnelX, size: 40, color: cs.onSurfaceVariant),
+                const SizedBox(height: 12),
+                Text(
+                  'Nothing matches these filters',
+                  textAlign: TextAlign.center,
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    color: cs.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 16),
+                SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.tonalIcon(
+                    icon: const Icon(LucideIcons.rotateCcw),
+                    label: const Text('Clear filters'),
+                    onPressed: _resetFilters,
+                  ),
+                ),
+              ],
             ),
           ),
         )
       else
         SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
           sliver: SliverList.builder(
             itemCount: docs.length,
             itemBuilder: (ctx, i) {
@@ -805,72 +774,17 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     ];
   }
 
-  /// Person filter chips; only built when someone is assigned a document.
-  /// Long-press a person to rename or remove them.
-  Widget _buildPeopleRow(BuildContext context, VaultState state) {
-    final notifier = ref.read(vaultProvider.notifier);
-    final people = state.knownPeople;
-    final current = state.effectivePerson;
-    final hasUnassigned = state.entries.any((e) => e.person == null);
+  Future<void> _resetFilters() async {
+    VauletoMotion.selectionHaptic();
+    await HomeFilters.reset(ref.read(vaultProvider.notifier), _expiringOnly);
+  }
 
-    Future<void> select(String? person) async {
-      await VauletoMotion.selectionHaptic();
-      await notifier.setSelectedPerson(person);
-    }
-
-    Widget chip({
-      required Widget avatar,
-      required String label,
-      required bool selected,
-      required VoidCallback onTap,
-      VoidCallback? onLongPress,
-    }) {
-      return Padding(
-        padding: const EdgeInsets.only(right: 8),
-        child: GestureDetector(
-          onLongPress: onLongPress,
-          child: FilterChip(
-            avatar: avatar,
-            label: Text(label),
-            selected: selected,
-            showCheckmark: false,
-            onSelected: (_) => onTap(),
-          ),
-        ),
-      );
-    }
-
-    final iconColor = Theme.of(context).colorScheme.onSurfaceVariant;
-    return SliverToBoxAdapter(
-      child: SizedBox(
-        height: 48,
-        child: ListView(
-          scrollDirection: Axis.horizontal,
-          padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-          children: [
-            chip(
-              avatar: Icon(LucideIcons.users, size: 16, color: iconColor),
-              label: 'Everyone',
-              selected: current == null,
-              onTap: () => select(null),
-            ),
-            for (final p in people)
-              chip(
-                avatar: PersonAvatar(name: p, size: 20),
-                label: p,
-                selected: current == p,
-                onTap: () => select(p),
-                onLongPress: () => _managePerson(p),
-              ),
-            if (hasUnassigned)
-              chip(
-                avatar: Icon(LucideIcons.user, size: 16, color: iconColor),
-                label: 'Me',
-                selected: current == VaultState.unassignedPerson,
-                onTap: () => select(VaultState.unassignedPerson),
-              ),
-          ],
-        ),
+  void _showFilters() {
+    _unfocusThen(
+      () => FilterSheet.show(
+        context,
+        expiringOnly: _expiringOnly,
+        onManagePerson: _managePerson,
       ),
     );
   }
@@ -969,28 +883,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     onCopy: () => _copyDocument(e),
     onShare: () => _shareDocument(e),
   );
-
-  Widget _categoryChip(
-    String label,
-    bool selected,
-    VoidCallback onTap, {
-    IconData? icon,
-    bool warn = false,
-  }) {
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(right: 8),
-      child: FilterChip(
-        label: Text(label),
-        selected: selected,
-        showCheckmark: false,
-        avatar: icon == null
-            ? null
-            : Icon(icon, size: 16, color: warn ? cs.error : null),
-        onSelected: (_) => onTap(),
-      ),
-    );
-  }
 
   Widget _sectionHeader(BuildContext context, String text, {IconData? icon}) {
     final theme = Theme.of(context);
@@ -1315,8 +1207,8 @@ BoxDecoration _raisedCard(ColorScheme cs, {double radius = 20}) =>
     );
 
 /// A document row: preview, name and its main number.
-/// Tap opens, long-press shows every action; swipe right to copy/share,
-/// left to edit/delete.
+/// Tap opens; long-press or the ⋮ button shows every action; swipe right to
+/// copy/share, left to edit/delete. A person badge sits on the preview.
 class _DocumentCard extends StatelessWidget {
   final VaultEntry entry;
   final VoidCallback onOpen;
@@ -1373,13 +1265,35 @@ class _DocumentCard extends StatelessWidget {
           onTap: onOpen,
           onLongPress: onMore,
           child: Container(
-            padding: const EdgeInsets.all(12),
+            padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
             decoration: _raisedCard(cs),
             child: Row(
               children: [
-                Hero(
-                  tag: 'doc-thumb-${entry.id}',
-                  child: DocumentThumb(entry: entry),
+                Stack(
+                  clipBehavior: Clip.none,
+                  children: [
+                    Hero(
+                      tag: 'doc-thumb-${entry.id}',
+                      child: DocumentThumb(entry: entry),
+                    ),
+                    if (entry.person != null)
+                      Positioned(
+                        right: -5,
+                        bottom: -5,
+                        child: Tooltip(
+                          message: entry.person!,
+                          child: Container(
+                            padding: const EdgeInsets.all(2),
+                            decoration: BoxDecoration(
+                              // Ring in the card colour so it reads as a badge.
+                              color: cs.surfaceContainer,
+                              shape: BoxShape.circle,
+                            ),
+                            child: PersonAvatar(name: entry.person!, size: 22),
+                          ),
+                        ),
+                      ),
+                  ],
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -1406,13 +1320,6 @@ class _DocumentCard extends StatelessWidget {
                               color: cs.primary,
                             ),
                           ],
-                          if (entry.person != null) ...[
-                            const SizedBox(width: 6),
-                            Tooltip(
-                              message: entry.person!,
-                              child: PersonAvatar(name: entry.person!, size: 18),
-                            ),
-                          ],
                         ],
                       ),
                       if (primary != null) ...[
@@ -1428,6 +1335,16 @@ class _DocumentCard extends StatelessWidget {
                       ],
                     ],
                   ),
+                ),
+                IconButton(
+                  tooltip: 'More actions',
+                  visualDensity: VisualDensity.compact,
+                  icon: Icon(
+                    LucideIcons.ellipsisVertical,
+                    size: 20,
+                    color: cs.onSurfaceVariant,
+                  ),
+                  onPressed: onMore,
                 ),
               ],
             ),
@@ -1497,6 +1414,41 @@ class _PersonNameDialogState extends State<_PersonNameDialog> {
   }
 }
 
+/// Shows [notice] in its slot; when it goes away it shrinks and fades out
+/// instead of vanishing.
+class _AnimatedNotice extends StatelessWidget {
+  final Widget? notice;
+  const _AnimatedNotice({required this.notice});
+
+  @override
+  Widget build(BuildContext context) {
+    return AnimatedSwitcher(
+      duration: const Duration(milliseconds: 250),
+      switchInCurve: Curves.easeOutCubic,
+      switchOutCurve: Curves.easeInCubic,
+      layoutBuilder: (current, previous) => Stack(
+        alignment: Alignment.topCenter,
+        children: [...previous, ?current],
+      ),
+      transitionBuilder: (child, animation) => FadeTransition(
+        opacity: animation,
+        child: SizeTransition(
+          sizeFactor: animation,
+          alignment: Alignment.topCenter,
+          child: child,
+        ),
+      ),
+      child: notice == null
+          ? const SizedBox(key: ValueKey('notice-none'), width: double.infinity)
+          : Padding(
+              key: notice!.key,
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+              child: notice,
+            ),
+    );
+  }
+}
+
 enum _NoticeTone { info, error }
 
 class _Notice extends StatelessWidget {
@@ -1508,6 +1460,7 @@ class _Notice extends StatelessWidget {
   final VoidCallback? onDismiss;
 
   const _Notice({
+    super.key,
     required this.icon,
     required this.tone,
     required this.text,

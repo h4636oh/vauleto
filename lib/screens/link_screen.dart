@@ -14,7 +14,8 @@ import '../link/link_server.dart';
 import '../providers/vault_provider.dart';
 
 /// Settings › Browser link: switch the phone↔browser link on or off, show the
-/// address to type into the extension, pair and remove browsers.
+/// address the extension may ask for, pair and remove browsers. Pairing
+/// is only offered while the link is on.
 class LinkScreen extends ConsumerStatefulWidget {
   const LinkScreen({super.key});
 
@@ -106,7 +107,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
           children: [
             const ListTile(
               title: Text('Pair a browser'),
-              subtitle: Text('In the browser, click the Vauleto icon, then "Pair with phone", and scan the code it shows.'),
+              subtitle: Text('On your computer, open the Vauleto Link extension, choose "Pair with phone", and scan the code it shows.'),
             ),
             ListTile(
               leading: const Icon(LucideIcons.camera),
@@ -155,7 +156,6 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
         if (ok != true) return;
         await _server.store.add(PairedBrowser.fromCode(code));
         await _loadPaired();
-        if (!_enabled) await _toggle(true);
         _snack('Paired with ${code.name}');
     }
   }
@@ -185,30 +185,127 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final unlocked = ref.watch(vaultProvider.select((s) => s.isAppUnlocked));
+    final hasPaired = _paired.isNotEmpty;
+    final canPair = !_loading && !_busy && _enabled;
+
+    final pairButton = SizedBox(
+      width: double.infinity,
+      child: FilledButton.icon(
+        onPressed: canPair ? _pair : null,
+        icon: const Icon(LucideIcons.scanQrCode),
+        label: const Text('Pair a browser'),
+      ),
+    );
+
+    final privacy = Padding(
+      padding: const EdgeInsets.fromLTRB(24, 16, 24, 0),
+      child: Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Icon(LucideIcons.shieldCheck, size: 18, color: cs.onSurfaceVariant),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              'Stays on your Wi-Fi and is encrypted. Works only while Vauleto is unlocked, '
+              'and you approve each connection.',
+              style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+            ),
+          ),
+        ],
+      ),
+    );
+
+    final address = ValueListenableBuilder<LinkServerInfo?>(
+      valueListenable: _server.info,
+      builder: (context, info, _) => _AddressCard(
+        info: info,
+        onRefresh: _server.refreshAddresses,
+        onCopied: () => _snack('Address copied'),
+      ),
+    );
+
+    final List<Widget> content;
+    if (!_enabled) {
+      content = [
+        const _Header('How it works'),
+        const _Steps(_howItWorks),
+        privacy,
+        if (hasPaired) ..._pairedSection(cs),
+      ];
+    } else if (!hasPaired) {
+      content = [
+        address,
+        const _Header('Pair your browser'),
+        const _Steps(_pairingSteps),
+        privacy,
+      ];
+    } else {
+      content = [
+        ValueListenableBuilder<List<LinkConnection>>(
+          valueListenable: _server.connections,
+          builder: (context, conns, _) => Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              if (conns.isNotEmpty) const _Header('Connected now'),
+              for (final c in conns)
+                ListTile(
+                  leading: Icon(LucideIcons.plug, color: cs.primary),
+                  title: Text(c.name),
+                  subtitle: Text('Since ${DateFormat.Hm().format(c.since)}'),
+                  trailing: TextButton(
+                    onPressed: () => _server.disconnect(c.sessionId),
+                    child: const Text('Disconnect'),
+                  ),
+                ),
+            ],
+          ),
+        ),
+        ..._pairedSection(cs),
+        Padding(
+          padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+          child: Align(
+            alignment: Alignment.centerLeft,
+            child: TextButton.icon(
+              onPressed: canPair ? _pair : null,
+              icon: const Icon(LucideIcons.scanQrCode, size: 18),
+              label: const Text('Pair another browser'),
+            ),
+          ),
+        ),
+        address,
+        Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: const ExpansionTile(
+            leading: Icon(LucideIcons.circleHelp),
+            title: Text('How to use'),
+            childrenPadding: EdgeInsets.only(bottom: 8),
+            children: [_Steps(_howItWorks)],
+          ),
+        ),
+        privacy,
+      ];
+    }
 
     return Scaffold(
       appBar: AppBar(title: const Text('Browser link')),
-      // Alone in its row, so full width (app-wide button style).
-      bottomNavigationBar: SafeArea(
-        minimum: const EdgeInsets.fromLTRB(16, 8, 16, 16),
-        child: SizedBox(
-          width: double.infinity,
-          child: FilledButton.icon(
-            onPressed: _loading ? null : _pair,
-            icon: const Icon(LucideIcons.scanQrCode),
-            label: const Text('Pair a browser'),
-          ),
-        ),
-      ),
+      // Alone in its row, so full width. Shown until a browser is paired;
+      // after that, a smaller "Pair another browser" sits in the list.
+      bottomNavigationBar: _loading || (_enabled && hasPaired)
+          ? null
+          : SafeArea(minimum: const EdgeInsets.fromLTRB(16, 8, 16, 16), child: pairButton),
       body: _loading
           ? const Center(child: CircularProgressIndicator())
           : ListView(
-              padding: const EdgeInsets.only(bottom: 16),
+              padding: const EdgeInsets.only(bottom: 24),
               children: [
                 SwitchListTile(
                   secondary: const Icon(LucideIcons.monitorSmartphone),
-                  title: const Text('Allow browser connections'),
-                  subtitle: const Text('Same Wi-Fi only, and only while Vauleto is unlocked'),
+                  title: const Text('Browser link'),
+                  subtitle: Text(
+                    unlocked
+                        ? 'Copy fields and scans from this phone into Chrome or Firefox on the same Wi-Fi'
+                        : 'Unlock Vauleto to change this',
+                  ),
                   value: _enabled,
                   onChanged: _busy || !unlocked ? null : _toggle,
                 ),
@@ -222,67 +319,39 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
                             child: LinkApprovalCard(key: ObjectKey(reqs.first), request: reqs.first),
                           ),
                   ),
-                ValueListenableBuilder<LinkServerInfo?>(
-                  valueListenable: _server.info,
-                  builder: (context, info, _) => _AddressCard(
-                    enabled: _enabled,
-                    info: info,
-                    onRefresh: _server.refreshAddresses,
-                  ),
-                ),
-                ValueListenableBuilder<List<LinkConnection>>(
-                  valueListenable: _server.connections,
-                  builder: (context, conns, _) => Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      if (conns.isNotEmpty) _Header('Connected now'),
-                      for (final c in conns)
-                        ListTile(
-                          leading: Icon(LucideIcons.plug, color: cs.primary),
-                          title: Text(c.name),
-                          subtitle: Text('Since ${DateFormat.Hm().format(c.since)}'),
-                          trailing: TextButton(
-                            onPressed: () => _server.disconnect(c.sessionId),
-                            child: const Text('Disconnect'),
-                          ),
-                        ),
-                    ],
-                  ),
-                ),
-                _Header('Paired browsers'),
-                if (_paired.isEmpty)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(24, 4, 24, 12),
-                    child: Text(
-                      'None yet. Install the Vauleto extension in Chrome or Firefox, click its icon, '
-                      'choose "Pair with phone", then tap "Pair a browser" here.',
-                      style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
-                    ),
-                  ),
-                for (final b in _paired)
-                  ListTile(
-                    leading: const Icon(LucideIcons.laptop),
-                    title: Text(b.name),
-                    subtitle: Text(_pairedSubtitle(b)),
-                    trailing: IconButton(
-                      tooltip: 'Remove',
-                      icon: const Icon(LucideIcons.trash2),
-                      onPressed: () => _remove(b),
-                    ),
-                  ),
-                const SizedBox(height: 8),
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
-                  child: Text(
-                    'The browser sees document names, field labels and scan names. Values and scans are sent '
-                    'only when you click them in the browser, encrypted end to end. Nothing goes through the internet.',
-                    style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
-                  ),
-                ),
+                ...content,
               ],
             ),
     );
   }
+
+  List<Widget> _pairedSection(ColorScheme cs) => [
+        const _Header('Paired browsers'),
+        for (final b in _paired)
+          ListTile(
+            leading: const Icon(LucideIcons.laptop),
+            title: Text(b.name),
+            subtitle: Text(_pairedSubtitle(b)),
+            trailing: IconButton(
+              tooltip: 'Remove',
+              icon: const Icon(LucideIcons.trash2),
+              onPressed: () => _remove(b),
+            ),
+          ),
+      ];
+
+  static const _howItWorks = [
+    'Install the Vauleto Link extension in Chrome or Firefox on your computer.',
+    'Turn on Browser link here.',
+    'Pair: open the extension and it shows a QR code. Tap "Pair a browser" here and scan it.',
+    'Open the extension to copy fields or scans. Approve the connection on your phone.',
+  ];
+
+  static const _pairingSteps = [
+    'On your computer, open the Vauleto Link extension and choose "Pair with phone". A QR code appears.',
+    'Tap "Pair a browser" below and scan the code.',
+    'If the extension asks for an address, type the one above. Then approve the connection on your phone.',
+  ];
 
   static String _pairedSubtitle(PairedBrowser b) {
     final fmt = DateFormat.yMMMd();
@@ -306,15 +375,56 @@ class _Header extends StatelessWidget {
   }
 }
 
-class _AddressCard extends StatelessWidget {
-  const _AddressCard({required this.enabled, required this.info, required this.onRefresh});
-  final bool enabled;
-  final LinkServerInfo? info;
-  final Future<void> Function() onRefresh;
+class _Steps extends StatelessWidget {
+  const _Steps(this.steps);
+  final List<String> steps;
 
   @override
   Widget build(BuildContext context) {
-    if (!enabled) return const SizedBox.shrink();
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
+      child: Column(
+        children: [
+          for (var i = 0; i < steps.length; i++)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  CircleAvatar(
+                    radius: 12,
+                    backgroundColor: cs.primaryContainer,
+                    child: Text(
+                      '${i + 1}',
+                      style: theme.textTheme.labelMedium?.copyWith(color: cs.onPrimaryContainer),
+                    ),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.only(top: 2),
+                      child: Text(steps[i], style: theme.textTheme.bodyMedium),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _AddressCard extends StatelessWidget {
+  const _AddressCard({required this.info, required this.onRefresh, required this.onCopied});
+  final LinkServerInfo? info;
+  final Future<void> Function() onRefresh;
+  final VoidCallback onCopied;
+
+  @override
+  Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final i = info;
@@ -328,18 +438,21 @@ class _AddressCard extends StatelessWidget {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              'No Wi-Fi address. Connect this phone to the same Wi-Fi as the computer, or turn on its hotspot.',
+              'Not on Wi-Fi. Connect this phone to the same Wi-Fi as your computer, or turn on its hotspot.',
               style: theme.textTheme.bodyMedium,
             ),
           ),
-          IconButton(tooltip: 'Check again', icon: const Icon(LucideIcons.wifi), onPressed: onRefresh),
+          IconButton(tooltip: 'Check again', icon: const Icon(LucideIcons.refreshCw), onPressed: onRefresh),
         ],
       );
     } else {
       body = Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Text('In the browser, connect to', style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant)),
+          Text(
+            'If the extension asks for an address, type',
+            style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+          ),
           const SizedBox(height: 6),
           for (final a in i.addresses)
             Row(
@@ -356,7 +469,10 @@ class _AddressCard extends StatelessWidget {
                 IconButton(
                   tooltip: 'Copy address',
                   icon: const Icon(LucideIcons.copy, size: 20),
-                  onPressed: () => Clipboard.setData(ClipboardData(text: a)),
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: a));
+                    onCopied();
+                  },
                 ),
               ],
             ),

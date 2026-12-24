@@ -1,21 +1,21 @@
-import 'dart:ui' as ui;
-
 import 'package:flutter/material.dart';
 import '../models/vault_entry.dart';
 import '../services/document_pages.dart';
 import 'document_widgets.dart';
 import 'loading_indicator.dart';
 import 'media_viewer_dialog.dart';
-import 'motion.dart';
+import 'page_indicator.dart';
 
 /// Swipeable pages at the top of a document: photos and PDF pages, each
-/// shown whole. The strip keeps one height for every page and while
-/// loading, so nothing below it jumps; spare space shows a blurred copy of
-/// the page.
+/// shown whole on a plain surface, with one small page indicator at the
+/// bottom. The strip keeps one height for every page and while loading, so
+/// nothing below it jumps. Tapping a page opens the full-screen viewer,
+/// which also offers opening a PDF in another app.
 class DocumentPagesHeader extends StatefulWidget {
   final VaultEntry entry;
 
-  /// Opens a PDF in another app; shown as a button on PDF pages.
+  /// Opens a PDF in another app: offered in the full-screen viewer on PDF
+  /// pages, and used when a PDF page can't be drawn here.
   final void Function(VaultAttachment pdf) onOpenPdf;
 
   const DocumentPagesHeader({super.key, required this.entry, required this.onOpenPdf});
@@ -25,9 +25,6 @@ class DocumentPagesHeader extends StatefulWidget {
 }
 
 class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
-  /// Beyond this many pages the indicator shows only "n / N".
-  static const _maxDots = 8;
-
   EntryPages? _ready;
   int _page = 0;
 
@@ -80,40 +77,10 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
       cachedPage: (i) => pages.cachedAt(i)?.bytes,
       initialPage: index,
       title: widget.entry.rootKey,
-    );
-  }
-
-  Widget _indicator(ColorScheme cs, int count) {
-    final fg = cs.onInverseSurface;
-    return IgnorePointer(
-      child: Container(
-        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-        decoration: BoxDecoration(
-          color: cs.inverseSurface.withValues(alpha: 0.6),
-          borderRadius: BorderRadius.circular(12),
-        ),
-        child: count <= _maxDots
-            ? Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  for (var i = 0; i < count; i++)
-                    AnimatedContainer(
-                      duration: VauletoMotion.fast,
-                      margin: const EdgeInsets.symmetric(horizontal: 3),
-                      width: i == _page ? 16 : 6,
-                      height: 6,
-                      decoration: BoxDecoration(
-                        color: i == _page ? fg : fg.withValues(alpha: 0.45),
-                        borderRadius: BorderRadius.circular(3),
-                      ),
-                    ),
-                ],
-              )
-            : Text(
-                '${_page + 1} / $count',
-                style: Theme.of(context).textTheme.labelMedium?.copyWith(color: fg),
-              ),
-      ),
+      openPdf: (i) {
+        final source = pages.sourceAt(i);
+        return source.isPdf ? () => widget.onOpenPdf(source) : null;
+      },
     );
   }
 
@@ -137,7 +104,7 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
             child: DocumentThumb(entry: widget.entry, size: 72),
           );
         } else {
-          // The page indicator sits over the pages, so the strip keeps one
+          // The indicator sits over the pages, so the strip keeps one
           // height whatever the page count.
           strip = Stack(
             fit: StackFit.expand,
@@ -157,7 +124,12 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
                 },
               ),
               if (pages.length > 1)
-                Positioned(left: 0, right: 0, bottom: 10, child: Center(child: _indicator(cs, pages.length))),
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 10,
+                  child: Center(child: PageIndicator(count: pages.length, current: _page)),
+                ),
             ],
           );
         }
@@ -218,16 +190,16 @@ class _LazyTileState extends State<_LazyTile> {
     final cs = Theme.of(context).colorScheme;
     final page = _page;
     if (page != null) {
-      return _PageTile(page: page, onTap: widget.onTap, onOpenPdf: widget.onOpenPdf);
+      return _PageTile(page: page, onTap: widget.onTap);
     }
+    // Still drawing: just the plain surface. A page that can't be drawn
+    // shows a quiet icon; a PDF one then opens in another app.
     return GestureDetector(
-      onTap: _failed ? widget.onOpenPdf : null,
+      onTap: _failed ? (widget.onOpenPdf ?? widget.onTap) : null,
       child: Container(
         color: cs.surfaceContainerHigh,
         alignment: Alignment.center,
-        child: _failed
-            ? Icon(Icons.broken_image_rounded, size: 48, color: cs.onSurfaceVariant)
-            : const LoadingIndicator.small(),
+        child: _failed ? Icon(Icons.broken_image_rounded, size: 40, color: cs.onSurfaceVariant) : null,
       ),
     );
   }
@@ -236,8 +208,7 @@ class _LazyTileState extends State<_LazyTile> {
 class _PageTile extends StatelessWidget {
   final DocPage page;
   final VoidCallback onTap;
-  final VoidCallback? onOpenPdf;
-  const _PageTile({required this.page, required this.onTap, this.onOpenPdf});
+  const _PageTile({required this.page, required this.onTap});
 
   @override
   Widget build(BuildContext context) {
@@ -245,46 +216,17 @@ class _PageTile extends StatelessWidget {
     final dpr = MediaQuery.devicePixelRatioOf(context);
     return GestureDetector(
       onTap: onTap,
-      child: Stack(
-        fit: StackFit.expand,
-        children: [
-          // Backdrop: the same page, blurred, fills any spare space.
-          ImageFiltered(
-            imageFilter: ui.ImageFilter.blur(sigmaX: 24, sigmaY: 24, tileMode: TileMode.decal),
-            child: Image.memory(page.bytes, fit: BoxFit.cover, cacheWidth: 96, gaplessPlayback: true),
-          ),
-          ColoredBox(color: cs.surface.withValues(alpha: 0.35)),
-          Image.memory(
+      child: ColoredBox(
+        color: cs.surfaceContainerHigh,
+        child: Padding(
+          padding: const EdgeInsets.all(8),
+          child: Image.memory(
             page.bytes,
             fit: BoxFit.contain,
             cacheWidth: (MediaQuery.sizeOf(context).width * dpr).round(),
             gaplessPlayback: true,
           ),
-          if (onOpenPdf != null)
-            Positioned(
-              top: 8,
-              right: 8,
-              child: Material(
-                color: cs.inverseSurface.withValues(alpha: 0.75),
-                shape: const StadiumBorder(),
-                child: InkWell(
-                  customBorder: const StadiumBorder(),
-                  onTap: onOpenPdf,
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        Icon(Icons.picture_as_pdf_rounded, size: 16, color: cs.onInverseSurface),
-                        const SizedBox(width: 4),
-                        Icon(Icons.open_in_new_rounded, size: 14, color: cs.onInverseSurface),
-                      ],
-                    ),
-                  ),
-                ),
-              ),
-            ),
-        ],
+        ),
       ),
     );
   }
