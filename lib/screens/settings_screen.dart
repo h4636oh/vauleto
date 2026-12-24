@@ -5,6 +5,8 @@ import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/app_settings.dart';
+import '../theme/app_theme.dart';
+import '../theme/theme_controller.dart';
 import '../widgets/brand_icons.dart';
 import '../widgets/vaulet_app_icon.dart';
 import '../widgets/motion.dart';
@@ -37,6 +39,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void initState() {
     super.initState();
     _loadLockTimeout();
+    _loadScanScripts();
     _refreshAutofill();
     _lifecycle = AppLifecycleListener(onResume: _refreshAutofill);
   }
@@ -45,6 +48,85 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   void dispose() {
     _lifecycle.dispose();
     super.dispose();
+  }
+
+  static const _scriptOptions = [
+    ('devanagari', 'Devanagari', 'Hindi, Marathi, Nepali, Sanskrit'),
+    ('chinese', 'Chinese', 'Simplified and Traditional'),
+    ('japanese', 'Japanese', 'Kana and Kanji'),
+    ('korean', 'Korean', 'Hangul'),
+  ];
+
+  Set<String>? _scanScripts;
+
+  String? get _scanScriptsLabel {
+    final s = _scanScripts;
+    if (s == null) return null;
+    return [
+      'Latin',
+      for (final (id, name, _) in _scriptOptions)
+        if (s.contains(id)) name,
+    ].join(', ');
+  }
+
+  Future<void> _loadScanScripts() async {
+    final scripts = await AppSettings.getScanScripts();
+    if (mounted) setState(() => _scanScripts = scripts);
+  }
+
+  Future<void> _pickScanScripts(BuildContext context) async {
+    VauletMotion.selectionHaptic();
+    final chosen = Set.of(_scanScripts ?? await AppSettings.getScanScripts());
+    if (!context.mounted) return;
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => StatefulBuilder(
+        builder: (ctx, setSheet) {
+          final theme = Theme.of(ctx);
+          return SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
+                  child: Text('Scan languages', style: theme.textTheme.titleLarge),
+                ),
+                const CheckboxListTile(
+                  value: true,
+                  onChanged: null,
+                  title: Text('Latin'),
+                  subtitle: Text('Always on'),
+                ),
+                for (final (id, name, sub) in _scriptOptions)
+                  CheckboxListTile(
+                    value: chosen.contains(id),
+                    title: Text(name),
+                    subtitle: Text(sub),
+                    onChanged: (v) {
+                      setSheet(() => v == true ? chosen.add(id) : chosen.remove(id));
+                      AppSettings.setScanScripts(chosen);
+                      setState(() => _scanScripts = Set.of(chosen));
+                    },
+                  ),
+                const SizedBox(height: 8),
+              ],
+            ),
+          );
+        },
+      ),
+    );
+  }
+
+  Future<void> _pickTheme(BuildContext context) async {
+    VauletMotion.selectionHaptic();
+    await showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      isScrollControlled: true,
+      builder: (ctx) => const _ThemePickerSheet(),
+    );
   }
 
   Future<void> _loadLockTimeout() async {
@@ -71,6 +153,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final vaultState = ref.watch(vaultProvider);
+    final themeSettings = ref.watch(themeProvider);
     final notifier = ref.read(vaultProvider.notifier);
     final onSurface = colorScheme.onSurface;
     final muted = colorScheme.onSurfaceVariant;
@@ -89,6 +172,12 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
 
           _SettingsNavRow(
+            icon: LucideIcons.palette,
+            title: 'Theme',
+            subtitle: themeChoices().firstWhere((c) => c.$1 == themeSettings.themeId, orElse: () => themeChoices().first).$2,
+            onTap: () => _pickTheme(context),
+          ),
+          _SettingsNavRow(
             icon: LucideIcons.arrowUpDown,
             title: 'Sort documents',
             onTap: () => _pickSortMode(context, vaultState.sortMode, notifier),
@@ -99,11 +188,17 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             onTap: _loadingLock ? null : () => _pickLockTimeout(context),
           ),
           _SettingsNavRow(
+            icon: LucideIcons.languages,
+            title: 'Scan languages',
+            subtitle: _scanScriptsLabel,
+            onTap: () => _pickScanScripts(context),
+          ),
+          _SettingsNavRow(
             icon: LucideIcons.keyboard,
             title: 'Suggestions in Gboard',
             subtitle: _autofillEnabled == null
                 ? null
-                : (_autofillEnabled! ? 'On · tap to change' : 'Off · tap to turn on'),
+                : (_autofillEnabled! ? 'On' : 'Off'),
             onTap: () => _setupAutofill(context),
           ),
 
@@ -472,6 +567,160 @@ class _Step extends StatelessWidget {
           Expanded(child: Text(text)),
         ],
       ),
+    );
+  }
+}
+
+class _ThemePickerSheet extends ConsumerWidget {
+  const _ThemePickerSheet();
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final settings = ref.watch(themeProvider);
+    final controller = ref.read(themeProvider.notifier);
+    final theme = Theme.of(context);
+    final brightness = theme.brightness;
+    final choices = themeChoices();
+
+    return SafeArea(
+      child: ConstrainedBox(
+        constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * 0.85),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text('Theme', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+              const SizedBox(height: 16),
+              SizedBox(
+                width: double.infinity,
+                child: SegmentedButton<ThemeMode>(
+                  segments: const [
+                    ButtonSegment(value: ThemeMode.system, icon: Icon(LucideIcons.smartphone), label: Text('System')),
+                    ButtonSegment(value: ThemeMode.light, icon: Icon(LucideIcons.sun), label: Text('Light')),
+                    ButtonSegment(value: ThemeMode.dark, icon: Icon(LucideIcons.moon), label: Text('Dark')),
+                  ],
+                  selected: {settings.mode},
+                  onSelectionChanged: (s) {
+                    VauletMotion.selectionHaptic();
+                    controller.setMode(s.first);
+                  },
+                ),
+              ),
+              const SizedBox(height: 16),
+              GridView.count(
+                crossAxisCount: 3,
+                shrinkWrap: true,
+                physics: const NeverScrollableScrollPhysics(),
+                mainAxisSpacing: 12,
+                crossAxisSpacing: 12,
+                childAspectRatio: 0.82,
+                children: [
+                  for (final (id, name) in choices)
+                    _ThemeSwatch(
+                      name: name,
+                      scheme: id == settings.themeId
+                          ? theme.colorScheme
+                          : AppTheme.scheme(id, brightness),
+                      selected: id == settings.themeId,
+                      onTap: () {
+                        VauletMotion.selectionHaptic();
+                        controller.setTheme(id);
+                      },
+                    ),
+                ],
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+/// A miniature of the app in a theme: background, a raised card, accent dot.
+class _ThemeSwatch extends StatelessWidget {
+  final String name;
+  final ColorScheme scheme;
+  final bool selected;
+  final VoidCallback onTap;
+  const _ThemeSwatch({required this.name, required this.scheme, required this.selected, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Column(
+      children: [
+        Expanded(
+          child: GestureDetector(
+            onTap: onTap,
+            child: AnimatedContainer(
+              duration: VauletMotion.fast,
+              decoration: BoxDecoration(
+                color: scheme.surface,
+                borderRadius: BorderRadius.circular(18),
+                border: Border.all(
+                  color: selected ? cs.primary : cs.outlineVariant,
+                  width: selected ? 3 : 1,
+                ),
+              ),
+              padding: const EdgeInsets.all(8),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  for (var i = 0; i < 2; i++) ...[
+                    Container(
+                      height: 26,
+                      padding: const EdgeInsets.symmetric(horizontal: 6),
+                      decoration: BoxDecoration(
+                        color: scheme.surfaceContainer,
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: Row(
+                        children: [
+                          CircleAvatar(radius: 6, backgroundColor: i == 0 ? scheme.primary : scheme.tertiary),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Container(
+                              height: 5,
+                              decoration: BoxDecoration(
+                                color: scheme.onSurfaceVariant.withValues(alpha: 0.5),
+                                borderRadius: BorderRadius.circular(3),
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    const SizedBox(height: 6),
+                  ],
+                  const Spacer(),
+                  Align(
+                    alignment: Alignment.bottomRight,
+                    child: Container(
+                      width: 22,
+                      height: 22,
+                      decoration: BoxDecoration(color: scheme.primaryContainer, borderRadius: BorderRadius.circular(7)),
+                      child: selected
+                          ? Icon(Icons.check_rounded, size: 16, color: scheme.onPrimaryContainer)
+                          : null,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          name,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: Theme.of(context).textTheme.labelMedium?.copyWith(
+                fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+              ),
+        ),
+      ],
     );
   }
 }

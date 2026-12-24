@@ -7,6 +7,7 @@ import 'lifecycle/app_lifecycle_manager.dart';
 import 'providers/vault_provider.dart';
 import 'screens/vault_home_screen.dart';
 import 'theme/app_theme.dart';
+import 'theme/theme_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -23,8 +24,11 @@ class KeyVaultApp extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
+    final themeSettings = ref.watch(themeProvider);
     return DynamicColorBuilder(
       builder: (ColorScheme? lightDynamic, ColorScheme? darkDynamic) {
+        AppTheme.dynamicLight = lightDynamic;
+        AppTheme.dynamicDark = darkDynamic;
         return AppLifecycleManager(
           onAppBackgrounded: () {
             // Immediately lock vault, clear decrypted entries & purge volatile keys
@@ -33,9 +37,10 @@ class KeyVaultApp extends ConsumerWidget {
           child: MaterialApp(
             title: 'Vauleto',
             debugShowCheckedModeBanner: false,
-            theme: AppTheme.lightTheme(lightDynamic),
-            darkTheme: AppTheme.darkTheme(darkDynamic),
-            themeMode: ThemeMode.system,
+            theme: AppTheme.build(AppTheme.scheme(themeSettings.themeId, Brightness.light, lightDynamic)),
+            darkTheme: AppTheme.build(AppTheme.scheme(themeSettings.themeId, Brightness.dark, darkDynamic)),
+            themeMode: themeSettings.mode,
+            themeAnimationDuration: const Duration(milliseconds: 300),
             builder: (context, child) => _SolidNavigationBar(child: child!),
             home: const VaultHomeScreen(),
           ),

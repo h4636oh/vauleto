@@ -69,6 +69,9 @@ class VaultEntry {
   final String? accentColor;
   final String? iconName;
   final bool isMarkdown;
+
+  /// Label of the field shown on the home card; null picks one automatically.
+  final String? cardField;
   final int createdAt;
   final int updatedAt;
 
@@ -86,6 +89,7 @@ class VaultEntry {
     this.accentColor,
     this.iconName,
     this.isMarkdown = false,
+    this.cardField,
     /// Legacy single-attachment constructor arg — migrated into [attachments].
     String? attachedImageBase64,
     required this.createdAt,
@@ -158,6 +162,8 @@ class VaultEntry {
     String? iconName,
     bool clearIconName = false,
     bool? isMarkdown,
+    String? cardField,
+    bool clearCardField = false,
     int? createdAt,
     int? updatedAt,
   }) {
@@ -194,6 +200,7 @@ class VaultEntry {
       accentColor: clearAccentColor ? null : (accentColor ?? this.accentColor),
       iconName: clearIconName ? null : (iconName ?? this.iconName),
       isMarkdown: isMarkdown ?? this.isMarkdown,
+      cardField: clearCardField ? null : (cardField ?? this.cardField),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
     );
@@ -216,6 +223,7 @@ class VaultEntry {
         if (accentColor != null) 'accentColor': accentColor,
         if (iconName != null) 'iconName': iconName,
         'isMarkdown': isMarkdown,
+        if (cardField != null) 'cardField': cardField,
         'createdAt': createdAt,
         'updatedAt': updatedAt,
       };
@@ -269,6 +277,7 @@ class VaultEntry {
       accentColor: json['accentColor'] as String?,
       iconName: json['iconName'] as String?,
       isMarkdown: json['isMarkdown'] as bool? ?? false,
+      cardField: json['cardField'] as String?,
       createdAt: json['createdAt'] as int,
       updatedAt: json['updatedAt'] as int,
     );

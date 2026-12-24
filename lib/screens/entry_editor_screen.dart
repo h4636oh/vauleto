@@ -7,16 +7,17 @@ import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../services/document_scanner_service.dart';
-import '../services/entry_templates.dart';
+import '../widgets/document_crop_screen.dart';
 import '../services/field_detector.dart';
 import '../security/native_bridge.dart';
-import '../widgets/detected_fields_sheet.dart';
+import '../widgets/image_text_picker.dart';
+import '../widgets/loading_indicator.dart';
+import '../widgets/swipe_actions.dart';
 import '../widgets/entry_icon.dart';
 import '../widgets/icon_colour_picker.dart';
 import '../widgets/media_viewer_dialog.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/motion.dart';
-import '../widgets/ocr_text_selector_dialog.dart';
 
 enum _EntryContentMode { simpleText, multiFields }
 
@@ -26,9 +27,6 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   final VoidCallback? onSaveSuccess;
   final bool startWithScan;
   final bool startFromClipboard;
-
-  /// Pre-fills fields for a document type picked from the home "Add" sheet.
-  final EntryTemplate? initialTemplate;
 
   /// OCR result shared into the app; reviewed like a fresh scan.
   final ExtractedDocumentResult? initialScan;
@@ -40,7 +38,6 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
     this.onSaveSuccess,
     this.startWithScan = false,
     this.startFromClipboard = false,
-    this.initialTemplate,
     this.initialScan,
   });
 
@@ -66,12 +63,17 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   final _formKey = GlobalKey<FormState>();
   final TextEditingController _titleController = TextEditingController();
   final TextEditingController _contentController = TextEditingController();
-  final TextEditingController _tagsController = TextEditingController();
+  final TextEditingController _tagInput = TextEditingController();
+  final FocusNode _tagFocus = FocusNode();
+  final List<String> _tags = [];
   final List<_LabeledField> _fields = [];
   final List<VaultAttachment> _attachments = [];
   bool _isScanning = false;
   bool _isFavorite = false;
   bool _isMarkdown = false;
+
+  /// Field label shown on the home card; null = automatic.
+  String? _cardField;
   String? _accentColor;
   String? _iconName;
   DateTime? _expiresAt;
@@ -89,9 +91,10 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       _attachments.addAll(existing.resolvedAttachments);
       _isFavorite = existing.isFavorite;
       _isMarkdown = existing.isMarkdown;
+      _cardField = existing.cardField;
       _accentColor = existing.accentColor;
       _iconName = existing.iconName;
-      _tagsController.text = existing.tags.join(', ');
+      _tags.addAll(existing.tags);
       if (existing.expiresAt != null) {
         _expiresAt = DateTime.fromMillisecondsSinceEpoch(existing.expiresAt!);
       }
@@ -99,8 +102,6 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         _remindAt = DateTime.fromMillisecondsSinceEpoch(existing.remindAt!);
       }
       _loadPayload(existing.payload);
-    } else if (widget.initialTemplate != null) {
-      _applyTemplateFields(widget.initialTemplate!);
     } else {
       // Documents are mostly label/value pairs; start there.
       _mode = _EntryContentMode.multiFields;
@@ -113,9 +114,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       } else if (widget.initialScan != null) {
         await _processScanResult(widget.initialScan!);
       } else if (widget.startWithScan && !_isEditing) {
-        _showScanOptionsModal();
-      } else if (!_isEditing && existing == null) {
-        // Offer templates once when creating blank embedded entries.
+        _showAddFileSheet();
       }
     });
   }
@@ -149,83 +148,111 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   void dispose() {
     _titleController.dispose();
     _contentController.dispose();
-    _tagsController.dispose();
+    _tagInput.dispose();
+    _tagFocus.dispose();
     for (final field in _fields) {
       field.dispose();
     }
     super.dispose();
   }
 
-  List<String> _parseTags() {
-    return _tagsController.text
-        .split(RegExp(r'[,#]+'))
-        .map((t) => t.trim())
-        .where((t) => t.isNotEmpty)
-        .toList();
+  /// Tags used anywhere in the vault plus the ones on this entry.
+  List<String> get _knownTags {
+    final seen = <String>{};
+    return [
+      for (final t in [..._tags, ...ref.read(vaultProvider).allTags])
+        if (seen.add(t.toLowerCase())) t,
+    ];
   }
 
+  /// Chips plus anything still typed in the tag box.
+  List<String> _collectTags() {
+    final out = List.of(_tags);
+    final known = _knownTags;
+    for (final t in _tagInput.text.split(RegExp(r'[,#]+'))) {
+      final tag = _correctTag(t, known);
+      if (tag != null &&
+          !out.any((x) => x.toLowerCase() == tag.toLowerCase())) {
+        out.add(tag);
+      }
+    }
+    return out;
+  }
+
+  /// Adds every comma/#-separated tag in [text], snapping each to an
+  /// existing tag's spelling when it is the same word or a near-typo.
+  void _addTags(String text) {
+    final known = _knownTags;
+    setState(() {
+      for (final t in text.split(RegExp(r'[,#]+'))) {
+        final tag = _correctTag(t, known);
+        if (tag != null &&
+            !_tags.any((x) => x.toLowerCase() == tag.toLowerCase())) {
+          _tags.add(tag);
+        }
+      }
+      _tagInput.clear();
+    });
+  }
+
+  /// Field label shown on the home card, if [field] can be one.
+  String? _cardLabelOf(_LabeledField field) {
+    final label = field.key.text.trim();
+    return label.isEmpty || field.value.text.trim().isEmpty ? null : label;
+  }
+
+  bool _isCardField(_LabeledField field) =>
+      _cardField != null && field.key.text.trim() == _cardField;
+
+  void _toggleCardField(_LabeledField field) {
+    if (_isCardField(field)) {
+      VauletMotion.selectionHaptic();
+      setState(() => _cardField = null);
+      return;
+    }
+    final label = _cardLabelOf(field);
+    if (label == null) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(
+          const SnackBar(content: Text('Add a label and value first')),
+        );
+      return;
+    }
+    VauletMotion.selectionHaptic();
+    setState(() => _cardField = label);
+  }
+
+  /// Fields and note are kept side by side; only the one showing is saved.
   void _setMode(_EntryContentMode mode) {
     if (mode == _mode) return;
     VauletMotion.selectionHaptic();
     setState(() {
       _mode = mode;
-      if (mode == _EntryContentMode.multiFields) {
-        // Keep what was typed: "Label: value" lines become fields.
-        final lines = _contentController.text
-            .split('\n')
-            .map((l) => l.trim())
-            .where((l) => l.isNotEmpty)
-            .toList();
-        _contentController.clear();
-        for (final f in _fields) {
-          f.dispose();
-        }
-        _fields.clear();
-        _mergeScannedLinesIntoFields(lines);
-        if (_fields.isEmpty) _fields.add(_LabeledField());
-      } else {
-        final text = _fields
-            .where((f) => f.value.text.trim().isNotEmpty)
-            .map((f) {
-              final k = f.key.text.trim();
-              final v = f.value.text.trim();
-              return k.isEmpty ? v : '$k: $v';
-            })
-            .join('\n');
-        for (final field in _fields) {
-          field.dispose();
-        }
-        _fields.clear();
-        if (text.isNotEmpty) _contentController.text = text;
+      if (mode == _EntryContentMode.multiFields && _fields.isEmpty) {
+        _fields.add(_LabeledField());
       }
     });
   }
 
+  /// Icon for a document type recognised in a scan.
+  static const _iconForType = {
+    'id': 'id',
+    'tax': 'id',
+    'licence': 'id',
+    'passport': 'passport',
+    'vehicle': 'car',
+    'bank': 'bank',
+    'card': 'card',
+    'insurance': 'insurance',
+    'health': 'health',
+    'education': 'education',
+    'receipt': 'receipt',
+  };
+
   void _addLabeledField() {
     VauletMotion.selectionHaptic();
     setState(() => _fields.add(_LabeledField()));
-  }
-
-  void _applyTemplate(EntryTemplate template) {
-    VauletMotion.selectionHaptic();
-    setState(() => _applyTemplateFields(template));
-  }
-
-  void _applyTemplateFields(EntryTemplate template) {
-    if (_titleController.text.trim().isEmpty) {
-      _titleController.text = template.suggestedTitle;
-    }
-    _isMarkdown = template.isMarkdown;
-    _iconName = template.iconName;
-    if (_tagsController.text.trim().isEmpty) {
-      _tagsController.text = template.tags.join(', ');
-    }
-    for (final field in _fields) {
-      field.dispose();
-    }
-    _fields.clear();
-    _contentController.clear();
-    _loadPayload(template.payload);
   }
 
   Future<void> _pasteFromClipboard() async {
@@ -289,128 +316,58 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     );
   }
 
-  void _showMediaSheet({
-    required String title,
-    required String subtitle,
-    required void Function() onCamera,
-    required void Function() onPhoto,
-    required void Function() onPdf,
-  }) {
-    final theme = Theme.of(context);
-    final colorScheme = theme.colorScheme;
-
-    showModalBottomSheet(
-      context: context,
-      shape: const RoundedRectangleBorder(
-        borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
-      ),
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Text(
-                title,
-                style: theme.textTheme.titleLarge?.copyWith(
-                  fontWeight: FontWeight.bold,
-                ),
-              ),
-              const SizedBox(height: 4),
-              Text(
-                subtitle,
-                style: theme.textTheme.bodyMedium?.copyWith(
-                  color: colorScheme.onSurfaceVariant,
-                ),
-              ),
-              const SizedBox(height: 20),
-              ListTile(
-                leading: Icon(
-                  Icons.camera_alt_rounded,
-                  color: colorScheme.primary,
-                ),
-                title: const Text('Take photo'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  onCamera();
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  Icons.photo_library_rounded,
-                  color: colorScheme.primary,
-                ),
-                title: const Text('Choose photo'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  onPhoto();
-                },
-              ),
-              ListTile(
-                leading: Icon(
-                  Icons.picture_as_pdf_rounded,
-                  color: colorScheme.primary,
-                ),
-                title: const Text('Choose PDF'),
-                onTap: () {
-                  Navigator.of(ctx).pop();
-                  onPdf();
-                },
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  void _showScanOptionsModal() {
-    _showMediaSheet(
-      title: 'Scan text',
-      subtitle: 'Pull text from a photo or PDF into this entry',
-      onCamera: () => _handleDocumentScan(DocumentScannerService.takePhoto),
-      onPhoto: () => _handleDocumentScan(DocumentScannerService.uploadPhoto),
-      onPdf: () => _handleDocumentScan(DocumentScannerService.uploadPdf),
-    );
-  }
-
-  void _addAttachment(String dataBase64, {String? name}) {
-    setState(() {
-      _attachments.add(
-        VaultAttachment(
-          id: DateTime.now().microsecondsSinceEpoch.toString(),
-          dataBase64: dataBase64,
-          name: name,
-          createdAt: DateTime.now().millisecondsSinceEpoch,
-        ),
-      );
-    });
-  }
-
-  Future<void> _handleAttach(
-    Future<AttachedMediaResult?> Function() attachAction,
-  ) async {
-    setState(() => _isScanning = true);
+  /// Camera, photos or PDF → crop → read text → review. Reading text is
+  /// the default; every review step can be skipped to keep just the file.
+  Future<void> _scan(String source, {bool replace = false}) async {
     try {
-      final result = await attachAction();
-      if (!mounted) return;
-      if (result == null) {
-        setState(() => _isScanning = false);
-        return;
+      ExtractedDocumentResult? result;
+      if (source.startsWith('attachment:')) {
+        final id = source.substring('attachment:'.length);
+        final a = _attachments.where((x) => x.id == id).firstOrNull;
+        if (a == null) return;
+        setState(() => _isScanning = true);
+        result = await DocumentScannerService.recognizeStored([
+          a.dataBase64,
+        ], a.name ?? 'Scan');
+      } else if (source == 'pdf') {
+        setState(() => _isScanning = true);
+        result = await DocumentScannerService.uploadPdf();
+      } else {
+        List<Uint8List>? pages;
+        if (source == 'camera') {
+          final capture = await DocumentScannerService.captureWithCamera();
+          if (capture == null || !mounted) return;
+          if (capture.cropped) {
+            setState(() => _isScanning = true);
+            pages = await DocumentScannerService.loadCroppedPages(
+              capture.paths,
+            );
+            for (final path in capture.paths) {
+              DocumentScannerService.deleteQuietly(path);
+            }
+          } else {
+            pages = await DocumentCropScreen.show(context, capture.paths);
+          }
+        } else {
+          final paths = await DocumentScannerService.pickPhotos();
+          if (paths.isEmpty || !mounted) return;
+          pages = await DocumentCropScreen.show(context, paths);
+        }
+        if (pages == null || pages.isEmpty || !mounted) return;
+        setState(() => _isScanning = true);
+        final name = pages.length == 1
+            ? 'Scan'
+            : 'Scan (${pages.length} pages)';
+        result = await DocumentScannerService.recognizePages(pages, name);
       }
-      if (_titleController.text.trim().isEmpty) {
-        _titleController.text = result.sourceName.replaceAll(
-          RegExp(r'\.[^.]+$'),
-          '',
-        );
-      }
-      _addAttachment(result.imageBase64, name: result.sourceName);
+      if (!mounted || result == null) return;
+      setState(() => _isScanning = false);
+      await _processScanResult(result, replace: replace);
     } catch (e) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: Text('Attach failed: $e'),
+            content: Text('Document error: $e'),
             backgroundColor: Colors.redAccent,
           ),
         );
@@ -420,126 +377,130 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
   }
 
-  Future<void> _handleDocumentScan(
-    Future<ExtractedDocumentResult?> Function() scanAction,
-  ) async {
-    setState(() => _isScanning = true);
-    try {
-      final result = await scanAction();
-      if (!mounted) return;
-      if (result == null) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Cancelled or nothing found')),
-        );
-        return;
-      }
-      await _processScanResult(result);
-    } catch (e) {
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Document error: $e'), backgroundColor: Colors.redAccent),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _isScanning = false);
+  void _keepScannedFiles(ExtractedDocumentResult result) {
+    final now = DateTime.now();
+    for (var i = 0; i < result.images.length; i++) {
+      final data = result.images[i];
+      if (_attachments.any((a) => a.dataBase64 == data)) continue;
+      _attachments.add(
+        VaultAttachment(
+          id: '${now.microsecondsSinceEpoch}_$i',
+          dataBase64: data,
+          name: result.images.length > 1 ? 'Page ${i + 1}' : result.sourceName,
+          createdAt: now.millisecondsSinceEpoch,
+        ),
+      );
     }
   }
 
-  void _keepScannedFile(String? data, String name) {
-    if (data == null) return;
-    if (_attachments.any((a) => a.dataBase64 == data)) return;
-    _attachments.add(
-      VaultAttachment(
-        id: DateTime.now().microsecondsSinceEpoch.toString(),
-        dataBase64: data,
-        name: name,
-        createdAt: DateTime.now().millisecondsSinceEpoch,
-      ),
-    );
-  }
-
-  /// Smart path: detect fields and let the user confirm; manual line picker
-  /// when nothing is recognised or the user prefers it.
-  Future<void> _processScanResult(ExtractedDocumentResult result) async {
+  /// Detect fields and let the user confirm, add more by tapping the page,
+  /// or skip to keep only the file.
+  ///
+  /// With [replace] (scanning again while editing) picked values overwrite
+  /// fields that have the same label, and a detected expiry date wins.
+  Future<void> _processScanResult(
+    ExtractedDocumentResult result, {
+    bool replace = false,
+  }) async {
     final detection = FieldDetector.detect(result.extractedLines);
     final baseName = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
     final title = _titleController.text.trim();
-    final genericTitle = title.isEmpty ||
-        title == baseName ||
-        EntryTemplates.all.any((t) => t.suggestedTitle == title);
+    final genericTitle = title.isEmpty || title == baseName;
 
-    if (!detection.isEmpty) {
-      final choice = await DetectedFieldsSheet.show(
-        context,
-        result: detection,
-        offerTitle: genericTitle && detection.suggestedTitle != null && detection.suggestedTitle != title,
-        offerExpiry: _expiresAt == null,
+    if (detection.isEmpty && result.extractedLines.isEmpty) {
+      setState(() {
+        _keepScannedFiles(result);
+        if (_titleController.text.trim().isEmpty) {
+          _titleController.text = baseName;
+        }
+      });
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('No text found. The file is attached.')),
       );
-      if (!mounted) return;
-      if (choice == null) {
-        setState(() => _keepScannedFile(result.imageBase64, result.sourceName));
-        return;
-      }
-      if (!choice.pickLines) {
-        _applyDetection(detection, choice, result);
-        return;
-      }
+      return;
     }
 
-    final selectionResult = await OcrTextSelectorDialog.show(context, result: result);
-    if (!mounted || selectionResult == null) return;
+    final picked = await ImageTextPicker.show(
+      context,
+      result,
+      detected: detection.fields,
+    );
+    if (!mounted) return;
     setState(() {
-      _keepScannedFile(selectionResult.imageBase64, selectionResult.sourceName);
-      final selectedLines = selectionResult.selectedLines;
-      if (selectedLines.isEmpty) return;
-      if (_titleController.text.trim().isEmpty) _titleController.text = baseName;
-      if (_mode == _EntryContentMode.multiFields) {
-        _mergeScannedLinesIntoFields(selectedLines);
-      } else {
-        final text = selectedLines.join('\n');
-        _contentController.text = _contentController.text.trim().isEmpty
-            ? text
-            : '${_contentController.text.trim()}\n$text';
+      _keepScannedFiles(result);
+      if (_titleController.text.trim().isEmpty) {
+        _titleController.text = baseName;
       }
     });
+    if (picked == null || picked.isEmpty) return;
+    _applyDetection(
+      detection,
+      picked,
+      result,
+      useTitle: genericTitle && detection.suggestedTitle != null,
+      useExpiry: replace || _expiresAt == null,
+      replace: replace,
+    );
   }
 
-  void _applyDetection(DetectionResult detection, DetectionChoice choice, ExtractedDocumentResult result) {
+  void _applyDetection(
+    DetectionResult detection,
+    List<DetectedField> fields,
+    ExtractedDocumentResult result, {
+    required bool useTitle,
+    required bool useExpiry,
+    bool replace = false,
+  }) {
     VauletMotion.lightHaptic();
     setState(() {
-      _keepScannedFile(result.imageBase64, result.sourceName);
+      _keepScannedFiles(result);
 
-      final hasValues = _fields.any((f) => f.value.text.trim().isNotEmpty) ||
+      final hasValues =
+          _fields.any((f) => f.value.text.trim().isNotEmpty) ||
           _contentController.text.trim().isNotEmpty;
-      final template = EntryTemplates.all.where((t) => t.id == detection.documentType).firstOrNull;
-      if (!hasValues && template != null && !_isEditing && widget.initialTemplate == null) {
+      final icon = _iconForType[detection.documentType];
+      if (!hasValues && !_isEditing) {
         _mode = _EntryContentMode.multiFields;
-        _applyTemplateFields(template);
+        if (icon != null && _iconName == null) _iconName = icon;
       } else if (_mode != _EntryContentMode.multiFields) {
         // Notes keep their text; detected fields go below as lines.
-        final lines = choice.fields.map((f) => '${f.label}: ${f.value}').join('\n');
+        final lines = fields.map((f) => '${f.label}: ${f.value}').join('\n');
         if (lines.isNotEmpty) {
-          _contentController.text = [_contentController.text.trim(), lines].where((t) => t.isNotEmpty).join('\n');
+          _contentController.text = [
+            _contentController.text.trim(),
+            lines,
+          ].where((t) => t.isNotEmpty).join('\n');
         }
       }
 
-      if (choice.useTitle && detection.suggestedTitle != null) {
+      if (useTitle && detection.suggestedTitle != null) {
         _titleController.text = detection.suggestedTitle!;
       } else if (_titleController.text.trim().isEmpty) {
-        _titleController.text = result.sourceName.replaceAll(RegExp(r'\.[^.]+$'), '');
+        _titleController.text = result.sourceName.replaceAll(
+          RegExp(r'\.[^.]+$'),
+          '',
+        );
       }
-      if (choice.useExpiry && detection.expiry != null) {
-        final e = detection.expiry!;
+      final expiry = fields
+          .where((f) => f.kind == FieldKind.expiry && f.date != null)
+          .firstOrNull
+          ?.date;
+      if (useExpiry && expiry != null) {
+        final e = expiry;
         _expiresAt = DateTime(e.year, e.month, e.day, 23, 59);
         NativeBridge.requestNotificationPermission();
       }
 
       if (_mode == _EntryContentMode.multiFields) {
-        for (final f in choice.fields) {
-          _fillOrAdd(f);
+        for (final f in fields) {
+          _fillOrAdd(f, replace: replace);
         }
         // Drop rows the user never touched.
-        final blanks = _fields.where((f) => f.key.text.trim().isEmpty && f.value.text.trim().isEmpty).toList();
+        final blanks = _fields
+            .where(
+              (f) => f.key.text.trim().isEmpty && f.value.text.trim().isEmpty,
+            )
+            .toList();
         for (final b in blanks) {
           if (_fields.length > 1) {
             _fields.remove(b);
@@ -548,54 +509,42 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         }
       }
     });
-    final n = choice.fields.length;
-    if (n > 0) {
+    final n = fields.length;
+    if (n > 0 && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Added $n ${n == 1 ? 'field' : 'fields'} from the scan')),
+        SnackBar(
+          content: Text(
+            '${replace ? 'Applied' : 'Added'} $n ${n == 1 ? 'field' : 'fields'} from the scan',
+          ),
+        ),
       );
     }
   }
 
-  void _fillOrAdd(DetectedField f) {
-    bool sameLabel(_LabeledField x, String label) => x.key.text.trim().toLowerCase() == label.toLowerCase();
-    for (final label in [...f.templateLabels, f.label]) {
-      final slot = _fields.where((x) => sameLabel(x, label) && x.value.text.trim().isEmpty).firstOrNull;
+  void _fillOrAdd(DetectedField f, {bool replace = false}) {
+    bool sameLabel(_LabeledField x, String label) =>
+        x.key.text.trim().toLowerCase() == label.toLowerCase();
+    final labels = [...f.aliases, f.label].where((l) => l.trim().isNotEmpty);
+    for (final label in labels) {
+      final slot = _fields
+          .where((x) => sameLabel(x, label) && x.value.text.trim().isEmpty)
+          .firstOrNull;
       if (slot != null) {
         slot.value.text = f.value;
         return;
       }
     }
-    if (_fields.any((x) => x.value.text.trim() == f.value)) return;
-    _fields.add(_LabeledField(keyText: f.label, valueText: f.value));
-  }
-
-  void _mergeScannedLinesIntoFields(List<String> lines) {
-    for (final line in lines) {
-      if (line.contains(':')) {
-        final parts = line.split(':');
-        final k = parts.first.trim();
-        final v = parts.sublist(1).join(':').trim();
-        if (k.isEmpty) continue;
-        final existing = _fields.where((f) => f.key.text.trim() == k).toList();
-        if (existing.isNotEmpty) {
-          existing.first.value.text = v;
-        } else {
-          _fields.add(_LabeledField(keyText: k, valueText: v));
-        }
-      } else {
-        final blank = _fields
-            .where((f) => f.value.text.trim().isEmpty)
-            .toList();
-        if (blank.isNotEmpty) {
-          if (blank.first.key.text.trim().isEmpty) {
-            blank.first.key.text = 'Note';
-          }
-          blank.first.value.text = line;
-        } else {
-          _fields.add(_LabeledField(keyText: 'Note', valueText: line));
+    if (replace) {
+      for (final label in labels) {
+        final slot = _fields.where((x) => sameLabel(x, label)).firstOrNull;
+        if (slot != null) {
+          slot.value.text = f.value;
+          return;
         }
       }
     }
+    if (_fields.any((x) => x.value.text.trim() == f.value)) return;
+    _fields.add(_LabeledField(keyText: f.label, valueText: f.value));
   }
 
   VaultNode _buildPayload() {
@@ -656,6 +605,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     NativeBridge.requestNotificationPermission();
   }
 
+  /// The saved choice, or null when it is Auto or its field is gone.
+  String? get _effectiveCardField =>
+      _mode == _EntryContentMode.multiFields &&
+          _cardField != null &&
+          _fields.any((f) => _cardLabelOf(f) == _cardField)
+      ? _cardField
+      : null;
+
   Future<void> _saveEntry() async {
     if (!_formKey.currentState!.validate()) return;
 
@@ -672,7 +629,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
     final rootKey = _titleController.text.trim();
     final now = DateTime.now().millisecondsSinceEpoch;
-    final tags = _parseTags();
+    final tags = _collectTags();
 
     if (widget.existingEntry == null) {
       final newEntry = VaultEntry(
@@ -687,6 +644,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         accentColor: _accentColor,
         iconName: _iconName,
         isMarkdown: _isMarkdown && _mode == _EntryContentMode.simpleText,
+        cardField: _effectiveCardField,
         createdAt: now,
         updatedAt: now,
       );
@@ -708,6 +666,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         iconName: _iconName,
         clearIconName: _iconName == null,
         isMarkdown: _isMarkdown && _mode == _EntryContentMode.simpleText,
+        cardField: _effectiveCardField,
+        clearCardField: _effectiveCardField == null,
         updatedAt: now,
       );
       await ref.read(vaultProvider.notifier).updateEntry(updatedEntry);
@@ -740,6 +700,8 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     );
   }
 
+  /// Camera / photos / PDF. While editing, fields read from the new file
+  /// replace ones with the same label.
   Future<void> _showAddFileSheet() async {
     await VauletMotion.selectionHaptic();
     if (!mounted) return;
@@ -769,15 +731,6 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
             ),
           ),
         );
-        Widget row(String prefix) => Row(
-          children: [
-            tile(Icons.camera_alt_rounded, 'Camera', '$prefix:camera'),
-            const SizedBox(width: 8),
-            tile(Icons.photo_library_rounded, 'Photo', '$prefix:photo'),
-            const SizedBox(width: 8),
-            tile(Icons.picture_as_pdf_rounded, 'PDF', '$prefix:pdf'),
-          ],
-        );
         return SafeArea(
           child: Padding(
             padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
@@ -785,58 +738,89 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  'Scan and read text',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
+                Row(
+                  children: [
+                    tile(Icons.document_scanner_rounded, 'Camera', 'camera'),
+                    const SizedBox(width: 8),
+                    tile(Icons.photo_library_rounded, 'Photos', 'photos'),
+                    const SizedBox(width: 8),
+                    tile(Icons.picture_as_pdf_rounded, 'PDF', 'pdf'),
+                  ],
                 ),
-                Text(
-                  'Keeps the file and lets you pick lines to turn into fields',
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: cs.onSurfaceVariant,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                row('scan'),
-                const SizedBox(height: 20),
-                Text(
-                  'Only attach',
-                  style: theme.textTheme.titleSmall?.copyWith(
-                    fontWeight: FontWeight.w700,
-                  ),
-                ),
-                const SizedBox(height: 12),
-                row('attach'),
               ],
             ),
           ),
         );
       },
     );
-    switch (choice) {
-      case 'scan:camera':
-        await _handleDocumentScan(DocumentScannerService.takePhoto);
-      case 'scan:photo':
-        await _handleDocumentScan(DocumentScannerService.uploadPhoto);
-      case 'scan:pdf':
-        await _handleDocumentScan(DocumentScannerService.uploadPdf);
-      case 'attach:camera':
-        await _handleAttach(DocumentScannerService.attachCameraPhoto);
-      case 'attach:photo':
-        await _handleAttach(DocumentScannerService.attachGalleryPhoto);
-      case 'attach:pdf':
-        await _handleAttach(DocumentScannerService.attachPdf);
-    }
+    if (choice != null && mounted) await _scan(choice, replace: _isEditing);
   }
 
   void _removeField(_LabeledField field) {
+    final index = _fields.indexOf(field);
+    final keyText = field.key.text;
+    final valueText = field.value.text;
     VauletMotion.selectionHaptic();
     setState(() {
       _fields.remove(field);
-      field.dispose();
       if (_fields.isEmpty) _fields.add(_LabeledField());
     });
+    WidgetsBinding.instance.addPostFrameCallback((_) => field.dispose());
+    if (keyText.trim().isEmpty && valueText.trim().isEmpty) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Text(
+            keyText.trim().isEmpty
+                ? 'Field deleted'
+                : '${keyText.trim()} deleted',
+          ),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              if (!mounted) return;
+              setState(() {
+                final blank =
+                    _fields.length == 1 &&
+                    _fields.first.key.text.isEmpty &&
+                    _fields.first.value.text.isEmpty;
+                if (blank) _fields.removeAt(0).dispose();
+                _fields.insert(
+                  index.clamp(0, _fields.length),
+                  _LabeledField(keyText: keyText, valueText: valueText),
+                );
+              });
+            },
+          ),
+        ),
+      );
+  }
+
+  void _removeAttachment(VaultAttachment attachment) {
+    final index = _attachments.indexOf(attachment);
+    VauletMotion.selectionHaptic();
+    setState(() => _attachments.remove(attachment));
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: const Text('File removed'),
+          action: SnackBarAction(
+            label: 'Undo',
+            onPressed: () {
+              if (mounted) {
+                setState(
+                  () => _attachments.insert(
+                    index.clamp(0, _attachments.length),
+                    attachment,
+                  ),
+                );
+              }
+            },
+          ),
+        ),
+      );
   }
 
   @override
@@ -847,17 +831,18 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final accent = parseAccentColor(_accentColor) ?? cs.primary;
     final isNote = _mode == _EntryContentMode.simpleText;
 
+    final tagSuggestions = ref
+        .watch(vaultProvider)
+        .allTags
+        .where((t) => !_tags.any((x) => x.toLowerCase() == t.toLowerCase()))
+        .toList();
+
     return Scaffold(
       appBar: AppBar(
         leading: IconButton(
           tooltip: 'Close',
           icon: const Icon(Icons.close_rounded),
           onPressed: () => Navigator.of(context).maybePop(),
-        ),
-        title: Text(
-          _isEditing
-              ? 'Edit'
-              : (widget.initialTemplate?.label ?? 'New document'),
         ),
         actions: [
           IconButton(
@@ -876,190 +861,169 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
               setState(() => _isFavorite = !_isFavorite);
             },
           ),
-          PopupMenuButton<String>(
-            onSelected: (v) {
-              if (v == 'paste') _pasteFromClipboard();
-            },
-            itemBuilder: (_) => const [
-              PopupMenuItem(
-                value: 'paste',
-                child: Text('Paste from clipboard'),
-              ),
-            ],
-          ),
           Padding(
             padding: const EdgeInsets.only(right: 12, left: 4),
-            child: FilledButton(
+            child: FilledButton.icon(
               onPressed: _isScanning ? null : _saveEntry,
-              child: const Text('Save'),
+              icon: const Icon(Icons.check_rounded, size: 18),
+              label: const Text('Save'),
             ),
           ),
         ],
-        bottom: _isScanning
-            ? const PreferredSize(
-                preferredSize: Size.fromHeight(3),
-                child: LinearProgressIndicator(minHeight: 3),
-              )
-            : null,
       ),
-      body: AbsorbPointer(
-        absorbing: _isScanning,
-        child: Form(
-          key: _formKey,
-          child: ListView(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 40),
-            keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-            children: [
-              // Icon + name
-              Row(
+      body: Stack(
+        children: [
+          AbsorbPointer(
+            absorbing: _isScanning,
+            child: Form(
+              key: _formKey,
+              child: ListView(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 40),
+                keyboardDismissBehavior:
+                    ScrollViewKeyboardDismissBehavior.onDrag,
                 children: [
-                  Tooltip(
-                    message: 'Change icon and colour',
-                    child: InkWell(
-                      borderRadius: BorderRadius.circular(18),
-                      onTap: _pickIconAndColour,
-                      child: AnimatedContainer(
-                        duration: VauletMotion.normal,
-                        curve: Curves.easeOutCubic,
-                        width: 56,
-                        height: 56,
-                        decoration: BoxDecoration(
-                          color: accent.withValues(alpha: 0.15),
+                  // Icon + name + type
+                  Row(
+                    children: [
+                      Tooltip(
+                        message: 'Change icon and colour',
+                        child: InkWell(
                           borderRadius: BorderRadius.circular(18),
-                        ),
-                        child: Stack(
-                          children: [
-                            Center(
-                              child: AnimatedSwitcher(
-                                duration: VauletMotion.normal,
-                                switchInCurve: Curves.easeOutBack,
-                                transitionBuilder: (c, a) =>
-                                    ScaleTransition(scale: a, child: c),
-                                child: Icon(
-                                  entryIconData(_iconName),
-                                  key: ValueKey(_iconName),
-                                  color: accent,
-                                  size: 26,
-                                ),
-                              ),
+                          onTap: _pickIconAndColour,
+                          child: AnimatedContainer(
+                            duration: VauletMotion.normal,
+                            curve: Curves.easeOutCubic,
+                            width: 56,
+                            height: 56,
+                            decoration: BoxDecoration(
+                              color: accent.withValues(alpha: 0.15),
+                              borderRadius: BorderRadius.circular(18),
                             ),
-                            Positioned(
-                              right: 3,
-                              bottom: 3,
-                              child: Container(
-                                padding: const EdgeInsets.all(3),
-                                decoration: BoxDecoration(
-                                  color: accent,
-                                  shape: BoxShape.circle,
-                                  border: Border.all(color: cs.surface, width: 1.5),
+                            child: Stack(
+                              clipBehavior: Clip.none,
+                              children: [
+                                Center(
+                                  child: AnimatedSwitcher(
+                                    duration: VauletMotion.normal,
+                                    switchInCurve: Curves.easeOutBack,
+                                    transitionBuilder: (c, a) =>
+                                        ScaleTransition(scale: a, child: c),
+                                    child: Icon(
+                                      entryIconData(_iconName),
+                                      key: ValueKey(_iconName),
+                                      color: accent,
+                                      size: 26,
+                                    ),
+                                  ),
                                 ),
-                                child: const Icon(Icons.edit_rounded, size: 10, color: Colors.white),
-                              ),
+                                // Overhangs the corner so it reads on any
+                                // accent; the surface ring separates it.
+                                Positioned(
+                                  right: -4,
+                                  bottom: -4,
+                                  child: Container(
+                                    width: 24,
+                                    height: 24,
+                                    alignment: Alignment.center,
+                                    decoration: BoxDecoration(
+                                      color: cs.inverseSurface,
+                                      shape: BoxShape.circle,
+                                      border: Border.all(
+                                        color: cs.surface,
+                                        width: 2,
+                                      ),
+                                    ),
+                                    child: Icon(
+                                      Icons.edit_rounded,
+                                      size: 12,
+                                      color: cs.onInverseSurface,
+                                    ),
+                                  ),
+                                ),
+                              ],
                             ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: TextFormField(
-                      controller: _titleController,
-                      autofocus:
-                          !_isEditing &&
-                          widget.initialTemplate == null &&
-                          !widget.startWithScan,
-                      textInputAction: TextInputAction.next,
-                      textCapitalization: TextCapitalization.sentences,
-                      style: theme.textTheme.headlineSmall?.copyWith(
-                        fontWeight: FontWeight.w700,
-                      ),
-                      decoration: const InputDecoration(
-                        hintText: 'Document name',
-                        filled: false,
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        contentPadding: EdgeInsets.symmetric(vertical: 8),
-                      ),
-                      validator: (val) => (val == null || val.trim().isEmpty)
-                          ? 'Give it a name'
-                          : null,
-                    ),
-                  ),
-                ],
-              ),
-
-              if (!_isEditing && widget.initialTemplate == null) ...[
-                const SizedBox(height: 12),
-                SizedBox(
-                  height: 40,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    itemCount: EntryTemplates.all.length,
-                    separatorBuilder: (_, _) => const SizedBox(width: 8),
-                    itemBuilder: (ctx, i) {
-                      final t = EntryTemplates.all[i];
-                      return ActionChip(
-                        avatar: Icon(entryIconData(t.iconName), size: 16),
-                        label: Text(t.label),
-                        onPressed: () => _applyTemplate(t),
-                      );
-                    },
-                  ),
-                ),
-              ],
-
-              // Photos & files
-              _sectionTitle(context, 'Photos & files'),
-              SizedBox(
-                height: 96,
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: [
-                    for (var i = 0; i < _attachments.length; i++)
-                      Padding(
-                        padding: const EdgeInsets.only(right: 10),
-                        child: _AttachmentTile(
-                          key: ValueKey(_attachments[i].id),
-                          attachment: _attachments[i],
-                          onOpen: () => MediaViewerDialog.show(
-                            context,
-                            imageBase64: _attachments[i].dataBase64,
-                            title: _titleController.text.isEmpty
-                                ? 'Attachment'
-                                : _titleController.text,
                           ),
-                          onRemove: () =>
-                              setState(() => _attachments.removeAt(i)),
                         ),
                       ),
-                    _AddTile(
-                      onTap: _showAddFileSheet,
-                      label: _attachments.isEmpty ? 'Scan or add' : 'Add',
-                    ),
-                  ],
-                ),
-              ),
-
-              // Details
-              Row(
-                children: [
-                  Expanded(child: _sectionTitle(context, 'Details')),
-                  Padding(
-                    padding: const EdgeInsets.only(top: 16),
-                    child: SegmentedButton<_EntryContentMode>(
-                      showSelectedIcon: false,
-                      style: const ButtonStyle(
-                        visualDensity: VisualDensity.compact,
+                      const SizedBox(width: 12),
+                      Expanded(
+                        child: TextFormField(
+                          controller: _titleController,
+                          autofocus: !_isEditing && !widget.startWithScan,
+                          textInputAction: TextInputAction.next,
+                          textCapitalization: TextCapitalization.sentences,
+                          style: theme.textTheme.headlineSmall?.copyWith(
+                            fontWeight: FontWeight.w700,
+                          ),
+                          decoration: const InputDecoration(
+                            hintText: 'Name',
+                            filled: false,
+                            border: InputBorder.none,
+                            enabledBorder: InputBorder.none,
+                            focusedBorder: InputBorder.none,
+                            contentPadding: EdgeInsets.symmetric(vertical: 8),
+                          ),
+                          validator: (val) =>
+                              (val == null || val.trim().isEmpty)
+                              ? 'Give it a name'
+                              : null,
+                        ),
                       ),
+                    ],
+                  ),
+
+                  // Photos & files
+                  _sectionTitle(context, 'Photos & files'),
+                  SizedBox(
+                    height: 96,
+                    child: ListView(
+                      scrollDirection: Axis.horizontal,
+                      clipBehavior: Clip.none,
+                      children: [
+                        for (final a in _attachments)
+                          Padding(
+                            padding: const EdgeInsets.only(right: 10),
+                            child: _AttachmentTile(
+                              key: ValueKey(a.id),
+                              attachment: a,
+                              onRemove: () => _removeAttachment(a),
+                              onRescan: _isScanning
+                                  ? null
+                                  : () => _scan(
+                                      'attachment:${a.id}',
+                                      replace: true,
+                                    ),
+                              onOpen: () => MediaViewerDialog.show(
+                                context,
+                                imageBase64: a.dataBase64,
+                                title: _titleController.text.isEmpty
+                                    ? 'Attachment'
+                                    : _titleController.text,
+                              ),
+                            ),
+                          ),
+                        _AddTile(
+                          onTap: _showAddFileSheet,
+                          label: _attachments.isEmpty ? 'Scan or add' : 'Add',
+                        ),
+                      ],
+                    ),
+                  ),
+
+                  // Details
+                  _sectionTitle(context, 'Details'),
+                  SizedBox(
+                    width: double.infinity,
+                    child: SegmentedButton<_EntryContentMode>(
                       segments: const [
                         ButtonSegment(
                           value: _EntryContentMode.multiFields,
+                          icon: Icon(Icons.view_agenda_outlined),
                           label: Text('Fields'),
                         ),
                         ButtonSegment(
                           value: _EntryContentMode.simpleText,
+                          icon: Icon(Icons.notes_rounded),
                           label: Text('Note'),
                         ),
                       ],
@@ -1067,99 +1031,217 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                       onSelectionChanged: (set) => _setMode(set.first),
                     ),
                   ),
-                ],
-              ),
-              AnimatedSize(
-                duration: VauletMotion.normal,
-                curve: Curves.easeOutCubic,
-                alignment: Alignment.topCenter,
-                child: isNote
-                    ? Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          TextField(
-                            controller: _contentController,
-                            minLines: 5,
-                            maxLines: 14,
-                            textCapitalization: TextCapitalization.sentences,
-                            decoration: _roundedDecoration(
-                              colorScheme: cs,
-                              hintText: _isMarkdown
-                                  ? '# Heading\n\nWrite markdown…'
-                                  : 'Write anything…',
-                              contentPadding: const EdgeInsets.all(16),
-                            ),
+                  const SizedBox(height: 12),
+                  AnimatedSize(
+                    duration: VauletMotion.normal,
+                    curve: Curves.easeOutCubic,
+                    alignment: Alignment.topCenter,
+                    child: isNote
+                        ? Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              TextField(
+                                controller: _contentController,
+                                minLines: 5,
+                                maxLines: 14,
+                                textCapitalization:
+                                    TextCapitalization.sentences,
+                                decoration: _roundedDecoration(
+                                  colorScheme: cs,
+                                  hintText: _isMarkdown
+                                      ? '# Heading\n\nWrite markdown…'
+                                      : 'Write anything…',
+                                  contentPadding: const EdgeInsets.all(16),
+                                ),
+                              ),
+                              const SizedBox(height: 8),
+                              Material(
+                                color: cs.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(16),
+                                clipBehavior: Clip.antiAlias,
+                                child: SwitchListTile(
+                                  secondary: Icon(
+                                    LucideIcons.heading,
+                                    color: cs.onSurfaceVariant,
+                                  ),
+                                  title: const Text('Markdown'),
+                                  value: _isMarkdown,
+                                  onChanged: (v) {
+                                    VauletMotion.selectionHaptic();
+                                    setState(() => _isMarkdown = v);
+                                  },
+                                ),
+                              ),
+                            ],
+                          )
+                        : Column(
+                            children: [
+                              for (final field in _fields)
+                                Padding(
+                                  key: ObjectKey(field),
+                                  padding: const EdgeInsets.only(bottom: 8),
+                                  child: SwipeActions(
+                                    key: ObjectKey(field),
+                                    borderRadius: BorderRadius.circular(16),
+                                    start: SwipeSide.reveal([
+                                      _isCardField(field)
+                                          ? SwipeAction(
+                                              icon: LucideIcons.pinOff,
+                                              label: 'Auto',
+                                              background:
+                                                  cs.surfaceContainerHighest,
+                                              foreground: cs.onSurfaceVariant,
+                                              onTap: () =>
+                                                  _toggleCardField(field),
+                                            )
+                                          : SwipeAction(
+                                              icon: LucideIcons.pin,
+                                              label: 'On card',
+                                              background: cs.primaryContainer,
+                                              foreground: cs.onPrimaryContainer,
+                                              onTap: () =>
+                                                  _toggleCardField(field),
+                                            ),
+                                    ]),
+                                    end: SwipeSide.reveal([
+                                      SwipeAction(
+                                        icon: Icons.delete_outline_rounded,
+                                        label: 'Delete',
+                                        background: Color.alphaBlend(
+                                          cs.error.withValues(alpha: 0.16),
+                                          cs.surfaceContainerHigh,
+                                        ),
+                                        foreground: cs.error,
+                                        onTap: () => _removeField(field),
+                                      ),
+                                    ]),
+                                    child: _FieldCard(
+                                      field: field,
+                                      cardField: _cardField,
+                                    ),
+                                  ),
+                                ),
+                              SizedBox(
+                                width: double.infinity,
+                                child: FilledButton.tonalIcon(
+                                  onPressed: _addLabeledField,
+                                  style: FilledButton.styleFrom(
+                                    shape: const StadiumBorder(),
+                                    padding: const EdgeInsets.symmetric(
+                                      vertical: 14,
+                                    ),
+                                  ),
+                                  icon: const Icon(Icons.add_rounded),
+                                  label: const Text('Add field'),
+                                ),
+                              ),
+                            ],
                           ),
-                          const SizedBox(height: 8),
-                          FilterChip(
-                            label: const Text('Markdown formatting'),
-                            selected: _isMarkdown,
-                            onSelected: (v) => setState(() => _isMarkdown = v),
-                          ),
-                        ],
-                      )
-                    : Column(
-                        children: [
-                          for (final field in _fields)
-                            _FieldCard(
-                              key: ValueKey(field),
-                              field: field,
-                              onRemove: () => _removeField(field),
-                            ),
-                          Align(
-                            alignment: Alignment.centerLeft,
-                            child: TextButton.icon(
-                              onPressed: _addLabeledField,
-                              icon: const Icon(Icons.add_rounded, size: 18),
-                              label: const Text('Add field'),
-                            ),
-                          ),
-                        ],
-                      ),
-              ),
+                  ),
 
-              // Organize
-              _sectionTitle(context, 'Organize'),
-              Wrap(
-                spacing: 8,
-                runSpacing: 8,
-                children: [
-                  _dateChip(
-                    icon: Icons.event_rounded,
-                    emptyLabel: 'Expiry date',
-                    value: _expiresAt == null
-                        ? null
-                        : 'Expires ${dateFmt.format(_expiresAt!)}',
-                    onPick: () => _pickDate(isExpiry: true),
-                    onClear: () => setState(() => _expiresAt = null),
+                  // Dates
+                  _sectionTitle(context, 'Dates'),
+                  _OrganizeGroup(
+                    children: [
+                      _OrganizeTile(
+                        icon: Icons.event_rounded,
+                        title: _expiresAt == null
+                            ? 'Expiry date'
+                            : dateFmt.format(_expiresAt!),
+                        subtitle: _expiresAt == null
+                            ? null
+                            : expiryText(_daysUntil(_expiresAt!)),
+                        highlight: _expiresAt != null,
+                        onTap: () => _pickDate(isExpiry: true),
+                        trailing: _expiresAt == null
+                            ? Icon(
+                                Icons.chevron_right_rounded,
+                                color: cs.onSurfaceVariant,
+                              )
+                            : TextButton(
+                                onPressed: () =>
+                                    setState(() => _expiresAt = null),
+                                child: const Text('Clear'),
+                              ),
+                      ),
+                      _OrganizeTile(
+                        icon: Icons.alarm_rounded,
+                        title: _remindAt == null
+                            ? 'Reminder'
+                            : dateFmt.format(_remindAt!),
+                        subtitle: _remindAt == null ? null : 'Reminder at 9:00',
+                        highlight: _remindAt != null,
+                        onTap: () => _pickDate(isExpiry: false),
+                        trailing: _remindAt == null
+                            ? Icon(
+                                Icons.chevron_right_rounded,
+                                color: cs.onSurfaceVariant,
+                              )
+                            : TextButton(
+                                onPressed: () =>
+                                    setState(() => _remindAt = null),
+                                child: const Text('Clear'),
+                              ),
+                      ),
+                    ],
                   ),
-                  _dateChip(
-                    icon: Icons.alarm_rounded,
-                    emptyLabel: 'Reminder',
-                    value: _remindAt == null
-                        ? null
-                        : 'Remind ${dateFmt.format(_remindAt!)}',
-                    onPick: () => _pickDate(isExpiry: false),
-                    onClear: () => setState(() => _remindAt = null),
+
+                  // Tags
+                  _sectionTitle(context, 'Tags'),
+                  _TagsCard(
+                    tags: _tags,
+                    input: _tagInput,
+                    focusNode: _tagFocus,
+                    suggestions: tagSuggestions,
+                    known: _knownTags,
+                    onAdd: _addTags,
+                    onRemove: (t) {
+                      VauletMotion.selectionHaptic();
+                      setState(() => _tags.remove(t));
+                    },
                   ),
                 ],
               ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: _tagsController,
-                decoration:
-                    _roundedDecoration(
-                      colorScheme: cs,
-                      hintText: 'Tags, e.g. ids, travel',
-                    ).copyWith(
-                      prefixIcon: const Icon(Icons.sell_outlined, size: 20),
-                    ),
-              ),
-            ],
+            ),
           ),
-        ),
+          Positioned.fill(
+            child: IgnorePointer(
+              ignoring: !_isScanning,
+              child: AnimatedOpacity(
+                opacity: _isScanning ? 1 : 0,
+                duration: VauletMotion.fast,
+                child: ColoredBox(
+                  color: cs.surface.withValues(alpha: 0.75),
+                  child: Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (_isScanning)
+                          const LoadingIndicator(size: 64, contained: true),
+                        const SizedBox(height: 16),
+                        Text(
+                          'Reading your document…',
+                          style: theme.textTheme.titleMedium,
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
+  }
+
+  int _daysUntil(DateTime d) {
+    final now = DateTime.now();
+    return DateTime(
+      d.year,
+      d.month,
+      d.day,
+    ).difference(DateTime(now.year, now.month, now.day)).inDays;
   }
 
   Widget _sectionTitle(BuildContext context, String text) {
@@ -1175,34 +1257,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       ),
     );
   }
-
-  Widget _dateChip({
-    required IconData icon,
-    required String emptyLabel,
-    required String? value,
-    required VoidCallback onPick,
-    required VoidCallback onClear,
-  }) {
-    if (value == null) {
-      return ActionChip(
-        avatar: Icon(icon, size: 18),
-        label: Text(emptyLabel),
-        onPressed: onPick,
-      );
-    }
-    return InputChip(
-      avatar: Icon(icon, size: 18),
-      label: Text(value),
-      onPressed: onPick,
-      onDeleted: onClear,
-    );
-  }
 }
 
 class _FieldCard extends StatelessWidget {
   final _LabeledField field;
-  final VoidCallback onRemove;
-  const _FieldCard({super.key, required this.field, required this.onRemove});
+
+  /// The explicitly chosen card field label (null = Auto).
+  final String? cardField;
+  const _FieldCard({required this.field, this.cardField});
 
   @override
   Widget build(BuildContext context) {
@@ -1228,8 +1290,7 @@ class _FieldCard extends StatelessWidget {
         ),
       ),
       child: Container(
-        margin: const EdgeInsets.only(bottom: 8),
-        padding: const EdgeInsets.fromLTRB(14, 6, 4, 8),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
         decoration: BoxDecoration(
           color: cs.surfaceContainerHigh,
           borderRadius: BorderRadius.circular(16),
@@ -1259,15 +1320,34 @@ class _FieldCard extends StatelessWidget {
                 ],
               ),
             ),
-            IconButton(
-              tooltip: 'Remove field',
-              visualDensity: VisualDensity.compact,
-              icon: Icon(
-                Icons.close_rounded,
-                size: 18,
-                color: cs.onSurfaceVariant,
-              ),
-              onPressed: onRemove,
+            // Follows label/value edits without rebuilding the screen.
+            ListenableBuilder(
+              listenable: Listenable.merge([field.key, field.value]),
+              builder: (context, _) {
+                final shown =
+                    cardField != null &&
+                    field.key.text.trim() == cardField &&
+                    field.value.text.trim().isNotEmpty;
+                return AnimatedSwitcher(
+                  duration: VauletMotion.fast,
+                  transitionBuilder: (c, a) =>
+                      ScaleTransition(scale: a, child: c),
+                  child: shown
+                      ? Padding(
+                          key: const ValueKey('card'),
+                          padding: const EdgeInsets.only(left: 8, top: 4),
+                          child: Tooltip(
+                            message: 'Shown on card',
+                            child: Icon(
+                              LucideIcons.pin,
+                              size: 16,
+                              color: cs.primary,
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink(key: ValueKey('none')),
+                );
+              },
             ),
           ],
         ),
@@ -1280,12 +1360,42 @@ class _AttachmentTile extends StatelessWidget {
   final VaultAttachment attachment;
   final VoidCallback onOpen;
   final VoidCallback onRemove;
+  final VoidCallback? onRescan;
   const _AttachmentTile({
     super.key,
     required this.attachment,
     required this.onOpen,
     required this.onRemove,
+    this.onRescan,
   });
+
+  Widget _cornerButton(
+    ColorScheme cs, {
+    required IconData icon,
+    required String tooltip,
+    required VoidCallback? onTap,
+  }) {
+    return Tooltip(
+      message: tooltip,
+      child: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        // Larger hit area than the visible dot.
+        child: Padding(
+          padding: const EdgeInsets.all(5),
+          child: Container(
+            width: 24,
+            height: 24,
+            decoration: BoxDecoration(
+              color: cs.inverseSurface.withValues(alpha: 0.75),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 14, color: cs.onInverseSurface),
+          ),
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -1333,23 +1443,23 @@ class _AttachmentTile extends StatelessWidget {
               ),
             ),
             Positioned(
-              top: 4,
-              right: 4,
-              child: Material(
-                color: Colors.black54,
-                shape: const CircleBorder(),
-                child: InkWell(
-                  customBorder: const CircleBorder(),
-                  onTap: onRemove,
-                  child: const Padding(
-                    padding: EdgeInsets.all(4),
-                    child: Icon(
-                      Icons.close_rounded,
-                      size: 14,
-                      color: Colors.white,
-                    ),
-                  ),
-                ),
+              top: 0,
+              right: 0,
+              child: _cornerButton(
+                cs,
+                icon: Icons.close_rounded,
+                tooltip: 'Remove',
+                onTap: onRemove,
+              ),
+            ),
+            Positioned(
+              bottom: 0,
+              left: 0,
+              child: _cornerButton(
+                cs,
+                icon: LucideIcons.scanText,
+                tooltip: 'Scan again',
+                onTap: onRescan,
               ),
             ),
           ],
@@ -1396,4 +1506,345 @@ class _AddTile extends StatelessWidget {
   }
 }
 
+/// Material 3 Expressive list group: each row its own tile, small gaps,
+/// large outer corners and small inner ones.
+class _OrganizeGroup extends StatelessWidget {
+  final List<Widget> children;
+  const _OrganizeGroup({required this.children});
 
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    const outer = Radius.circular(24);
+    const inner = Radius.circular(6);
+    return Column(
+      children: [
+        for (var i = 0; i < children.length; i++)
+          Padding(
+            padding: EdgeInsets.only(bottom: i == children.length - 1 ? 0 : 3),
+            child: Material(
+              color: cs.surfaceContainerHigh,
+              clipBehavior: Clip.antiAlias,
+              borderRadius: BorderRadius.vertical(
+                top: i == 0 ? outer : inner,
+                bottom: i == children.length - 1 ? outer : inner,
+              ),
+              child: children[i],
+            ),
+          ),
+      ],
+    );
+  }
+}
+
+class _OrganizeIcon extends StatelessWidget {
+  final IconData icon;
+  final bool highlight;
+  const _OrganizeIcon({required this.icon, this.highlight = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return AnimatedContainer(
+      duration: VauletMotion.fast,
+      width: 40,
+      height: 40,
+      decoration: BoxDecoration(
+        color: highlight ? cs.primaryContainer : cs.surfaceContainerHighest,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Icon(
+        icon,
+        size: 20,
+        color: highlight ? cs.onPrimaryContainer : cs.onSurfaceVariant,
+      ),
+    );
+  }
+}
+
+class _OrganizeTile extends StatelessWidget {
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool highlight;
+  final VoidCallback onTap;
+  final Widget trailing;
+  const _OrganizeTile({
+    required this.icon,
+    required this.title,
+    this.subtitle,
+    this.highlight = false,
+    required this.onTap,
+    required this.trailing,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return InkWell(
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 12, 8, 12),
+        child: Row(
+          children: [
+            _OrganizeIcon(icon: icon, highlight: highlight),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(title, style: theme.textTheme.titleMedium),
+                  if (subtitle != null)
+                    Text(
+                      subtitle!,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: theme.colorScheme.onSurfaceVariant,
+                      ),
+                    ),
+                ],
+              ),
+            ),
+            trailing,
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// Edit distance between [a] and [b] (insert/delete/substitute = 1).
+int _levenshtein(String a, String b) {
+  if (a == b) return 0;
+  if (a.isEmpty) return b.length;
+  if (b.isEmpty) return a.length;
+  var prev = List<int>.generate(b.length + 1, (i) => i);
+  for (var i = 0; i < a.length; i++) {
+    final cur = List<int>.filled(b.length + 1, 0)..[0] = i + 1;
+    for (var j = 0; j < b.length; j++) {
+      final cost = a.codeUnitAt(i) == b.codeUnitAt(j) ? 0 : 1;
+      final best = prev[j + 1] + 1 < cur[j] + 1 ? prev[j + 1] + 1 : cur[j] + 1;
+      cur[j + 1] = best < prev[j] + cost ? best : prev[j] + cost;
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+/// The existing tag [raw] most likely means: a case-insensitive match, or
+/// the closest near-typo (distance <= 1 up to 5 chars, <= 2 beyond).
+String? _closestTag(String raw, Iterable<String> known) {
+  final q = raw.trim().toLowerCase();
+  if (q.isEmpty) return null;
+  final limit = q.length <= 5 ? 1 : 2;
+  String? best;
+  var bestDist = limit + 1;
+  for (final t in known) {
+    final d = _levenshtein(q, t.toLowerCase());
+    if (d < bestDist) {
+      best = t;
+      bestDist = d;
+      if (d == 0) break;
+    }
+  }
+  return best;
+}
+
+/// [raw] trimmed, snapped to an existing tag's spelling when close enough;
+/// null when empty.
+String? _correctTag(String raw, Iterable<String> known) {
+  final tag = raw.trim();
+  if (tag.isEmpty) return null;
+  return _closestTag(tag, known) ?? tag;
+}
+
+class _TagOption {
+  final String tag;
+
+  /// Offered as a correction of what was typed, not a plain match.
+  final bool correction;
+  const _TagOption(this.tag, {this.correction = false});
+}
+
+/// Current tags as removable chips above a full-width box that autocompletes
+/// from tags used elsewhere. Enter, comma or the add button commits; typos
+/// of an existing tag snap to its spelling.
+class _TagsCard extends StatelessWidget {
+  final List<String> tags;
+  final TextEditingController input;
+  final FocusNode focusNode;
+
+  /// Existing tags not yet on this entry, offered as completions.
+  final List<String> suggestions;
+
+  /// Every tag to correct towards (this entry's and the vault's).
+  final List<String> known;
+  final ValueChanged<String> onAdd;
+  final ValueChanged<String> onRemove;
+  const _TagsCard({
+    required this.tags,
+    required this.input,
+    required this.focusNode,
+    required this.suggestions,
+    required this.known,
+    required this.onAdd,
+    required this.onRemove,
+  });
+
+  Iterable<_TagOption> _options(TextEditingValue value) {
+    final q = value.text.trim().toLowerCase();
+    if (q.isEmpty) return const [];
+    final prefix = <String>[];
+    final contains = <String>[];
+    for (final t in suggestions) {
+      final l = t.toLowerCase();
+      if (l.startsWith(q)) {
+        prefix.add(t);
+      } else if (l.contains(q)) {
+        contains.add(t);
+      }
+    }
+    int byName(String a, String b) =>
+        a.toLowerCase().compareTo(b.toLowerCase());
+    prefix.sort(byName);
+    contains.sort(byName);
+    final out = [
+      for (final t in [...prefix, ...contains]) _TagOption(t),
+    ];
+    // A misspelling with no plain match: offer the tag it will become.
+    final fix = _closestTag(q, suggestions);
+    if (fix != null &&
+        fix.toLowerCase() != q &&
+        !out.any((o) => o.tag == fix)) {
+      out.insert(0, _TagOption(fix, correction: true));
+    }
+    return out.take(8);
+  }
+
+  void _commit() {
+    if (input.text.trim().isEmpty) return;
+    VauletMotion.selectionHaptic();
+    onAdd(input.text);
+    focusNode.requestFocus();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final border = OutlineInputBorder(
+      borderRadius: BorderRadius.circular(16),
+      borderSide: BorderSide.none,
+    );
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        if (tags.isNotEmpty) ...[
+          Wrap(
+            spacing: 6,
+            runSpacing: 6,
+            children: [
+              for (final t in tags)
+                InputChip(
+                  label: Text(t),
+                  selected: true,
+                  showCheckmark: false,
+                  onPressed: () {},
+                  onDeleted: () => onRemove(t),
+                  deleteButtonTooltipMessage: 'Remove $t',
+                ),
+            ],
+          ),
+          const SizedBox(height: 10),
+        ],
+        RawAutocomplete<_TagOption>(
+          textEditingController: input,
+          focusNode: focusNode,
+          optionsViewOpenDirection: OptionsViewOpenDirection.mostSpace,
+          displayStringForOption: (o) => o.tag,
+          optionsBuilder: _options,
+          onSelected: (o) {
+            VauletMotion.selectionHaptic();
+            onAdd(o.tag);
+            focusNode.requestFocus();
+          },
+          fieldViewBuilder: (context, controller, node, _) => TextField(
+            controller: controller,
+            focusNode: node,
+            textInputAction: TextInputAction.done,
+            textCapitalization: TextCapitalization.sentences,
+            onChanged: (v) {
+              if (v.contains(',')) {
+                VauletMotion.selectionHaptic();
+                onAdd(v);
+              }
+            },
+            // Commit what was typed (corrected), not the first suggestion.
+            onSubmitted: (_) => _commit(),
+            // Keep the keyboard up to add several in a row.
+            onEditingComplete: () {},
+            decoration: InputDecoration(
+              hintText: 'Add a tag',
+              filled: true,
+              fillColor: cs.surfaceContainerHigh,
+              prefixIcon: Icon(
+                LucideIcons.tag,
+                size: 18,
+                color: cs.onSurfaceVariant,
+              ),
+              suffixIcon: ListenableBuilder(
+                listenable: controller,
+                builder: (context, _) => controller.text.trim().isEmpty
+                    ? const SizedBox.shrink()
+                    : IconButton(
+                        tooltip: 'Add tag',
+                        icon: Icon(Icons.add_rounded, color: cs.primary),
+                        onPressed: _commit,
+                      ),
+              ),
+              contentPadding: const EdgeInsets.symmetric(
+                horizontal: 16,
+                vertical: 14,
+              ),
+              border: border,
+              enabledBorder: border,
+              focusedBorder: border,
+            ),
+          ),
+          optionsViewBuilder: (context, onSelected, options) => Padding(
+            padding: const EdgeInsets.symmetric(vertical: 6),
+            child: Material(
+              elevation: 3,
+              color: cs.surfaceContainer,
+              borderRadius: BorderRadius.circular(16),
+              clipBehavior: Clip.antiAlias,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxHeight: 240),
+                child: ListView(
+                  padding: const EdgeInsets.symmetric(vertical: 6),
+                  shrinkWrap: true,
+                  children: [
+                    for (final o in options)
+                      ListTile(
+                        dense: true,
+                        leading: Icon(
+                          o.correction
+                              ? Icons.spellcheck_rounded
+                              : LucideIcons.tag,
+                          size: 18,
+                          color: o.correction
+                              ? cs.primary
+                              : cs.onSurfaceVariant,
+                        ),
+                        title: Text(o.correction ? 'Use “${o.tag}”' : o.tag),
+                        onTap: () => onSelected(o),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ],
+    );
+  }
+}

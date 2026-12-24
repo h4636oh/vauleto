@@ -1,3 +1,4 @@
+import 'dart:ui' show PlatformDispatcher;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/vault_entry.dart';
 
@@ -8,6 +9,48 @@ class AppSettings {
   static const _keySortMode = 'sort_mode';
   static const _keyFavoritesOnly = 'filter_favorites_only';
   static const _keySelectedTag = 'filter_selected_tag';
+  static const _keyScanScripts = 'scan_scripts';
+  static const _keyThemeId = 'theme_id';
+  static const _keyThemeMode = 'theme_mode';
+
+  /// 'dynamic' (wallpaper colours, default), 'vauleto', or a palette id.
+  static Future<String> getThemeId() async =>
+      (await SharedPreferences.getInstance()).getString(_keyThemeId) ?? 'dynamic';
+
+  static Future<void> setThemeId(String id) async =>
+      (await SharedPreferences.getInstance()).setString(_keyThemeId, id);
+
+  /// 'system', 'light' or 'dark'.
+  static Future<String> getThemeMode() async =>
+      (await SharedPreferences.getInstance()).getString(_keyThemeMode) ?? 'system';
+
+  static Future<void> setThemeMode(String mode) async =>
+      (await SharedPreferences.getInstance()).setString(_keyThemeMode, mode);
+
+  /// Writing systems read when scanning, besides Latin (always on):
+  /// devanagari, chinese, japanese, korean. Defaults follow the phone's
+  /// languages; Devanagari is on for India.
+  static Future<Set<String>> getScanScripts() async {
+    final prefs = await SharedPreferences.getInstance();
+    final saved = prefs.getStringList(_keyScanScripts);
+    if (saved != null) return saved.toSet();
+    final out = <String>{};
+    for (final l in PlatformDispatcher.instance.locales) {
+      final lang = l.languageCode;
+      if (const {'hi', 'mr', 'ne', 'sa', 'kok', 'mai', 'bho'}.contains(lang) || l.countryCode == 'IN') {
+        out.add('devanagari');
+      }
+      if (lang == 'zh') out.add('chinese');
+      if (lang == 'ja') out.add('japanese');
+      if (lang == 'ko') out.add('korean');
+    }
+    return out;
+  }
+
+  static Future<void> setScanScripts(Set<String> scripts) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setStringList(_keyScanScripts, scripts.toList());
+  }
 
   /// 0 = lock immediately on background (default).
   static Future<int> getLockTimeoutSeconds() async {

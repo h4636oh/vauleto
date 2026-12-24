@@ -1,60 +1,46 @@
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
+import 'palettes.dart';
 
 class AppTheme {
+  static const coral = Color(0xFFFA6E5A);
+
   static const _transitions = PageTransitionsTheme(
     builders: {
       TargetPlatform.android: PredictiveBackPageTransitionsBuilder(),
     },
   );
 
-  static ThemeData lightTheme(ColorScheme? dynamicLightScheme) {
-    final colorScheme = dynamicLightScheme ??
-        ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFA6E5A),
-          brightness: Brightness.light,
-        );
+  /// The phone's wallpaper schemes, remembered for theme previews.
+  static ColorScheme? dynamicLight, dynamicDark;
 
-    return ThemeData(
-      useMaterial3: true,
-      colorScheme: colorScheme,
-      brightness: Brightness.light,
-      fontFamily: GoogleFonts.outfit().fontFamily,
-      pageTransitionsTheme: _transitions,
-      cardTheme: CardThemeData(
-        elevation: 0,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
-      ),
-      inputDecorationTheme: InputDecorationTheme(
-        filled: true,
-        fillColor: colorScheme.surfaceContainerHighest,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(16),
-          borderSide: BorderSide.none,
-        ),
-      ),
-      snackBarTheme: SnackBarThemeData(
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
-    );
+  /// The colour scheme for [themeId]: wallpaper colours for 'dynamic' (coral
+  /// when the phone has none), coral for 'vauleto', otherwise a palette.
+  static ColorScheme scheme(String themeId, Brightness brightness, [ColorScheme? dynamicScheme]) {
+    dynamicScheme ??= brightness == Brightness.dark ? dynamicDark : dynamicLight;
+    final family = VaultThemes.byId(themeId);
+    if (family != null) {
+      return (brightness == Brightness.dark ? family.dark : family.light).toScheme();
+    }
+    if (themeId == VaultThemes.dynamicId && dynamicScheme != null) {
+      // Harmonize: dynamic_color gives a partial scheme; fill the surface
+      // container tones from its seed so cards stand above the background.
+      return ColorScheme.fromSeed(seedColor: dynamicScheme.primary, brightness: brightness);
+    }
+    return ColorScheme.fromSeed(seedColor: coral, brightness: brightness);
   }
 
-  static ThemeData darkTheme(ColorScheme? dynamicDarkScheme) {
-    final colorScheme = dynamicDarkScheme ??
-        ColorScheme.fromSeed(
-          seedColor: const Color(0xFFFA6E5A),
-          brightness: Brightness.dark,
-        );
-
+  static ThemeData build(ColorScheme colorScheme) {
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
-      brightness: Brightness.dark,
+      brightness: colorScheme.brightness,
+      scaffoldBackgroundColor: colorScheme.surface,
       fontFamily: GoogleFonts.outfit().fontFamily,
       pageTransitionsTheme: _transitions,
       cardTheme: CardThemeData(
         elevation: 0,
+        color: colorScheme.surfaceContainer,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20)),
       ),
       inputDecorationTheme: InputDecorationTheme(

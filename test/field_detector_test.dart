@@ -115,4 +115,142 @@ void main() {
     final r = FieldDetector.detect(['Thank you for visiting', 'Have a nice day'], now: now);
     expect(r.isEmpty, isTrue);
   });
+
+  test('Aadhaar without a Name label: name above DOB, gender, address', () {
+    final r = FieldDetector.detect([
+      'भारत सरकार',
+      'Government of India',
+      'राहुल कुमार',
+      'Rahul Kumar',
+      'जन्म तिथि/DOB: 15/08/1990',
+      'पुरुष/ MALE',
+      '2341 2341 2346',
+      'Address:',
+      'S/O Suresh Kumar, House No 12,',
+      'Sector 5, Rohini, Delhi - 110085',
+    ], now: now);
+    expect(_first(r, FieldKind.name)?.value, 'Rahul Kumar');
+    expect(_first(r, FieldKind.gender)?.value, 'Male');
+    expect(_first(r, FieldKind.address)?.value, contains('110085'));
+  });
+
+  test('Bilingual PAN: "नाम / Name" label, father\'s name kept apart', () {
+    final r = FieldDetector.detect([
+      'INCOME TAX DEPARTMENT',
+      'Permanent Account Number Card',
+      'ABCPE1234F',
+      'नाम / Name',
+      'PRIYA SHARMA',
+      'पिता का नाम / Father\'s Name',
+      'RAMESH SHARMA',
+      'जन्म की तारीख / Date of Birth',
+      '01/02/1985',
+    ], now: now);
+    expect(_first(r, FieldKind.name)?.value, 'Priya Sharma');
+    expect(_first(r, FieldKind.guardian)?.value, 'Ramesh Sharma');
+    expect(_first(r, FieldKind.guardian)?.label, "Father's name");
+  });
+
+  test('Old PAN layout: name under the header, father below it', () {
+    final r = FieldDetector.detect([
+      'INCOME TAX DEPARTMENT',
+      'GOVT. OF INDIA',
+      'AMIT VERMA',
+      'SURESH VERMA',
+      '12/05/1988',
+      'Permanent Account Number',
+      'ABCPV1234K',
+    ], now: now);
+    expect(_first(r, FieldKind.name)?.value, 'Amit Verma');
+  });
+
+  test('Voter ID with Elector\'s Name and Father\'s Name on the same line', () {
+    final r = FieldDetector.detect([
+      'ELECTION COMMISSION OF INDIA',
+      "Elector's Name : Sunita Devi",
+      "Father's Name : Mohan Lal",
+      'Sex : F',
+    ], now: now);
+    expect(_first(r, FieldKind.name)?.value, 'Sunita Devi');
+    expect(_first(r, FieldKind.guardian)?.value, 'Mohan Lal');
+    expect(_first(r, FieldKind.gender)?.value, 'Female');
+  });
+
+  test('Passport data page: Surname and Given Name(s) labels', () {
+    final r = FieldDetector.detect([
+      'REPUBLIC OF INDIA',
+      'Passport No.',
+      'Z1234567',
+      'Surname',
+      'SHARMA',
+      'Given Name(s)',
+      'PRIYA',
+    ], now: now);
+    expect(_first(r, FieldKind.name)?.value, 'Priya Sharma');
+  });
+
+  test('"Name of Bank" is not a person\'s name', () {
+    final r = FieldDetector.detect(['Name of Bank: State Bank', 'A/C No: 30123456789'], now: now);
+    expect(_first(r, FieldKind.name), isNull);
+  });
+
+  group('Multilingual', () {
+    test('Hindi-only labels, Devanagari digits', () {
+      final r = FieldDetector.detect([
+        'भारत सरकार',
+        'नाम: राहुल कुमार',
+        'जन्म तिथि: १५/०८/१९९०',
+        'पुरुष',
+      ], now: now);
+      expect(_first(r, FieldKind.name)?.value, 'राहुल कुमार');
+      expect(_first(r, FieldKind.dob)?.date, DateTime(1990, 8, 15));
+      expect(_first(r, FieldKind.gender)?.value, 'Male');
+    });
+
+    test('Aadhaar with both scripts: Latin name fills Name, Hindi kept', () {
+      final r = FieldDetector.detect([
+        'नाम: राहुल कुमार',
+        'Name: Rahul Kumar',
+        'जन्म तिथि/DOB: 15/08/1990',
+      ], now: now);
+      expect(_first(r, FieldKind.name)?.value, 'Rahul Kumar');
+      expect(r.fields.any((f) => f.label == 'Name (original script)' && f.value == 'राहुल कुमार'), isTrue);
+    });
+
+    test('Spanish ID: apellidos + nombre, dates with month names', () {
+      final r = FieldDetector.detect([
+        'APELLIDOS',
+        'GARCÍA LÓPEZ',
+        'NOMBRE',
+        'JOSÉ',
+        'FECHA DE NACIMIENTO 03 ABR 1985',
+        'VÁLIDO HASTA 12 DIC 2031',
+      ], now: now);
+      expect(_first(r, FieldKind.name)?.value, 'José García López');
+      expect(_first(r, FieldKind.dob)?.date, DateTime(1985, 4, 3));
+      expect(r.expiry, DateTime(2031, 12, 12));
+    });
+
+    test('French and German labels on the same line', () {
+      final fr = FieldDetector.detect([
+        'Nom: DUPONT',
+        'Prénoms: Marie Claire',
+        'Date de naissance: 21.06.1979',
+        'Sexe: F',
+      ], now: now);
+      expect(_first(fr, FieldKind.name)?.value, 'Marie Claire Dupont');
+      expect(_first(fr, FieldKind.dob)?.date, DateTime(1979, 6, 21));
+      expect(_first(fr, FieldKind.gender)?.value, 'Female');
+
+      final de = FieldDetector.detect(['Gültig bis 31.10.2030', 'Geburtsdatum 02.02.1990'], now: now);
+      expect(de.expiry, DateTime(2030, 10, 31));
+      expect(_first(de, FieldKind.dob)?.date, DateTime(1990, 2, 2));
+    });
+
+    test('CJK date and labels', () {
+      final r = FieldDetector.detect(['生年月日 1990年5月4日', '有効期限 2030年5月4日'], now: now);
+      expect(_first(r, FieldKind.dob)?.date, DateTime(1990, 5, 4));
+      expect(r.expiry, DateTime(2030, 5, 4));
+    });
+  });
 }

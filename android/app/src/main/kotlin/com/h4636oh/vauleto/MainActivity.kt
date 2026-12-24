@@ -1,4 +1,4 @@
-package com.keyvault.keyvault
+package com.h4636oh.vauleto
 
 import android.content.ClipData
 import android.content.ClipDescription
@@ -188,6 +188,24 @@ class MainActivity : FlutterFragmentActivity() {
                     } else {
                         result.success(false)
                     }
+                }
+                "renderPdfPages" -> {
+                    val bytes = call.argument<ByteArray>("bytes")
+                    val width = call.argument<Int>("width") ?: 1080
+                    val maxPages = call.argument<Int>("maxPages") ?: 20
+                    if (bytes == null) {
+                        result.success(emptyList<ByteArray>())
+                        return@setMethodCallHandler
+                    }
+                    val main = Handler(Looper.getMainLooper())
+                    Thread {
+                        val pages = try {
+                            PdfPages.render(cacheDir, bytes, width, maxPages)
+                        } catch (e: Exception) {
+                            emptyList()
+                        }
+                        main.post { result.success(pages) }
+                    }.start()
                 }
                 "openExternalFile" -> {
                     val path = call.argument<String>("path") ?: ""

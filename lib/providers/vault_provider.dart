@@ -7,6 +7,7 @@ import '../security/biometric_service.dart';
 import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
 import '../services/app_settings.dart';
+import '../services/document_pages.dart';
 
 class VaultState {
   final List<VaultEntry> entries;
@@ -154,14 +155,26 @@ class VaultNotifier extends StateNotifier<VaultState> {
       reason: 'Authenticate biometrics or PIN to unlock Vauleto',
     );
     if (success) {
-      state = state.copyWith(isAppUnlocked: true);
+      // Decrypt behind the lock screen, then reveal the finished list in one
+      // transition instead of fading to a spinner.
+      final session = _lockCount;
       await NativeBridge.setVaultSessionUnlocked(true);
       await loadVault();
+      if (session != _lockCount) {
+        state = state.copyWith(entries: const []); // locked again meanwhile
+        return false;
+      }
+      state = state.copyWith(isAppUnlocked: true);
     }
     return success;
   }
 
+  /// Bumped on every lock, so an unlock still loading can tell it was undone.
+  int _lockCount = 0;
+
   Future<void> lockVault() async {
+    _lockCount++;
+    DocumentPages.clear();
     CryptoService.wipeInMemoryKey();
     await NativeBridge.setVaultSessionUnlocked(false);
     state = state.copyWith(

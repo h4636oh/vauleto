@@ -8,24 +8,59 @@ import '../models/vault_node.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
 
-class MediaViewerDialog extends StatelessWidget {
-  final String imageBase64;
+/// Full-screen view of a document's pages: swipe between them, pinch to
+/// zoom, with a page indicator when there is more than one.
+class MediaViewerDialog extends StatefulWidget {
+  final List<String> pages;
+  final int initialPage;
   final String title;
 
   const MediaViewerDialog({
     super.key,
-    required this.imageBase64,
+    required this.pages,
+    this.initialPage = 0,
     required this.title,
   });
 
-  static void show(BuildContext context, {required String imageBase64, required String title}) {
+  /// [imageBase64] alone shows one page; [pages] shows several, opening on
+  /// [initialPage].
+  static void show(
+    BuildContext context, {
+    String? imageBase64,
+    List<String>? pages,
+    int initialPage = 0,
+    required String title,
+  }) {
+    final all = pages ?? [?imageBase64];
+    if (all.isEmpty) return;
     showDialog(
       context: context,
       builder: (ctx) => MediaViewerDialog(
-        imageBase64: imageBase64,
+        pages: all,
+        initialPage: initialPage.clamp(0, all.length - 1),
         title: title,
       ),
     );
+  }
+
+  @override
+  State<MediaViewerDialog> createState() => _MediaViewerDialogState();
+}
+
+class _MediaViewerDialogState extends State<MediaViewerDialog> {
+  late final PageController _controller = PageController(initialPage: widget.initialPage);
+  late int _page = widget.initialPage;
+
+  /// While zoomed in, a drag pans the image instead of turning the page.
+  bool _zoomed = false;
+
+  String get imageBase64 => widget.pages[_page];
+  String get title => widget.title;
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
   }
 
   Future<void> _openPdf(BuildContext context) async {
@@ -56,10 +91,47 @@ class MediaViewerDialog extends StatelessWidget {
     }
   }
 
+  Widget _pageView(BuildContext context, String data) {
+    final isPdf = data.startsWith('data:application/pdf');
+    final pure = data.contains(',') ? data.split(',').last : data;
+    if (isPdf) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.picture_as_pdf_rounded, size: 80, color: Theme.of(context).colorScheme.error),
+              const SizedBox(height: 24),
+              FilledButton.icon(
+                icon: const Icon(Icons.open_in_new_rounded),
+                label: const Text('Open PDF'),
+                onPressed: () => _openPdf(context),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return _ZoomablePage(
+      onZoomChanged: (z) {
+        if (z != _zoomed) setState(() => _zoomed = z);
+      },
+      child: Image.memory(
+        base64Decode(pure),
+        fit: BoxFit.contain,
+        gaplessPlayback: true,
+        errorBuilder: (ctx, err, stack) => const Center(
+          child: Icon(Icons.broken_image_rounded, size: 64, color: Colors.grey),
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
-    final isPdf = imageBase64.startsWith('data:application/pdf');
-    final pureBase64 = imageBase64.contains(',') ? imageBase64.split(',').last : imageBase64;
+    final cs = Theme.of(context).colorScheme;
+    final count = widget.pages.length;
 
     return Dialog.fullscreen(
       child: Scaffold(
@@ -70,87 +142,150 @@ class MediaViewerDialog extends StatelessWidget {
             onPressed: () => Navigator.of(context).pop(),
           ),
           actions: [
-            Semantics(
-              button: true,
-              label: 'Share attachment',
-              child: IconButton(
-                icon: const Icon(Icons.share_rounded),
-                tooltip: 'Share Attachment',
-                onPressed: () async {
-                  final dummyEntry = VaultEntry(
-                    id: 'temp',
-                    rootKey: title,
-                    payload: const ScalarNode(''),
-                    attachedImageBase64: imageBase64,
-                    createdAt: 0,
-                    updatedAt: 0,
+            IconButton(
+              icon: const Icon(Icons.share_rounded),
+              tooltip: count > 1 ? 'Share this page' : 'Share',
+              onPressed: () async {
+                final dummyEntry = VaultEntry(
+                  id: 'temp',
+                  rootKey: title,
+                  payload: const ScalarNode(''),
+                  attachedImageBase64: imageBase64,
+                  createdAt: 0,
+                  updatedAt: 0,
+                );
+                final ok = await ShareService.shareAttachedMedia(dummyEntry);
+                if (!ok && context.mounted) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                    const SnackBar(content: Text('Could not share')),
                   );
-                  final ok = await ShareService.shareAttachedMedia(dummyEntry);
-                  if (!ok && context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Could not share attachment')),
-                    );
-                  }
-                },
-              ),
+                }
+              },
             ),
             const SizedBox(width: 8),
           ],
         ),
-        body: Center(
-          child: isPdf
-              ? Padding(
-                  padding: const EdgeInsets.all(32),
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(
-                        Icons.picture_as_pdf_rounded,
-                        size: 80,
-                        color: Theme.of(context).colorScheme.error,
-                      ),
-                      const SizedBox(height: 16),
-                      Text(
-                        'Encrypted PDF',
-                        style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.bold,
+        body: Stack(
+          children: [
+            PageView.builder(
+              controller: _controller,
+              physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
+              itemCount: count,
+              onPageChanged: (i) => setState(() {
+                _page = i;
+                _zoomed = false;
+              }),
+              itemBuilder: (ctx, i) => _pageView(ctx, widget.pages[i]),
+            ),
+            if (count > 1)
+              Positioned(
+                left: 0,
+                right: 0,
+                bottom: 24,
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+                    decoration: BoxDecoration(
+                      color: cs.inverseSurface.withValues(alpha: 0.75),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < count; i++)
+                          AnimatedContainer(
+                            duration: const Duration(milliseconds: 200),
+                            margin: const EdgeInsets.symmetric(horizontal: 3),
+                            width: i == _page ? 16 : 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: i == _page
+                                  ? cs.onInverseSurface
+                                  : cs.onInverseSurface.withValues(alpha: 0.4),
+                              borderRadius: BorderRadius.circular(3),
                             ),
-                      ),
-                      const SizedBox(height: 8),
-                      Text(
-                        'Open in a PDF app to view the full document.',
-                        textAlign: TextAlign.center,
-                        style: Theme.of(context).textTheme.bodySmall,
-                      ),
-                      const SizedBox(height: 24),
-                      FilledButton.icon(
-                        icon: const Icon(Icons.open_in_new_rounded),
-                        label: const Text('Open PDF'),
-                        onPressed: () => _openPdf(context),
-                      ),
-                    ],
-                  ),
-                )
-              : InteractiveViewer(
-                  panEnabled: true,
-                  minScale: 0.5,
-                  maxScale: 4.0,
-                  child: Image.memory(
-                    base64Decode(pureBase64),
-                    fit: BoxFit.contain,
-                    errorBuilder: (ctx, err, stack) => const Center(
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          Icon(Icons.broken_image_rounded, size: 64, color: Colors.grey),
-                          SizedBox(height: 8),
-                          Text('Unable to decode image'),
-                        ],
-                      ),
+                          ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${_page + 1} / $count',
+                          style: Theme.of(context).textTheme.labelMedium?.copyWith(color: cs.onInverseSurface),
+                        ),
+                      ],
                     ),
                   ),
                 ),
+              ),
+          ],
         ),
+      ),
+    );
+  }
+}
+
+/// Pinch or double-tap to zoom; double-tap again returns to fit. Reports
+/// whether it is zoomed so the pager can stop turning pages meanwhile.
+class _ZoomablePage extends StatefulWidget {
+  final Widget child;
+  final ValueChanged<bool> onZoomChanged;
+  const _ZoomablePage({required this.child, required this.onZoomChanged});
+
+  @override
+  State<_ZoomablePage> createState() => _ZoomablePageState();
+}
+
+class _ZoomablePageState extends State<_ZoomablePage> with SingleTickerProviderStateMixin {
+  final _transform = TransformationController();
+  late final AnimationController _anim = AnimationController(vsync: this, duration: const Duration(milliseconds: 220))
+    ..addListener(() => _transform.value = _tween!.evaluate(_anim));
+  Matrix4Tween? _tween;
+  Offset _tapAt = Offset.zero;
+  bool _zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _transform.addListener(() {
+      final z = _transform.value.getMaxScaleOnAxis() > 1.01;
+      if (z != _zoomed) {
+        setState(() => _zoomed = z);
+        widget.onZoomChanged(z);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _anim.dispose();
+    _transform.dispose();
+    super.dispose();
+  }
+
+  void _toggle() {
+    final Matrix4 target;
+    if (_zoomed) {
+      target = Matrix4.identity();
+    } else {
+      const s = 2.5;
+      target = Matrix4.identity()
+        ..translateByDouble(-_tapAt.dx * (s - 1), -_tapAt.dy * (s - 1), 0, 1)
+        ..scaleByDouble(s, s, 1, 1);
+    }
+    _tween = Matrix4Tween(begin: _transform.value, end: target);
+    _anim.forward(from: 0);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return GestureDetector(
+      onDoubleTapDown: (d) => _tapAt = d.localPosition,
+      onDoubleTap: _toggle,
+      child: InteractiveViewer(
+        transformationController: _transform,
+        // At fit size a one-finger drag turns the page instead of panning.
+        panEnabled: _zoomed,
+        minScale: 1,
+        maxScale: 4,
+        child: SizedBox.expand(child: widget.child),
       ),
     );
   }

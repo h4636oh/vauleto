@@ -10,10 +10,10 @@ import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
-import '../services/share_service.dart';
+import '../widgets/document_pages_header.dart';
 import '../widgets/document_widgets.dart';
-import '../widgets/media_viewer_dialog.dart';
 import '../widgets/motion.dart';
+import '../widgets/share_entry_sheet.dart';
 import '../widgets/node_tree_view.dart';
 import 'entry_editor_screen.dart';
 
@@ -46,17 +46,9 @@ class CredentialDetailScreen extends ConsumerStatefulWidget {
 
 class _CredentialDetailScreenState
     extends ConsumerState<CredentialDetailScreen> {
-  int _page = 0;
-
-  Future<void> _openAttachment(
-    VaultEntry entry,
-    VaultAttachment attachment,
-  ) async {
+  /// Opens a PDF in the phone's PDF app.
+  Future<void> _openPdf(VaultEntry entry, VaultAttachment attachment) async {
     final raw = attachment.dataBase64;
-    if (!attachment.isPdf) {
-      MediaViewerDialog.show(context, imageBase64: raw, title: entry.rootKey);
-      return;
-    }
     try {
       final pure = raw.contains(',') ? raw.split(',').last : raw;
       final bytes = base64Decode(pure);
@@ -136,7 +128,6 @@ class _CredentialDetailScreenState
     final cs = theme.colorScheme;
     final dayFormat = DateFormat.yMMMd();
     final attachments = entry.resolvedAttachments;
-    final images = attachments.where((a) => !a.isPdf).toList();
     final days = daysUntilExpiry(entry);
 
     return Scaffold(
@@ -167,23 +158,28 @@ class _CredentialDetailScreenState
             onSelected: (v) async {
               switch (v) {
                 case 'share':
-                  final ok = await ShareService.shareCredentialText(entry);
-                  if (!ok && mounted) _snack('Share failed');
-                case 'share_media':
-                  final ok = await ShareService.shareAttachedMedia(entry);
-                  if (!ok && mounted) _snack('Could not share attachment');
+                  await ShareEntrySheet.show(context, entry);
                 case 'delete':
                   await _delete(entry);
               }
             },
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'share', child: Text('Share details')),
-              if (attachments.isNotEmpty)
-                const PopupMenuItem(
-                  value: 'share_media',
-                  child: Text('Share photo / PDF'),
+            itemBuilder: (ctx) => [
+              const PopupMenuItem(
+                value: 'share',
+                child: ListTile(
+                  leading: Icon(Icons.share_rounded),
+                  title: Text('Share'),
+                  contentPadding: EdgeInsets.zero,
                 ),
-              const PopupMenuItem(value: 'delete', child: Text('Delete')),
+              ),
+              PopupMenuItem(
+                value: 'delete',
+                child: ListTile(
+                  leading: Icon(Icons.delete_outline_rounded, color: Theme.of(ctx).colorScheme.error),
+                  title: Text('Delete', style: TextStyle(color: Theme.of(ctx).colorScheme.error)),
+                  contentPadding: EdgeInsets.zero,
+                ),
+              ),
             ],
           ),
         ],
@@ -191,58 +187,11 @@ class _CredentialDetailScreenState
       body: ListView(
         padding: const EdgeInsets.fromLTRB(16, 4, 16, 32),
         children: [
-          if (images.isNotEmpty) ...[
-            Hero(
-              tag: 'doc-thumb-${entry.id}',
-              flightShuttleBuilder: (ctx, anim, dir, from, to) =>
-                  AnimatedBuilder(
-                    animation: anim,
-                    builder: (ctx, _) => ClipRRect(
-                      borderRadius: BorderRadius.circular(14 + 6 * anim.value),
-                      child: AttachmentImage(
-                        attachment: images.first,
-                        height: null,
-                      ),
-                    ),
-                  ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(20),
-                child: SizedBox(
-                  height: 220,
-                  child: PageView.builder(
-                    itemCount: images.length,
-                    onPageChanged: (i) => setState(() => _page = i),
-                    itemBuilder: (ctx, i) => GestureDetector(
-                      onTap: () => _openAttachment(entry, images[i]),
-                      child: AttachmentImage(
-                        attachment: images[i],
-                        height: 220,
-                      ),
-                    ),
-                  ),
-                ),
-              ),
+          if (attachments.isNotEmpty) ...[
+            DocumentPagesHeader(
+              entry: entry,
+              onOpenPdf: (pdf) => _openPdf(entry, pdf),
             ),
-            if (images.length > 1)
-              Padding(
-                padding: const EdgeInsets.only(top: 8),
-                child: Row(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  children: [
-                    for (var i = 0; i < images.length; i++)
-                      AnimatedContainer(
-                        duration: VauletMotion.fast,
-                        margin: const EdgeInsets.symmetric(horizontal: 3),
-                        width: i == _page ? 16 : 6,
-                        height: 6,
-                        decoration: BoxDecoration(
-                          color: i == _page ? cs.primary : cs.outlineVariant,
-                          borderRadius: BorderRadius.circular(3),
-                        ),
-                      ),
-                  ],
-                ),
-              ),
             const SizedBox(height: 16),
           ] else ...[
             Row(
@@ -251,17 +200,17 @@ class _CredentialDetailScreenState
                   tag: 'doc-thumb-${entry.id}',
                   child: DocumentThumb(entry: entry, size: 56),
                 ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Text(
-                    entry.tags.isEmpty
-                        ? 'Document'
-                        : entry.tags.map(tagLabel).join(' · '),
-                    style: theme.textTheme.titleSmall?.copyWith(
-                      color: cs.onSurfaceVariant,
+                if (entry.tags.isNotEmpty) ...[
+                  const SizedBox(width: 14),
+                  Expanded(
+                    child: Text(
+                      entry.tags.map(tagLabel).join(' · '),
+                      style: theme.textTheme.titleSmall?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
                     ),
                   ),
-                ),
+                ],
               ],
             ),
             const SizedBox(height: 16),
@@ -306,7 +255,7 @@ class _CredentialDetailScreenState
               ),
             ),
           if (NodeTreeView.countLeaves(entry.payload) > 0) ...[
-            _label(context, 'Details · tap to copy'),
+            _label(context, 'Details'),
             Reveal(
               delay: const Duration(milliseconds: 110),
               child: entry.isMarkdown && entry.payload is ScalarNode
@@ -317,29 +266,6 @@ class _CredentialDetailScreenState
                       onPinTarget: widget.onPinTarget,
                     ),
             ),
-            const SizedBox(height: 16),
-          ],
-          if (attachments.isNotEmpty) ...[
-            _label(context, 'Files'),
-            for (final a in attachments)
-              Card(
-                margin: const EdgeInsets.only(bottom: 8),
-                color: cs.surfaceContainerLow,
-                child: ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  leading: Icon(
-                    a.isPdf
-                        ? Icons.picture_as_pdf_rounded
-                        : Icons.image_outlined,
-                    color: a.isPdf ? cs.error : cs.primary,
-                  ),
-                  title: Text(a.name ?? (a.isPdf ? 'PDF' : 'Photo')),
-                  trailing: const Icon(Icons.open_in_new_rounded),
-                  onTap: () => _openAttachment(entry, a),
-                ),
-              ),
             const SizedBox(height: 16),
           ],
           if (entry.tags.isNotEmpty || entry.remindAt != null)
@@ -365,7 +291,7 @@ class _CredentialDetailScreenState
           ),
           const SizedBox(height: 4),
           Text(
-            'Tap a field to copy it. Long-press to share it or add it to Quick copy.',
+            'Long-press a field to share it or add it to Quick copy.',
             style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
           ),
         ],

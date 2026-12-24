@@ -9,6 +9,7 @@ import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/crypto_service.dart';
 import '../services/share_service.dart';
+import '../widgets/loading_indicator.dart';
 
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
@@ -234,10 +235,10 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         const SizedBox(height: 16),
                         FilledButton.icon(
                           icon: _isProcessing
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
                                 )
                               : const Icon(Icons.shield_outlined),
                           label: const Text('Generate Encrypted Archive'),
@@ -334,10 +335,10 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         const SizedBox(height: 16),
                         FilledButton.icon(
                           icon: _isProcessing
-                              ? const SizedBox(
+                              ? SizedBox(
                                   width: 18,
                                   height: 18,
-                                  child: CircularProgressIndicator(strokeWidth: 2, color: Colors.white),
+                                  child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
                                 )
                               : const Icon(Icons.file_download_rounded),
                           label: const Text('Decrypt & Import Archive'),

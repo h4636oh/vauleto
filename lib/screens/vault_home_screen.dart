@@ -6,11 +6,11 @@ import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/document_scanner_service.dart';
-import '../services/entry_templates.dart';
-import '../services/share_service.dart';
 import '../widgets/document_widgets.dart';
-import '../widgets/entry_icon.dart';
 import '../widgets/motion.dart';
+import '../widgets/share_entry_sheet.dart';
+import '../widgets/swipe_actions.dart';
+import '../widgets/loading_indicator.dart';
 import '../widgets/vaulet_app_icon.dart';
 import 'credential_detail_screen.dart';
 import 'entry_editor_screen.dart';
@@ -86,19 +86,22 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       }
     }
 
-    _unlockInFlight = true;
+    setState(() => _unlockInFlight = true);
     try {
       final ok = await ref
           .read(vaultProvider.notifier)
           .authenticateAndUnlockApp();
       if (!ok || !mounted) return;
-      await VauletMotion.mediumHaptic();
-      if (!mounted) return;
+      VauletMotion.mediumHaptic();
       OnboardingGuideScreen.showIfFirstLaunch(context);
       _checkIncomingSharedMedia();
       await _handleLaunchAction();
     } finally {
-      _unlockInFlight = false;
+      if (mounted) {
+        setState(() => _unlockInFlight = false);
+      } else {
+        _unlockInFlight = false;
+      }
     }
   }
 
@@ -151,19 +154,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     });
   }
 
-  void _openEditor({
-    bool startWithScan = false,
-    bool fromClipboard = false,
-    EntryTemplate? template,
-  }) {
+  void _openEditor({bool startWithScan = false}) {
     _unfocusThen(() {
       VauletMotion.pushSheet(
         context,
-        EntryEditorScreen(
-          startWithScan: startWithScan,
-          startFromClipboard: fromClipboard,
-          initialTemplate: template,
-        ),
+        EntryEditorScreen(startWithScan: startWithScan),
       );
     });
   }
@@ -193,52 +188,43 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   // ---------------------------------------------------------------- sheets
 
+  /// Auto scans a photo or PDF and fills the fields; Manual starts blank.
   Future<void> _showAddSheet() async {
-    await VauletMotion.selectionHaptic();
-    if (!mounted) return;
+    VauletMotion.selectionHaptic();
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
-    final choice = await showModalBottomSheet<Object>(
+    final choice = await showModalBottomSheet<String>(
       context: context,
-      isScrollControlled: true,
       showDragHandle: true,
       builder: (ctx) {
-        Widget bigAction(
+        Widget option(
           IconData icon,
           String label,
-          String sub,
-          Object value,
-        ) {
+          String value, {
+          required bool primary,
+        }) {
+          final bg = primary ? cs.primaryContainer : cs.surfaceContainerHigh;
+          final fg = primary ? cs.onPrimaryContainer : cs.onSurface;
           return Expanded(
             child: Material(
-              color: cs.primaryContainer,
-              borderRadius: BorderRadius.circular(20),
+              color: bg,
+              borderRadius: BorderRadius.circular(24),
               child: InkWell(
-                borderRadius: BorderRadius.circular(20),
+                borderRadius: BorderRadius.circular(24),
                 onTap: () => Navigator.pop(ctx, value),
                 child: Padding(
-                  padding: const EdgeInsets.symmetric(
-                    vertical: 16,
-                    horizontal: 12,
-                  ),
+                  padding: const EdgeInsets.symmetric(vertical: 24),
                   child: Column(
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Icon(icon, color: cs.onPrimaryContainer, size: 28),
-                      const SizedBox(height: 8),
+                      Icon(icon, color: fg, size: 32),
+                      const SizedBox(height: 10),
                       Text(
                         label,
-                        style: theme.textTheme.titleSmall?.copyWith(
-                          color: cs.onPrimaryContainer,
+                        style: theme.textTheme.titleMedium?.copyWith(
+                          color: fg,
                           fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                      const SizedBox(height: 2),
-                      Text(
-                        sub,
-                        textAlign: TextAlign.center,
-                        style: theme.textTheme.bodySmall?.copyWith(
-                          color: cs.onPrimaryContainer.withValues(alpha: 0.8),
                         ),
                       ),
                     ],
@@ -250,88 +236,19 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         }
 
         return SafeArea(
-          child: ConstrainedBox(
-            constraints: BoxConstraints(
-              maxHeight: MediaQuery.sizeOf(ctx).height * 0.85,
-            ),
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'Add a document',
-                    style: theme.textTheme.titleLarge?.copyWith(
-                      fontWeight: FontWeight.bold,
-                    ),
-                  ),
-                  const SizedBox(height: 16),
-                  Row(
-                    children: [
-                      bigAction(
-                        LucideIcons.scanLine,
-                        'Scan',
-                        'Photo or PDF,\nreads the text',
-                        'scan',
-                      ),
-                      const SizedBox(width: 12),
-                      bigAction(
-                        LucideIcons.clipboardPaste,
-                        'Paste',
-                        'From\nclipboard',
-                        'paste',
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 24),
-                  Text(
-                    'Or pick a type',
-                    style: theme.textTheme.labelLarge?.copyWith(
-                      color: cs.onSurfaceVariant,
-                    ),
-                  ),
-                  const SizedBox(height: 8),
-                  GridView.count(
-                    crossAxisCount: 3,
-                    shrinkWrap: true,
-                    physics: const NeverScrollableScrollPhysics(),
-                    mainAxisSpacing: 8,
-                    crossAxisSpacing: 8,
-                    childAspectRatio: 1.05,
-                    children: [
-                      for (final t in EntryTemplates.all)
-                        Material(
-                          color: cs.surfaceContainerHigh,
-                          borderRadius: BorderRadius.circular(16),
-                          child: InkWell(
-                            borderRadius: BorderRadius.circular(16),
-                            onTap: () => Navigator.pop(ctx, t),
-                            child: Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: Column(
-                                mainAxisAlignment: MainAxisAlignment.center,
-                                children: [
-                                  Icon(
-                                    entryIconData(t.iconName),
-                                    color: cs.primary,
-                                  ),
-                                  const SizedBox(height: 8),
-                                  Text(
-                                    t.label,
-                                    textAlign: TextAlign.center,
-                                    maxLines: 2,
-                                    overflow: TextOverflow.ellipsis,
-                                    style: theme.textTheme.labelLarge,
-                                  ),
-                                ],
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
-                  ),
-                ],
-              ),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
+            child: Row(
+              children: [
+                option(LucideIcons.scanLine, 'Auto', 'auto', primary: true),
+                const SizedBox(width: 12),
+                option(
+                  LucideIcons.pencilLine,
+                  'Manual',
+                  'manual',
+                  primary: false,
+                ),
+              ],
             ),
           ),
         );
@@ -339,13 +256,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     );
 
     if (!mounted || choice == null) return;
-    if (choice == 'scan') {
-      _openEditor(startWithScan: true);
-    } else if (choice == 'paste') {
-      _openEditor(fromClipboard: true);
-    } else if (choice is EntryTemplate) {
-      _openEditor(template: choice);
-    }
+    _openEditor(startWithScan: choice == 'auto');
   }
 
   String _sortLabel(VaultSortMode mode) {
@@ -392,94 +303,103 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     if (selected != null) await notifier.setSortMode(selected);
   }
 
+  /// Swipe right: copies the main number (or first field); clears in 30 s.
+  Future<void> _copyDocument(VaultEntry entry) async {
+    final field = primaryField(entry);
+    if (field == null) {
+      _snack('Nothing to copy');
+      return;
+    }
+    await copyField(context, field, documentName: entry.rootKey);
+  }
+
+  Future<void> _shareDocument(VaultEntry entry) =>
+      ShareEntrySheet.show(context, entry);
+
+  void _editDocument(VaultEntry entry) {
+    _unfocusThen(
+      () => VauletMotion.pushSheet(
+        context,
+        EntryEditorScreen(existingEntry: entry),
+      ),
+    );
+  }
+
+  /// Long-press: every action for a document in one place.
   Future<void> _showDocumentActions(VaultEntry entry) async {
-    await VauletMotion.mediumHaptic();
-    if (!mounted) return;
+    VauletMotion.mediumHaptic();
     final notifier = ref.read(vaultProvider.notifier);
     final selected = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            ListTile(
-              leading: const Icon(Icons.edit_outlined),
-              title: const Text('Edit'),
-              onTap: () => Navigator.pop(ctx, 'edit'),
-            ),
-            ListTile(
-              leading: Icon(
-                entry.isFavorite
-                    ? Icons.star_rounded
-                    : Icons.star_outline_rounded,
+      builder: (ctx) {
+        final cs = Theme.of(ctx).colorScheme;
+        return SafeArea(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+                child: Text(
+                  entry.rootKey,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
               ),
-              title: Text(
-                entry.isFavorite ? 'Remove from favorites' : 'Add to favorites',
-              ),
-              onTap: () => Navigator.pop(ctx, 'favorite'),
-            ),
-            ListTile(
-              leading: const Icon(Icons.share_rounded),
-              title: const Text('Share details'),
-              onTap: () => Navigator.pop(ctx, 'share_text'),
-            ),
-            if (entry.resolvedAttachments.isNotEmpty)
+              if (primaryField(entry) != null)
+                ListTile(
+                  leading: const Icon(Icons.copy_rounded),
+                  title: const Text('Copy'),
+                  onTap: () => Navigator.pop(ctx, 'copy'),
+                ),
               ListTile(
-                leading: const Icon(Icons.attachment_rounded),
-                title: const Text('Share photo / PDF'),
-                onTap: () => Navigator.pop(ctx, 'share_media'),
+                leading: const Icon(Icons.share_rounded),
+                title: const Text('Share'),
+                onTap: () => Navigator.pop(ctx, 'share'),
               ),
-            ListTile(
-              leading: const Icon(Icons.copy_all_outlined),
-              title: const Text('Duplicate'),
-              onTap: () => Navigator.pop(ctx, 'duplicate'),
-            ),
-            ListTile(
-              leading: Icon(
-                Icons.delete_outline,
-                color: Theme.of(ctx).colorScheme.error,
+              ListTile(
+                leading: const Icon(Icons.edit_outlined),
+                title: const Text('Edit'),
+                onTap: () => Navigator.pop(ctx, 'edit'),
               ),
-              title: Text(
-                'Delete',
-                style: TextStyle(color: Theme.of(ctx).colorScheme.error),
+              ListTile(
+                leading: Icon(
+                  entry.isFavorite
+                      ? Icons.star_rounded
+                      : Icons.star_outline_rounded,
+                ),
+                title: Text(
+                  entry.isFavorite
+                      ? 'Remove from favorites'
+                      : 'Add to favorites',
+                ),
+                onTap: () => Navigator.pop(ctx, 'favorite'),
               ),
-              onTap: () => Navigator.pop(ctx, 'delete'),
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+              ListTile(
+                leading: Icon(Icons.delete_outline_rounded, color: cs.error),
+                title: Text('Delete', style: TextStyle(color: cs.error)),
+                onTap: () => Navigator.pop(ctx, 'delete'),
+              ),
+              const SizedBox(height: 8),
+            ],
+          ),
+        );
+      },
     );
     if (!mounted || selected == null) return;
 
     switch (selected) {
+      case 'copy':
+        await _copyDocument(entry);
+      case 'share':
+        await _shareDocument(entry);
       case 'edit':
-        VauletMotion.pushSheet(
-          context,
-          EntryEditorScreen(existingEntry: entry),
-        );
+        _editDocument(entry);
       case 'favorite':
         await notifier.toggleFavorite(entry);
-      case 'share_text':
-        final ok = await ShareService.shareCredentialText(entry);
-        if (!ok && mounted) _snack('Share failed');
-      case 'share_media':
-        final ok = await ShareService.shareAttachedMedia(entry);
-        if (!ok && mounted) _snack('Could not share attachment');
-      case 'duplicate':
-        final now = DateTime.now().millisecondsSinceEpoch;
-        await notifier.addEntry(
-          entry.copyWith(
-            id: DateTime.now().microsecondsSinceEpoch.toString(),
-            rootKey: '${entry.rootKey} (copy)',
-            clearPinnedTarget: true,
-            isFavorite: false,
-            createdAt: now,
-            updatedAt: now,
-          ),
-        );
-        if (mounted) _snack('Duplicated');
       case 'delete':
         await _deleteWithUndo(entry);
     }
@@ -539,8 +459,13 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             child: GestureDetector(
               behavior: HitTestBehavior.translucent,
               onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
-              child: state.isLoading && state.entries.isEmpty
-                  ? const Center(child: CircularProgressIndicator())
+              // Unlock only completes once entries are decrypted, so this is
+              // just a fallback for an unlocked-but-still-loading vault.
+              child:
+                  state.isAppUnlocked &&
+                      state.isLoading &&
+                      state.entries.isEmpty
+                  ? const Center(child: LoadingIndicator())
                   : _buildContent(context, state),
             ),
           ),
@@ -812,17 +737,24 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 key: ValueKey('r-${e.id}'),
                 animate: isNew,
                 delay: Duration(milliseconds: 45 * i.clamp(0, 6)),
-                child: _DocumentCard(
-                  entry: e,
-                  onOpen: () => _openDocument(e),
-                  onMore: () => _showDocumentActions(e),
-                ),
+                child: _cardFor(e),
               );
             },
           ),
         ),
     ];
   }
+
+  Widget _cardFor(VaultEntry e, {Key? key}) => _DocumentCard(
+    key: key,
+    entry: e,
+    onOpen: () => _openDocument(e),
+    onMore: () => _showDocumentActions(e),
+    onEdit: () => _editDocument(e),
+    onDelete: () => _deleteWithUndo(e),
+    onCopy: () => _copyDocument(e),
+    onShare: () => _shareDocument(e),
+  );
 
   Widget _categoryChip(
     String label,
@@ -927,54 +859,57 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
     return [
       if (fieldHits.isNotEmpty) ...[
-        _sectionHeader(context, 'Fields · tap to copy', icon: LucideIcons.copy),
+        _sectionHeader(context, 'Fields', icon: LucideIcons.copy),
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           sliver: SliverList.builder(
             itemCount: fieldHits.length.clamp(0, 12),
             itemBuilder: (ctx, i) {
               final hit = fieldHits[i];
-              return Card(
+              return Container(
                 margin: const EdgeInsets.only(bottom: 8),
-                color: cs.surfaceContainerLow,
-                child: ListTile(
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(20),
-                  ),
-                  leading: DocumentThumb(
-                    entry: hit.entry,
-                    size: 40,
-                    radius: 10,
-                  ),
-                  title: Text(
-                    hit.field.value,
-                    maxLines: 2,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium?.copyWith(
-                      fontWeight: FontWeight.w600,
+                decoration: _raisedCard(cs),
+                child: Material(
+                  type: MaterialType.transparency,
+                  child: ListTile(
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(20),
                     ),
-                  ),
-                  subtitle: Text(
-                    hit.field.label.isEmpty
-                        ? hit.entry.rootKey
-                        : '${hit.entry.rootKey} · ${hit.field.label}',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  ),
-                  trailing: CopyIconButton(
-                    tooltip: 'Copy',
-                    onCopy: () => copyField(
+                    leading: DocumentThumb(
+                      entry: hit.entry,
+                      size: 40,
+                      radius: 10,
+                    ),
+                    title: Text(
+                      hit.field.value,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    subtitle: Text(
+                      hit.field.label.isEmpty
+                          ? hit.entry.rootKey
+                          : '${hit.entry.rootKey} · ${hit.field.label}',
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    trailing: CopyIconButton(
+                      tooltip: 'Copy',
+                      onCopy: () => copyField(
+                        ctx,
+                        hit.field,
+                        documentName: hit.entry.rootKey,
+                      ),
+                    ),
+                    onTap: () => copyField(
                       ctx,
                       hit.field,
                       documentName: hit.entry.rootKey,
                     ),
+                    onLongPress: () => _openDocument(hit.entry),
                   ),
-                  onTap: () => copyField(
-                    ctx,
-                    hit.field,
-                    documentName: hit.entry.rootKey,
-                  ),
-                  onLongPress: () => _openDocument(hit.entry),
                 ),
               );
             },
@@ -987,12 +922,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           padding: const EdgeInsets.symmetric(horizontal: 16),
           sliver: SliverList.builder(
             itemCount: docHits.length,
-            itemBuilder: (ctx, i) => _DocumentCard(
-              key: ValueKey('s-${docHits[i].id}'),
-              entry: docHits[i],
-              onOpen: () => _openDocument(docHits[i]),
-              onMore: () => _showDocumentActions(docHits[i]),
-            ),
+            itemBuilder: (ctx, i) =>
+                _cardFor(docHits[i], key: ValueKey('s-${docHits[i].id}')),
           ),
         ),
       ],
@@ -1061,7 +992,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     ColorScheme cs,
   ) {
     const lockBg = Color(0xFF1C1412);
-    final error = ref.watch(vaultProvider).errorMessage;
+    final vault = ref.watch(vaultProvider);
+    final error = vault.errorMessage;
+    final busy = _unlockInFlight || vault.isLoading;
     return Scaffold(
       key: const ValueKey('locked'),
       backgroundColor: lockBg,
@@ -1083,17 +1016,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   ),
                 ),
               ),
-              const SizedBox(height: 8),
-              StaggeredEntrance(
-                index: 1,
-                child: Text(
-                  'Your documents are encrypted on this phone.',
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodyMedium?.copyWith(
-                    color: Colors.white70,
-                  ),
-                ),
-              ),
               if (error != null) ...[
                 const SizedBox(height: 16),
                 Text(
@@ -1104,25 +1026,46 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               ],
               const SizedBox(height: 32),
               StaggeredEntrance(
-                index: 2,
-                child: FilledButton.icon(
-                  icon: const Icon(Icons.fingerprint_rounded),
-                  label: const Text('Unlock'),
-                  style: FilledButton.styleFrom(
-                    backgroundColor: VauletAppIcon.coral,
-                    foregroundColor: Colors.white,
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 28,
-                      vertical: 14,
+                index: 1,
+                child: SizedBox(
+                  height: 52,
+                  child: AnimatedSwitcher(
+                    duration: VauletMotion.normal,
+                    switchInCurve: Curves.easeOutCubic,
+                    switchOutCurve: Curves.easeInCubic,
+                    transitionBuilder: (child, anim) => FadeTransition(
+                      opacity: anim,
+                      child: ScaleTransition(
+                        scale: Tween<double>(begin: 0.85, end: 1).animate(anim),
+                        child: child,
+                      ),
                     ),
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(16),
-                    ),
+                    child: busy
+                        ? const LoadingIndicator.small(
+                            key: ValueKey('unlocking'),
+                            color: VauletAppIcon.coral,
+                          )
+                        : FilledButton.icon(
+                            key: const ValueKey('unlock'),
+                            icon: const Icon(Icons.fingerprint_rounded),
+                            label: const Text('Unlock'),
+                            style: FilledButton.styleFrom(
+                              backgroundColor: VauletAppIcon.coral,
+                              foregroundColor: Colors.white,
+                              padding: const EdgeInsets.symmetric(
+                                horizontal: 28,
+                                vertical: 14,
+                              ),
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(16),
+                              ),
+                            ),
+                            onPressed: () {
+                              VauletMotion.selectionHaptic();
+                              _promptUnlock(manual: true);
+                            },
+                          ),
                   ),
-                  onPressed: () async {
-                    await VauletMotion.selectionHaptic();
-                    await _promptUnlock(manual: true);
-                  },
                 ),
               ),
             ],
@@ -1133,17 +1076,42 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 }
 
-/// A document row: preview, name, its main number with one-tap copy.
+/// Fill, hairline border and soft shadow that lift a card off the background.
+BoxDecoration _raisedCard(ColorScheme cs, {double radius = 20}) =>
+    BoxDecoration(
+      color: cs.surfaceContainer,
+      borderRadius: BorderRadius.circular(radius),
+      border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
+      boxShadow: [
+        BoxShadow(
+          color: cs.shadow.withValues(alpha: 0.07),
+          blurRadius: 12,
+          offset: const Offset(0, 3),
+        ),
+      ],
+    );
+
+/// A document row: preview, name and its main number.
+/// Tap opens, long-press shows every action; swipe right to copy/share,
+/// left to edit/delete.
 class _DocumentCard extends StatelessWidget {
   final VaultEntry entry;
   final VoidCallback onOpen;
   final VoidCallback onMore;
+  final VoidCallback onEdit;
+  final VoidCallback onDelete;
+  final VoidCallback onCopy;
+  final VoidCallback onShare;
 
   const _DocumentCard({
     super.key,
     required this.entry,
     required this.onOpen,
     required this.onMore,
+    required this.onEdit,
+    required this.onDelete,
+    required this.onCopy,
+    required this.onShare,
   });
 
   @override
@@ -1151,145 +1119,90 @@ class _DocumentCard extends StatelessWidget {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final primary = primaryField(entry);
-    final days = daysUntilExpiry(entry);
-    final attachments = entry.resolvedAttachments.length;
-
-    final meta = <Widget>[];
-    if (days != null && days <= 60) {
-      final urgent = days <= 30;
-      meta.add(
-        _Badge(
-          text: expiryText(days),
-          color: urgent ? cs.error : cs.tertiary,
-          icon: Icons.event_rounded,
-        ),
-      );
-    }
-    if (attachments > 0) {
-      meta.add(
-        _Badge(
-          text: attachments == 1 ? '1 file' : '$attachments files',
-          color: cs.onSurfaceVariant,
-          icon: Icons.attach_file_rounded,
-        ),
-      );
-    }
-    if (entry.tags.isNotEmpty) {
-      meta.add(
-        _Badge(text: tagLabel(entry.tags.first), color: cs.onSurfaceVariant),
-      );
-    }
 
     return Padding(
       padding: const EdgeInsets.only(bottom: 10),
-      child: PressableScale(
+      child: SwipeActions(
         borderRadius: BorderRadius.circular(20),
-        onTap: onOpen,
-        onLongPress: onMore,
-        child: Container(
-          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-          decoration: BoxDecoration(
-            color: cs.surfaceContainerLow,
-            borderRadius: BorderRadius.circular(20),
-            border: Border.all(
-              color: cs.outlineVariant.withValues(alpha: 0.35),
-            ),
+        start: SwipeSide.reveal([
+          SwipeAction(icon: Icons.copy_rounded, label: 'Copy', onTap: onCopy),
+          SwipeAction(
+            icon: Icons.share_rounded,
+            label: 'Share',
+            onTap: onShare,
           ),
-          child: Row(
-            children: [
-              Hero(
-                tag: 'doc-thumb-${entry.id}',
-                child: DocumentThumb(entry: entry),
-              ),
-              const SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Flexible(
-                          child: Text(
-                            entry.rootKey,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: theme.textTheme.titleMedium?.copyWith(
-                              fontWeight: FontWeight.w700,
+        ]),
+        end: SwipeSide.reveal([
+          SwipeAction(icon: Icons.edit_outlined, label: 'Edit', onTap: onEdit),
+          SwipeAction(
+            icon: Icons.delete_outline_rounded,
+            label: 'Delete',
+            background: Color.alphaBlend(
+              cs.error.withValues(alpha: 0.16),
+              cs.surfaceContainerHigh,
+            ),
+            foreground: cs.error,
+            onTap: onDelete,
+          ),
+        ]),
+        child: PressableScale(
+          borderRadius: BorderRadius.circular(20),
+          onTap: onOpen,
+          onLongPress: onMore,
+          child: Container(
+            padding: const EdgeInsets.all(12),
+            decoration: _raisedCard(cs),
+            child: Row(
+              children: [
+                Hero(
+                  tag: 'doc-thumb-${entry.id}',
+                  child: DocumentThumb(entry: entry),
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          Flexible(
+                            child: Text(
+                              entry.rootKey,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: theme.textTheme.titleMedium?.copyWith(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
-                        ),
-                        if (entry.isFavorite) ...[
-                          const SizedBox(width: 4),
-                          Icon(Icons.star_rounded, size: 16, color: cs.primary),
+                          if (entry.isFavorite) ...[
+                            const SizedBox(width: 4),
+                            Icon(
+                              Icons.star_rounded,
+                              size: 16,
+                              color: cs.primary,
+                            ),
+                          ],
                         ],
-                      ],
-                    ),
-                    if (primary != null) ...[
-                      const SizedBox(height: 2),
-                      Text(
-                        primary.label.isEmpty
-                            ? primary.value
-                            : '${primary.label}  ${primary.value}',
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: theme.textTheme.bodyMedium?.copyWith(
-                          color: cs.onSurfaceVariant,
-                        ),
                       ),
+                      if (primary != null) ...[
+                        const SizedBox(height: 2),
+                        Text(
+                          primary.value,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: theme.textTheme.bodyMedium?.copyWith(
+                            color: cs.onSurfaceVariant,
+                          ),
+                        ),
+                      ],
                     ],
-                    if (meta.isNotEmpty) ...[
-                      const SizedBox(height: 6),
-                      Wrap(spacing: 6, runSpacing: 4, children: meta),
-                    ],
-                  ],
+                  ),
                 ),
-              ),
-              if (primary != null)
-                CopyIconButton(
-                  tooltip:
-                      'Copy ${primary.label.isEmpty ? 'text' : primary.label}',
-                  onCopy: () =>
-                      copyField(context, primary, documentName: entry.rootKey),
-                )
-              else
-                const SizedBox(width: 8),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-}
-
-class _Badge extends StatelessWidget {
-  final String text;
-  final Color color;
-  final IconData? icon;
-  const _Badge({required this.text, required this.color, this.icon});
-
-  @override
-  Widget build(BuildContext context) {
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-      decoration: BoxDecoration(
-        color: color.withValues(alpha: 0.10),
-        borderRadius: BorderRadius.circular(8),
-      ),
-      child: Row(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          if (icon != null) ...[
-            Icon(icon, size: 12, color: color),
-            const SizedBox(width: 4),
-          ],
-          Text(
-            text,
-            style: Theme.of(context).textTheme.labelSmall?.copyWith(
-              color: color,
-              fontWeight: FontWeight.w600,
+              ],
             ),
           ),
-        ],
+        ),
       ),
     );
   }

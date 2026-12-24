@@ -153,4 +153,22 @@ class NativeBridge {
       return false;
     }
   }
+
+  /// Draws the pages of a PDF as JPEG images, [width] pixels wide.
+  static Future<List<Uint8List>> renderPdfPages(
+    Uint8List pdf, {
+    int width = 1080,
+    int maxPages = 20,
+  }) async {
+    try {
+      final pages = await _channel.invokeListMethod<Uint8List>('renderPdfPages', {
+        'bytes': pdf,
+        'width': width,
+        'maxPages': maxPages,
+      });
+      return pages ?? const [];
+    } on PlatformException catch (_) {
+      return const [];
+    }
+  }
 }

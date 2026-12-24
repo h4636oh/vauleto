@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
@@ -71,6 +72,35 @@ class CryptoService {
 
     final clearBytes = await algorithm.decrypt(secretBox, secretKey: key);
     return utf8.decode(clearBytes);
+  }
+
+  /// Decrypts many payloads on a background isolate so the UI keeps
+  /// animating while large attachments are opened. A failed item is null.
+  /// Each result is also JSON-decoded there, which is the other slow part.
+  static Future<List<Map<String, dynamic>?>> decryptManyJson(List<String> encryptedJsons) async {
+    if (encryptedJsons.isEmpty) return const [];
+    final key = await _getDatabaseMasterKey();
+    final keyBytes = await key.extractBytes();
+    return Isolate.run(() async {
+      final algorithm = AesGcm.with256bits();
+      final k = SecretKey(keyBytes);
+      final out = <Map<String, dynamic>?>[];
+      for (final json in encryptedJsons) {
+        try {
+          final Map<String, dynamic> payload = jsonDecode(json);
+          final box = SecretBox(
+            base64.decode(payload['ciphertext'] as String),
+            nonce: base64.decode(payload['nonce'] as String),
+            mac: Mac(base64.decode(payload['mac'] as String)),
+          );
+          final clear = utf8.decode(await algorithm.decrypt(box, secretKey: k));
+          out.add(jsonDecode(clear) as Map<String, dynamic>);
+        } catch (_) {
+          out.add(null);
+        }
+      }
+      return out;
+    });
   }
 
   /// Derives an AES-256 encryption key from a master password using Argon2id.

@@ -14,7 +14,7 @@ if (keystorePropertiesFile.exists()) {
 }
 
 android {
-    namespace = "com.keyvault.keyvault"
+    namespace = "com.h4636oh.vauleto"
     compileSdk = 36
     ndkVersion = flutter.ndkVersion
 
@@ -24,8 +24,8 @@ android {
     }
 
     defaultConfig {
-        // Change applicationId before first Play upload if you want com.vaulet.*
-        applicationId = "com.keyvault.keyvault"
+        
+        applicationId = "com.h4636oh.vauleto"
         minSdk = flutter.minSdkVersion
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
@@ -65,6 +65,11 @@ dependencies {
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.autofill:autofill:1.1.0")
     implementation("androidx.work:work-runtime-ktx:2.10.1")
+    // Extra OCR scripts, downloaded by Play services instead of bundled.
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-devanagari:16.0.1")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.1")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-japanese:16.0.1")
+    implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.1")
 }
 
 kotlin {

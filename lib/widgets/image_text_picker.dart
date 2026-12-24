@@ -1,0 +1,837 @@
+import 'dart:convert';
+import 'dart:typed_data';
+
+import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../services/document_scanner_service.dart';
+import '../services/field_detector.dart';
+import 'motion.dart';
+import 'loading_indicator.dart';
+
+/// One picked field. Lines are referenced by index: into `ocrLines` on
+/// photo pages, into `extractedLines` for PDFs.
+class _Pick {
+  /// Lines making up the value, in the order they were added.
+  final List<int> lines;
+
+  /// The text each line contributed to the value.
+  final Map<int, String> parts;
+
+  /// A line chosen as this field's name.
+  int? labelLine;
+
+  /// Set when this came from automatic detection, to keep its kind.
+  final DetectedField? origin;
+  final TextEditingController label;
+  final TextEditingController value;
+
+  _Pick({int? line, this.origin, required String label, required String value})
+    : lines = [?line],
+      parts = {?line: value},
+      label = TextEditingController(text: label),
+      value = TextEditingController(text: value);
+
+  /// The value as built from its lines, before any manual edits.
+  String get joined => _join(lines.map((l) => parts[l] ?? ''));
+
+  void dispose() {
+    label.dispose();
+    value.dispose();
+  }
+}
+
+/// Address lines read best comma-separated; a line already ending in
+/// punctuation just gets a space.
+String _join(Iterable<String> parts) {
+  final out = StringBuffer();
+  for (final raw in parts) {
+    final p = raw.trim();
+    if (p.isEmpty) continue;
+    final s = out.toString().trimRight();
+    if (s.isNotEmpty) {
+      out
+        ..clear()
+        ..write(s)
+        ..write(RegExp(r'[,;:/\-]$').hasMatch(s) ? ' ' : ', ');
+    }
+    out.write(p);
+  }
+  return out.toString();
+}
+
+enum _Aim { label, value }
+
+/// Tap the text you want on the scanned page; each tap becomes a field with
+/// a guessed name. A field's tag button takes the next tapped line as its
+/// name; its plus button appends further tapped lines to its value.
+/// Opens with what was detected automatically already selected. PDFs (no
+/// page image) get a tappable list of lines instead.
+/// Returns the chosen fields; empty or null means keep only the file.
+class ImageTextPicker extends StatefulWidget {
+  final ExtractedDocumentResult source;
+  final List<DetectedField> detected;
+  const ImageTextPicker({
+    super.key,
+    required this.source,
+    this.detected = const [],
+  });
+
+  static Future<List<DetectedField>?> show(
+    BuildContext context,
+    ExtractedDocumentResult source, {
+    List<DetectedField> detected = const [],
+  }) {
+    return Navigator.of(context).push<List<DetectedField>>(
+      MaterialPageRoute(
+        fullscreenDialog: true,
+        builder: (_) => ImageTextPicker(source: source, detected: detected),
+      ),
+    );
+  }
+
+  @override
+  State<ImageTextPicker> createState() => _ImageTextPickerState();
+}
+
+class _ImageTextPickerState extends State<ImageTextPicker> {
+  final List<_Pick> _picks = [];
+  final Map<int, Uint8List> _bytes = {};
+  final Map<int, Size> _sizes = {};
+  int _page = 0;
+  late final PageController _pager;
+  bool _zoomed = false;
+
+  /// The field the next tapped line goes to, and as what.
+  _Pick? _target;
+  _Aim _aim = _Aim.value;
+
+  bool get _imageMode =>
+      !widget.source.isPdf && widget.source.ocrLines.isNotEmpty;
+  int get _pageCount => _imageMode ? widget.source.images.length : 1;
+
+  String _text(int k) => _imageMode
+      ? widget.source.ocrLines[k].text
+      : widget.source.extractedLines[k];
+
+  @override
+  void initState() {
+    super.initState();
+    if (_imageMode) {
+      for (var i = 0; i < widget.source.images.length; i++) {
+        final uri = widget.source.images[i];
+        _bytes[i] = base64Decode(uri.contains(',') ? uri.split(',').last : uri);
+        _decodeSize(i);
+      }
+    }
+    String norm(String t) => t.replaceAll(RegExp(r'[\s\-]'), '').toLowerCase();
+    final count = _imageMode
+        ? widget.source.ocrLines.length
+        : widget.source.extractedLines.length;
+    for (final f in widget.detected) {
+      final v = norm(f.value);
+      int? line;
+      for (var k = 0; k < count; k++) {
+        if (norm(_text(k)).contains(v) && _ownerOf(k) == null) {
+          line = k;
+          break;
+        }
+      }
+      _picks.add(_Pick(line: line, origin: f, label: f.label, value: f.value));
+    }
+    if (_imageMode) {
+      final first = _picks
+          .expand((p) => p.lines)
+          .map((k) => widget.source.ocrLines[k].page)
+          .firstOrNull;
+      if (first != null) _page = first;
+    }
+    _pager = PageController(initialPage: _page);
+  }
+
+  Future<void> _decodeSize(int page) async {
+    try {
+      final image = await decodeImageFromList(_bytes[page]!);
+      final size = Size(image.width.toDouble(), image.height.toDouble());
+      image.dispose();
+      if (mounted) setState(() => _sizes[page] = size);
+    } catch (_) {}
+  }
+
+  @override
+  void dispose() {
+    _pager.dispose();
+    for (final p in _picks) {
+      p.dispose();
+    }
+    super.dispose();
+  }
+
+  // ------------------------------------------------------------ guesses
+
+  static final _labelWords = RegExp(
+    r'\b(name|no|number|num|date|dob|birth|address|valid|validity|expiry|expires|issue|issued|id|father|mother|'
+    r'husband|gender|sex|blood|account|a/c|ifsc|policy|holder|mobile|phone|email|nationality|place|code|'
+    r'class|type|amount|total|reg|regn|registration|chassis|engine|model|owner|premium|insured|member|plan)\b',
+    caseSensitive: false,
+  );
+
+  static String _latin(String s) => s
+      .replaceAll(RegExp(r'[^\x00-\x7F]+'), ' ')
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceAll(RegExp(r'^[\s/|:.\-]+|[\s/|:.\-]+$'), '')
+      .trim();
+
+  static bool _labelLike(String raw) {
+    final t = _latin(raw);
+    if (t.isEmpty || t.length > 32 || RegExp(r'\d{3,}').hasMatch(t)) {
+      return false;
+    }
+    if (t.split(' ').length > 5) return false;
+    return raw.trimRight().endsWith(':') || _labelWords.hasMatch(t);
+  }
+
+  static String _tidyLabel(String raw) {
+    final t = _latin(raw);
+    return t.isEmpty ? t : t[0].toUpperCase() + t.substring(1);
+  }
+
+  /// A line the user chose as a name: keeps any script, drops a trailing
+  /// colon, and takes only the part before it on "Name: value" lines.
+  static String _chosenLabel(String raw) {
+    final kv = RegExp(r'^([^:：]{1,40})[:：]').firstMatch(raw.trim());
+    final t = _stripColon((kv?[1] ?? raw).replaceAll(RegExp(r'\s+'), ' '));
+    return t.isEmpty ? t : t[0].toUpperCase() + t.substring(1);
+  }
+
+  static String _stripColon(String s) =>
+      s.trim().replaceAll(RegExp(r'[\s:：]+$'), '').trim();
+
+  /// "Label: value" on the line itself, else a label just left of it or
+  /// just above it on the page.
+  (String, String) _guess(int k) {
+    final text = _text(k);
+    final kv = RegExp(r'^([^:：]{1,32})[:：]\s*(.+)$').firstMatch(text);
+    if (kv != null && _latin(kv[1]!).isNotEmpty) {
+      return (_tidyLabel(kv[1]!), kv[2]!.trim());
+    }
+
+    if (_imageMode) {
+      final line = widget.source.ocrLines[k];
+      final h = line.box.height;
+      OcrLine? best;
+      var bestD = double.infinity;
+      for (final o in widget.source.ocrLines) {
+        if (o.page != line.page || identical(o, line) || !_labelLike(o.text)) {
+          continue;
+        }
+        final overlapY =
+            (line.box.bottom < o.box.bottom ? line.box.bottom : o.box.bottom) -
+            (line.box.top > o.box.top ? line.box.top : o.box.top);
+        final overlapX =
+            (line.box.right < o.box.right ? line.box.right : o.box.right) -
+            (line.box.left > o.box.left ? line.box.left : o.box.left);
+        double? d;
+        if (overlapY > h * 0.4 && o.box.right <= line.box.left + 6) {
+          final gap = line.box.left - o.box.right;
+          if (gap < h * 6) d = gap;
+        } else if (overlapX > 0 && o.box.bottom <= line.box.top + 6) {
+          final gap = line.box.top - o.box.bottom;
+          if (gap < h * 1.6) d = gap + h; // prefer same-row labels
+        }
+        if (d != null && d < bestD) {
+          bestD = d;
+          best = o;
+        }
+      }
+      if (best != null) return (_tidyLabel(best.text), text.trim());
+    } else if (k > 0) {
+      final prev = widget.source.extractedLines[k - 1];
+      if (_labelLike(prev)) return (_tidyLabel(prev), text.trim());
+    }
+    return ('', text.trim());
+  }
+
+  // ---------------------------------------------------------- selection
+
+  /// The field using line [k], and whether it's used as that field's name.
+  (_Pick, bool)? _ownerOf(int k) {
+    for (final p in _picks) {
+      if (p.labelLine == k) return (p, true);
+      if (p.lines.contains(k)) return (p, false);
+    }
+    return null;
+  }
+
+  void _discard(_Pick p) {
+    _picks.remove(p);
+    if (identical(_target, p)) _target = null;
+    WidgetsBinding.instance.addPostFrameCallback((_) => p.dispose());
+  }
+
+  /// Takes line [k] out of [p]'s value, rebuilding the value unless it
+  /// was edited by hand.
+  void _detach(_Pick p, int k) {
+    final untouched = p.value.text.trim() == p.joined;
+    p.lines.remove(k);
+    p.parts.remove(k);
+    if (untouched) p.value.text = p.joined;
+  }
+
+  void _append(_Pick p, int k) {
+    final untouched = p.value.text.trim() == p.joined;
+    final part = _text(k).trim();
+    p.lines.add(k);
+    p.parts[k] = part;
+    p.value.text = untouched ? p.joined : _join([p.value.text, part]);
+  }
+
+  /// Frees line [k] from whichever field holds it, dropping a field that
+  /// is left with no lines (unless it's [keep]).
+  void _release(int k, {_Pick? keep}) {
+    final owner = _ownerOf(k);
+    if (owner == null) return;
+    final (p, asLabel) = owner;
+    if (asLabel) {
+      p.labelLine = null;
+      if (p.label.text.trim() == _chosenLabel(_text(k))) p.label.clear();
+      return;
+    }
+    _detach(p, k);
+    if (p.lines.isEmpty && !identical(p, keep)) _discard(p);
+  }
+
+  void _tapLine(int k) {
+    VauletMotion.selectionHaptic();
+    setState(() {
+      final target = _target;
+      if (target != null) {
+        if (_aim == _Aim.label) {
+          if (target.labelLine == k) {
+            _release(k);
+          } else {
+            _release(k, keep: target);
+            target.labelLine = k;
+            target.label.text = _chosenLabel(_text(k));
+          }
+          _target = null;
+        } else if (target.lines.contains(k)) {
+          _detach(target, k);
+        } else {
+          _release(k, keep: target);
+          _append(target, k);
+        }
+        return;
+      }
+
+      final owner = _ownerOf(k);
+      if (owner != null) {
+        final (p, asLabel) = owner;
+        if (asLabel || p.lines.length > 1) {
+          _release(k);
+        } else {
+          _discard(p);
+        }
+        return;
+      }
+      final (label, value) = _guess(k);
+      _picks.add(_Pick(line: k, label: label, value: value));
+    });
+  }
+
+  void _arm(_Pick p, _Aim aim) {
+    VauletMotion.selectionHaptic();
+    FocusScope.of(context).unfocus();
+    setState(() {
+      if (identical(_target, p) && _aim == aim) {
+        _target = null;
+      } else {
+        _target = p;
+        _aim = aim;
+      }
+    });
+  }
+
+  void _remove(_Pick p) {
+    VauletMotion.selectionHaptic();
+    setState(() => _discard(p));
+  }
+
+  void _done() {
+    VauletMotion.lightHaptic();
+    Navigator.of(context).pop([
+      for (final p in _picks)
+        if (p.value.text.trim().isNotEmpty)
+          DetectedField(
+            p.origin?.kind ?? FieldKind.labeled,
+            _stripColon(p.label.text),
+            p.value.text.trim(),
+            date: p.value.text.trim() == p.origin?.value
+                ? p.origin?.date
+                : null,
+          ),
+    ]);
+  }
+
+  // ----------------------------------------------------------------- UI
+
+  _Role _roleOf(int k) {
+    final owner = _ownerOf(k);
+    if (owner == null) return _Role.none;
+    return owner.$2 ? _Role.label : _Role.value;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final n = _picks.where((p) => p.value.text.trim().isNotEmpty).length;
+    final aiming = _target != null;
+
+    return PopScope(
+      canPop: !aiming,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) setState(() => _target = null);
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+            !aiming
+                ? (_imageMode ? 'Select on image' : 'Select text')
+                : _aim == _Aim.label
+                ? 'Tap the field name'
+                : 'Tap lines to add',
+          ),
+          actions: aiming
+              ? [
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: _aim == _Aim.label
+                        ? TextButton(
+                            onPressed: () => setState(() => _target = null),
+                            child: const Text('Cancel'),
+                          )
+                        : FilledButton.tonal(
+                            onPressed: () {
+                              VauletMotion.selectionHaptic();
+                              setState(() => _target = null);
+                            },
+                            child: const Text('Done'),
+                          ),
+                  ),
+                ]
+              : [
+                  TextButton(
+                    onPressed: () =>
+                        Navigator.of(context).pop(const <DetectedField>[]),
+                    child: const Text('Skip'),
+                  ),
+                  Padding(
+                    padding: const EdgeInsets.only(right: 8),
+                    child: FilledButton(
+                      onPressed: n == 0 ? null : _done,
+                      child: Text(n == 0 ? 'Add' : 'Add $n'),
+                    ),
+                  ),
+                ],
+        ),
+        body: Column(
+          children: [
+            Expanded(
+              flex: 3,
+              child: _imageMode ? _pages(theme, cs) : _lineList(cs),
+            ),
+            _picksPanel(theme, cs),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _pages(ThemeData theme, ColorScheme cs) {
+    final count = _pageCount;
+    return Container(
+      color: cs.surfaceContainerLowest,
+      child: Stack(
+        children: [
+          PageView.builder(
+            controller: _pager,
+            physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
+            itemCount: count,
+            onPageChanged: (i) => setState(() {
+              _page = i;
+              _zoomed = false;
+            }),
+            itemBuilder: (_, i) => _ZoomPage(
+              onZoomChanged: (z) {
+                if (z != _zoomed) setState(() => _zoomed = z);
+              },
+              child: _imageView(i),
+            ),
+          ),
+          if (count > 1)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 16,
+              child: IgnorePointer(
+                child: Center(
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 12,
+                      vertical: 8,
+                    ),
+                    decoration: BoxDecoration(
+                      color: cs.inverseSurface.withValues(alpha: 0.75),
+                      borderRadius: BorderRadius.circular(20),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < count; i++)
+                          AnimatedContainer(
+                            duration: VauletMotion.fast,
+                            margin: const EdgeInsets.symmetric(horizontal: 3),
+                            width: i == _page ? 16 : 6,
+                            height: 6,
+                            decoration: BoxDecoration(
+                              color: i == _page
+                                  ? cs.onInverseSurface
+                                  : cs.onInverseSurface.withValues(alpha: 0.4),
+                              borderRadius: BorderRadius.circular(3),
+                            ),
+                          ),
+                        const SizedBox(width: 8),
+                        Text(
+                          '${_page + 1} / $count',
+                          style: theme.textTheme.labelMedium?.copyWith(
+                            color: cs.onInverseSurface,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _imageView(int page) {
+    final size = _sizes[page];
+    final bytes = _bytes[page];
+    if (size == null || bytes == null) {
+      return const Center(child: LoadingIndicator());
+    }
+    final all = widget.source.ocrLines;
+    final lines = [
+      for (var k = 0; k < all.length; k++)
+        if (all[k].page == page) k,
+    ];
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: AspectRatio(
+          aspectRatio: size.width / size.height,
+          child: LayoutBuilder(
+            builder: (context, box) {
+              final s = box.maxWidth / size.width;
+              return Stack(
+                children: [
+                  Positioned.fill(
+                    child: Image.memory(
+                      bytes,
+                      fit: BoxFit.fill,
+                      gaplessPlayback: true,
+                    ),
+                  ),
+                  for (final k in lines)
+                    Positioned.fromRect(
+                      rect: Rect.fromLTRB(
+                        all[k].box.left * s,
+                        all[k].box.top * s,
+                        all[k].box.right * s,
+                        all[k].box.bottom * s,
+                      ).inflate(2),
+                      child: _Box(role: _roleOf(k), onTap: () => _tapLine(k)),
+                    ),
+                ],
+              );
+            },
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _lineList(ColorScheme cs) {
+    final lines = widget.source.extractedLines;
+    return ListView.builder(
+      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      itemCount: lines.length,
+      itemBuilder: (_, i) {
+        final role = _roleOf(i);
+        final (bg, fg, accent) = switch (role) {
+          _Role.none => (cs.surfaceContainerHigh, cs.onSurface, cs.primary),
+          _Role.value => (
+            cs.primaryContainer,
+            cs.onPrimaryContainer,
+            cs.primary,
+          ),
+          _Role.label => (
+            cs.tertiaryContainer,
+            cs.onTertiaryContainer,
+            cs.tertiary,
+          ),
+        };
+        return Padding(
+          padding: const EdgeInsets.only(bottom: 6),
+          child: Material(
+            color: bg,
+            borderRadius: BorderRadius.circular(12),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () => _tapLine(i),
+              child: Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 14,
+                  vertical: 10,
+                ),
+                child: Row(
+                  children: [
+                    Expanded(
+                      child: Text(lines[i], style: TextStyle(color: fg)),
+                    ),
+                    if (role == _Role.value)
+                      Icon(Icons.check_circle_rounded, color: accent, size: 20),
+                    if (role == _Role.label)
+                      Icon(LucideIcons.tag, color: accent, size: 18),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _aimButton(
+    ColorScheme cs,
+    _Pick p,
+    _Aim aim,
+    IconData icon,
+    String tooltip,
+  ) {
+    final on = identical(_target, p) && _aim == aim;
+    return IconButton(
+      tooltip: tooltip,
+      visualDensity: VisualDensity.compact,
+      isSelected: on,
+      style: on
+          ? IconButton.styleFrom(
+              backgroundColor: cs.primary,
+              foregroundColor: cs.onPrimary,
+            )
+          : null,
+      icon: Icon(
+        icon,
+        size: 18,
+        color: on ? cs.onPrimary : cs.onSurfaceVariant,
+      ),
+      onPressed: () => _arm(p, aim),
+    );
+  }
+
+  Widget _picksPanel(ThemeData theme, ColorScheme cs) {
+    return Expanded(
+      flex: 2,
+      child: Container(
+        decoration: BoxDecoration(
+          color: cs.surfaceContainer,
+          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        ),
+        child: SafeArea(
+          top: false,
+          child: _picks.isEmpty
+              ? Center(
+                  child: Padding(
+                    padding: const EdgeInsets.all(24),
+                    child: Text(
+                      _imageMode
+                          ? 'Tap text on the page to add it as a field.'
+                          : 'Tap a line to add it as a field.',
+                      textAlign: TextAlign.center,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                )
+              : ListView.separated(
+                  padding: const EdgeInsets.fromLTRB(16, 16, 8, 16),
+                  itemCount: _picks.length,
+                  separatorBuilder: (_, _) => const SizedBox(height: 8),
+                  itemBuilder: (_, i) {
+                    final p = _picks[i];
+                    final dimmed = _target != null && !identical(_target, p);
+                    InputDecoration deco(String hint, Widget suffix) =>
+                        InputDecoration(
+                          hintText: hint,
+                          isDense: true,
+                          filled: true,
+                          fillColor: cs.surfaceContainerHighest,
+                          contentPadding: const EdgeInsets.fromLTRB(
+                            12,
+                            10,
+                            0,
+                            10,
+                          ),
+                          suffixIcon: suffix,
+                          suffixIconConstraints: const BoxConstraints(
+                            minWidth: 36,
+                            minHeight: 36,
+                          ),
+                          border: OutlineInputBorder(
+                            borderRadius: BorderRadius.circular(12),
+                            borderSide: BorderSide.none,
+                          ),
+                        );
+                    return AnimatedOpacity(
+                      key: ObjectKey(p),
+                      duration: VauletMotion.fast,
+                      opacity: dimmed ? 0.45 : 1,
+                      child: Row(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          SizedBox(
+                            width: 136,
+                            child: TextField(
+                              controller: p.label,
+                              decoration: deco(
+                                'Field name',
+                                _aimButton(
+                                  cs,
+                                  p,
+                                  _Aim.label,
+                                  LucideIcons.tag,
+                                  'Pick name from text',
+                                ),
+                              ),
+                            ),
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: TextField(
+                              controller: p.value,
+                              minLines: 1,
+                              maxLines: 3,
+                              decoration: deco(
+                                'Value',
+                                _aimButton(
+                                  cs,
+                                  p,
+                                  _Aim.value,
+                                  LucideIcons.listPlus,
+                                  'Add more lines',
+                                ),
+                              ),
+                              onChanged: (_) => setState(() {}),
+                            ),
+                          ),
+                          IconButton(
+                            tooltip: 'Remove',
+                            visualDensity: VisualDensity.compact,
+                            icon: Icon(
+                              Icons.close_rounded,
+                              size: 20,
+                              color: cs.onSurfaceVariant,
+                            ),
+                            onPressed: () => _remove(p),
+                          ),
+                        ],
+                      ),
+                    );
+                  },
+                ),
+        ),
+      ),
+    );
+  }
+}
+
+enum _Role { none, value, label }
+
+/// Pinch to zoom a page. Reports whether it is zoomed so the pager stops
+/// turning pages meanwhile; at fit size a one-finger drag turns the page.
+class _ZoomPage extends StatefulWidget {
+  final Widget child;
+  final ValueChanged<bool> onZoomChanged;
+  const _ZoomPage({required this.child, required this.onZoomChanged});
+
+  @override
+  State<_ZoomPage> createState() => _ZoomPageState();
+}
+
+class _ZoomPageState extends State<_ZoomPage> {
+  final _transform = TransformationController();
+  bool _zoomed = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _transform.addListener(() {
+      final z = _transform.value.getMaxScaleOnAxis() > 1.01;
+      if (z != _zoomed) {
+        setState(() => _zoomed = z);
+        widget.onZoomChanged(z);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _transform.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return InteractiveViewer(
+      transformationController: _transform,
+      panEnabled: _zoomed,
+      minScale: 1,
+      maxScale: 6,
+      child: SizedBox.expand(child: widget.child),
+    );
+  }
+}
+
+class _Box extends StatelessWidget {
+  final _Role role;
+  final VoidCallback onTap;
+  const _Box({required this.role, required this.onTap});
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final on = role != _Role.none;
+    final c = role == _Role.label ? cs.tertiary : cs.primary;
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: AnimatedContainer(
+        duration: VauletMotion.fast,
+        decoration: BoxDecoration(
+          color: c.withValues(alpha: on ? 0.35 : 0.08),
+          border: Border.all(
+            color: c.withValues(alpha: on ? 1 : 0.45),
+            width: on ? 2 : 1,
+          ),
+          borderRadius: BorderRadius.circular(4),
+        ),
+      ),
+    );
+  }
+}

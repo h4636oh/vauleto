@@ -1,4 +1,4 @@
-package com.keyvault.keyvault
+package com.h4636oh.vauleto
 
 import android.app.Activity
 import android.app.KeyguardManager

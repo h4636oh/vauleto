@@ -49,6 +49,7 @@ class VaultDatabase {
       if (entry.accentColor != null) 'accentColor': entry.accentColor,
       if (entry.iconName != null) 'iconName': entry.iconName,
       'isMarkdown': entry.isMarkdown,
+      if (entry.cardField != null) 'cardField': entry.cardField,
     };
   }
 
@@ -115,6 +116,23 @@ class VaultDatabase {
     return const [];
   }
 
+  /// Largest piece of a payload read in one query (characters; the
+  /// payload is ASCII JSON, so also bytes).
+  static const _sliceChars = 512 * 1024;
+
+  static Future<String> _readLargePayload(Database db, String id, int length) async {
+    final buffer = StringBuffer();
+    for (var start = 1; start <= length; start += _sliceChars) {
+      final rows = await db.rawQuery(
+        'SELECT substr(encrypted_payload, ?, ?) AS part FROM vault_records WHERE id = ?',
+        [start, _sliceChars, id],
+      );
+      if (rows.isEmpty) break;
+      buffer.write(rows.first['part'] as String? ?? '');
+    }
+    return buffer.toString();
+  }
+
   /// Deletes a VaultEntry by ID.
   static Future<void> deleteEntry(String id) async {
     final db = await instance;
@@ -124,14 +142,33 @@ class VaultDatabase {
   /// Fetches and decrypts all VaultEntry records from database.
   static Future<List<VaultEntry>> getAllEntries() async {
     final db = await instance;
-    final maps = await db.query('vault_records', orderBy: 'updated_at DESC');
+    // Android cursors cannot carry a row over ~2 MB, and documents with
+    // several photos are bigger than that. Large payloads stay out of the
+    // listing and are read back in slices instead.
+    final maps = await db.rawQuery('''
+      SELECT id, root_key, pinned_target, created_at, updated_at,
+             length(encrypted_payload) AS payload_length,
+             CASE WHEN length(encrypted_payload) <= $_sliceChars
+                  THEN encrypted_payload END AS encrypted_payload
+      FROM vault_records ORDER BY updated_at DESC
+    ''');
+
+    final payloads = <String>[];
+    for (final m in maps) {
+      final inline = m['encrypted_payload'] as String?;
+      payloads.add(
+        inline ??
+            await _readLargePayload(db, m['id'] as String, m['payload_length'] as int),
+      );
+    }
+    final decrypted = await CryptoService.decryptManyJson(payloads);
 
     final List<VaultEntry> entries = [];
-    for (final map in maps) {
+    for (var i = 0; i < maps.length; i++) {
+      final map = maps[i];
+      final decoded = decrypted[i];
+      if (decoded == null) continue;
       try {
-        final encryptedPayload = map['encrypted_payload'] as String;
-        final decryptedJson = await CryptoService.decryptString(encryptedPayload);
-        final decoded = jsonDecode(decryptedJson) as Map<String, dynamic>;
 
         Map<String, dynamic> payloadMap;
         if (decoded.containsKey('payload')) {
@@ -156,6 +193,7 @@ class VaultDatabase {
           if (decoded['accentColor'] != null) 'accentColor': decoded['accentColor'],
           if (decoded['iconName'] != null) 'iconName': decoded['iconName'],
           'isMarkdown': decoded['isMarkdown'] ?? false,
+          if (decoded['cardField'] != null) 'cardField': decoded['cardField'],
           if (pinnedTargets.isNotEmpty)
             'pinnedTileTargets': pinnedTargets.map((t) => t.toJson()).toList(),
           'createdAt': map['created_at'],

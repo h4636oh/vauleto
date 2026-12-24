@@ -7,28 +7,62 @@ import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 
 class ShareService {
-  /// Shares formatted credential text details via native share sheet.
-  static Future<bool> shareCredentialText(VaultEntry entry) async {
-    return AppLifecycleManager.runWithPickerIgnore(() async {
-      try {
-        final buffer = StringBuffer();
-        buffer.writeln('Vauleto Vault Record');
-        buffer.writeln('--------------------');
-        buffer.writeln('Label: ${entry.rootKey}');
-        if (entry.tags.isNotEmpty) {
-          buffer.writeln('Tags: ${entry.tags.join(', ')}');
-        }
-        buffer.writeln();
-        buffer.writeln(entry.payload.toYamlString());
+  /// The document as plain text: its name, then its fields.
+  static String entryText(VaultEntry entry) {
+    final buffer = StringBuffer()..writeln(entry.rootKey);
+    final body = entry.payload.toYamlString().trim();
+    if (body.isNotEmpty) {
+      buffer
+        ..writeln()
+        ..writeln(body);
+    }
+    return buffer.toString().trim();
+  }
 
-        await Share.share(
-          buffer.toString(),
-          subject: 'Vauleto Record: ${entry.rootKey}',
-        );
+  /// Shares the chosen parts of a document in one go: its text, when
+  /// [includeText], and the attachments whose ids are in [attachmentIds].
+  static Future<bool> shareEntry(
+    VaultEntry entry, {
+    required bool includeText,
+    required Set<String> attachmentIds,
+  }) async {
+    final chosen = entry.resolvedAttachments.where((a) => attachmentIds.contains(a.id)).toList();
+    final text = includeText ? entryText(entry) : null;
+    if (chosen.isEmpty && text == null) return false;
+
+    return AppLifecycleManager.runWithPickerIgnore(() async {
+      final created = <File>[];
+      try {
+        if (chosen.isEmpty) {
+          await Share.share(text!, subject: entry.rootKey);
+          return true;
+        }
+        final tempDir = await getTemporaryDirectory();
+        final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
+        final base = safe.isEmpty ? 'document' : safe;
+        final files = <XFile>[];
+        for (var i = 0; i < chosen.length; i++) {
+          final att = chosen[i];
+          final raw = att.dataBase64;
+          final bytes = base64Decode(raw.contains(',') ? raw.split(',').last : raw);
+          final ext = att.isPdf ? 'pdf' : 'jpg';
+          final name = chosen.length == 1 ? '$base.$ext' : '$base ${i + 1}.$ext';
+          final file = File('${tempDir.path}/$name');
+          await file.writeAsBytes(bytes);
+          created.add(file);
+          files.add(XFile(file.path, mimeType: att.isPdf ? 'application/pdf' : 'image/jpeg', name: name));
+        }
+        await Share.shareXFiles(files, text: text, subject: entry.rootKey);
         return true;
       } catch (e) {
-        debugPrint('Error sharing credential text: $e');
+        debugPrint('Error sharing document: $e');
         return false;
+      } finally {
+        for (final file in created) {
+          try {
+            if (await file.exists()) await file.delete();
+          } catch (_) {}
+        }
       }
     });
   }

@@ -68,6 +68,10 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
+        <!-- Ask Play services to fetch the OCR models for other scripts at install. -->
+        <meta-data
+            android:name="com.google.mlkit.vision.DEPENDENCIES"
+            android:value="ocr_devanagari,ocr_chinese,ocr_japanese,ocr_korean" />
 
         <!-- Quick Settings Tile Service -->
         <service

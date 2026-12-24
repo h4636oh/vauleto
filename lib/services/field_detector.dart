@@ -18,6 +18,9 @@ enum FieldKind {
   email,
   phone,
   name,
+  guardian,
+  gender,
+  address,
   nationality,
   dob,
   expiry,
@@ -39,8 +42,8 @@ class DetectedField {
 
   const DetectedField(this.kind, this.label, this.value, {this.date});
 
-  /// Field names in templates this can fill, best match first.
-  List<String> get templateLabels => switch (kind) {
+  /// Other names the same field often goes by, best match first.
+  List<String> get aliases => switch (kind) {
         FieldKind.aadhaar || FieldKind.voterId => ['ID number'],
         FieldKind.pan || FieldKind.gstin => ['Tax ID number'],
         FieldKind.passport => ['Passport number'],
@@ -50,6 +53,7 @@ class DetectedField {
         FieldKind.iban || FieldKind.account => ['Account number'],
         FieldKind.card => ['Card number'],
         FieldKind.name => ['Name', 'Account holder', 'Card holder', 'Patient', 'Owner', 'Insured'],
+        FieldKind.address => ['Address'],
         FieldKind.nationality => ['Nationality'],
         FieldKind.dob => ['Date of birth'],
         FieldKind.expiry => ['Expires', 'Valid till', 'Expiry', 'Insurance valid till', 'Warranty till'],
@@ -58,6 +62,8 @@ class DetectedField {
         FieldKind.policy => ['Policy number'],
         FieldKind.amount => ['Amount'],
         FieldKind.bloodGroup => ['Blood group'],
+        FieldKind.guardian => [label],
+        FieldKind.gender => ['Gender'],
         FieldKind.email || FieldKind.phone || FieldKind.labeled => const [],
       };
 
@@ -66,7 +72,7 @@ class DetectedField {
 }
 
 class DetectionResult {
-  /// Matches an [EntryTemplate.id] when the document type is recognised.
+  /// A short type id (passport, bank, …) when the document is recognised.
   final String? documentType;
   final String? suggestedTitle;
   final List<DetectedField> fields;
@@ -80,7 +86,7 @@ class DetectionResult {
 class FieldDetector {
   static DetectionResult detect(List<String> rawLines, {DateTime? now}) {
     final today = now ?? DateTime.now();
-    final lines = rawLines.map((l) => l.replaceAll(RegExp(r'\s+'), ' ').trim()).where((l) => l.isNotEmpty).toList();
+    final lines = rawLines.map(normalizeLine).where((l) => l.isNotEmpty).toList();
     final text = lines.join('\n');
     final lower = text.toLowerCase();
 
@@ -194,7 +200,6 @@ class FieldDetector {
       final line = lines[i];
       final l = line.toLowerCase();
       final prev = i > 0 ? lines[i - 1].toLowerCase() : '';
-      final context = '$prev $l';
 
       // Dates
       for (final d in _findDates(line, today)) {
@@ -240,26 +245,94 @@ class FieldDetector {
         add(DetectedField(FieldKind.bloodGroup, 'Blood group', '${bg[1]!.toUpperCase()}$sign'));
       }
 
-      // Name
-      final name = RegExp(r"^(?:name|full name|holder'?s? name|card ?holder)\s*[:\-/]?\s*([A-Za-z][A-Za-z .']{2,})$", caseSensitive: false).firstMatch(line);
-      if (name != null) {
-        add(DetectedField(FieldKind.name, 'Name', _titleCase(name[1]!)));
-      } else if (RegExp(r'^(name|नाम)\b.{0,6}$').hasMatch(prev) &&
-          RegExp(r"^[A-Za-z][A-Za-z .']{2,40}$").hasMatch(line) &&
-          !context.contains('father')) {
-        add(DetectedField(FieldKind.name, 'Name', _titleCase(line)));
+      // Names: "Name: X", "नाम / Name" then X on the next line, relatives.
+      final latin = _latin(line);
+      final latinPrev = i > 0 ? _latin(lines[i - 1]) : '';
+      final rel = _relationLabel.firstMatch(latin);
+      if (rel != null) {
+        final value = latin.substring(rel.end).replaceFirst(RegExp(r'^\s*[:\-./]?\s*'), '');
+        final label = _relationName(rel[0]!);
+        if (_nameLike(value)) {
+          add(DetectedField(FieldKind.guardian, label, _titleCase(value)));
+        } else if (value.isEmpty && i + 1 < lines.length && _nameLike(_latin(lines[i + 1]))) {
+          add(DetectedField(FieldKind.guardian, label, _titleCase(_latin(lines[i + 1]))));
+        }
+      } else {
+        final nm = _nameLabel.firstMatch(latin);
+        if (nm != null) {
+          final value = latin.substring(nm.end).replaceFirst(RegExp(r'^\s*[:\-./]?\s*'), '');
+          if (_nameLike(value)) add(DetectedField(FieldKind.name, 'Name', _titleCase(value)));
+        } else if (_nameLabel.hasMatch(latinPrev) &&
+            _latin(latinPrev).replaceFirst(_nameLabel, '').replaceAll(RegExp(r'[\s:\-./]'), '').isEmpty &&
+            _nameLike(latin)) {
+          add(DetectedField(FieldKind.name, 'Name', _titleCase(latin)));
+        }
+      }
+
+      // Gender
+      final g = RegExp(r'(?:^|[\s/:])(male|female|transgender)\b', caseSensitive: false).firstMatch(latin) ??
+          RegExp(r'\b(?:sex|gender)\s*[:\-/]?\s*(m|f)\b', caseSensitive: false).firstMatch(latin);
+      if (g != null && latin.length < 40) {
+        final v = g[1]!.toLowerCase();
+        add(DetectedField(FieldKind.gender, 'Gender',
+            v.startsWith('t') ? 'Transgender' : (v.startsWith('f') ? 'Female' : 'Male')));
+      }
+
+      // Address: the label's line and the lines after it, up to the PIN code.
+      final addr = RegExp(r'^(?:permanent\s+|present\s+|residential\s+)?address\b\s*[:\-]?\s*', caseSensitive: false)
+          .firstMatch(latin);
+      if (addr != null) {
+        final parts = <String>[];
+        final first = latin.substring(addr.end).trim();
+        if (first.isNotEmpty) parts.add(first);
+        for (var j = i + 1; j < lines.length && parts.length < 6; j++) {
+          if (parts.isNotEmpty && RegExp(r'\b\d{6}\b').hasMatch(parts.last)) break;
+          final next = _latin(lines[j]);
+          if (next.isEmpty) continue;
+          if (RegExp(r'^\d{4}\s?\d{4}\s?\d{4}$').hasMatch(next) ||
+              RegExp(r'^[A-Za-z ]{2,20}:').hasMatch(next) ||
+              RegExp(r'uidai|help@|www\.|1947').hasMatch(next.toLowerCase())) {
+            break;
+          }
+          parts.add(next);
+        }
+        final value = parts.join(', ').replaceAll(RegExp(r',\s*,'), ',').replaceAll(RegExp(r'\s+'), ' ').trim();
+        if (value.length >= 8) add(DetectedField(FieldKind.address, 'Address', value));
       }
 
       // Generic "Label: value" lines not covered above
-      final kv = RegExp(r'^([A-Za-z][A-Za-z ./()]{1,28}?)\s*[:：]\s*(.{1,60})$').firstMatch(line);
+      final kv = RegExp(r"^(\p{L}[\p{L}\p{M} ./()']{1,28}?)\s*[:：]\s*(.{1,60})$", unicode: true).firstMatch(line);
       if (kv != null) {
         final label = _titleCase(kv[1]!.trim());
         final value = kv[2]!.trim();
         final already = out.any((f) => f.value.replaceAll(' ', '') == value.replaceAll(' ', '') || value.contains(f.value));
-        if (!already && value.isNotEmpty && !RegExp(r'^(name|date|dob)$', caseSensitive: false).hasMatch(label)) {
+        if (!already && value.isNotEmpty && !RegExp(r'^(name|date|dob|address|gender|sex)$', caseSensitive: false).hasMatch(label) &&
+            !_nameLabel.hasMatch(kv[1]!) &&
+            !_relationLabel.hasMatch(kv[1]!)) {
           add(DetectedField(FieldKind.labeled, label, value));
         }
       }
+    }
+
+    // --- Unlabelled names ------------------------------------------------
+    if (!out.any((f) => f.kind == FieldKind.name)) {
+      final name = _passportName(lines) ?? _nameNearAnchor(lines);
+      if (name != null) add(DetectedField(FieldKind.name, 'Name', name));
+    }
+
+    // Several names/addresses in different scripts (Aadhaar prints both):
+    // the Latin one fills the field, the others are kept alongside.
+    for (final kind in const [FieldKind.name, FieldKind.address]) {
+      final same = out.where((f) => f.kind == kind).toList();
+      if (same.length < 2 || !same.any((f) => _isLatin(f.value))) continue;
+      final primary = same.firstWhere((f) => _isLatin(f.value));
+      for (final f in same) {
+        if (identical(f, primary) || _isLatin(f.value)) continue;
+        out[out.indexOf(f)] = DetectedField(FieldKind.labeled, '${f.label} (original script)', f.value);
+      }
+      out
+        ..remove(primary)
+        ..insert(out.indexWhere((f) => f.kind == kind).clamp(0, out.length), primary);
     }
 
     // Stable order: identifiers first, then people, dates, the rest.
@@ -281,19 +354,342 @@ class FieldDetector {
         FieldKind.iban =>
           0,
         FieldKind.ifsc => 1,
-        FieldKind.name || FieldKind.nationality => 2,
+        FieldKind.name || FieldKind.guardian || FieldKind.gender || FieldKind.nationality => 2,
+        FieldKind.address => 4,
         FieldKind.dob || FieldKind.issued || FieldKind.expiry || FieldKind.date => 3,
         FieldKind.amount || FieldKind.bloodGroup => 4,
         FieldKind.email || FieldKind.phone => 5,
         FieldKind.labeled => 6,
       };
 
+
+  // ------------------------------------------------------ languages
+
+  static bool _isLatin(String s) => !RegExp(r'[^\x00-\x7F\u00C0-\u024F\u1E00-\u1EFF]').hasMatch(s);
+
+  /// Zero code points of each script's decimal digits (Devanagari, Bengali,
+  /// Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam,
+  /// Arabic-Indic, Extended Arabic-Indic, full width).
+  static const _digitZeros = [
+    0x0966, 0x09E6, 0x0A66, 0x0AE6, 0x0B66, 0x0BE6, 0x0C66, 0x0CE6, 0x0D66, 0x0660, 0x06F0, 0xFF10,
+  ];
+
+  static String _asciiDigits(String s) {
+    final b = StringBuffer();
+    for (final r in s.runes) {
+      var out = r;
+      for (final z in _digitZeros) {
+        if (r >= z && r <= z + 9) {
+          out = 0x30 + r - z;
+          break;
+        }
+      }
+      b.writeCharCode(out);
+    }
+    return b.toString();
+  }
+
+  /// Common ID-card labels in other languages, mapped to the English the
+  /// rest of the detector understands. Longer phrases first.
+  static const _labelTranslations = [
+    // Hindi / Marathi (Devanagari)
+    ('भारत का निर्वाचन आयोग', 'Election Commission of India'),
+    ('निर्वाचन आयोग', 'Election Commission'),
+    ('भारत सरकार', 'Government of India'),
+    ('आयकर विभाग', 'Income Tax Department'),
+    ('स्थायी लेखा संख्या', 'Permanent Account Number'),
+    ('पिता का नाम', "Father's Name"),
+    ('पति का नाम', "Husband's Name"),
+    ('माता का नाम', "Mother's Name"),
+    ('अभिभावक का नाम', "Guardian's Name"),
+    ('निर्वाचक का नाम', "Elector's Name"),
+    ('जन्म की तारीख', 'Date of Birth'),
+    ('जन्म तिथि', 'Date of Birth'),
+    ('जन्मतिथि', 'Date of Birth'),
+    ('जन्म दिनांक', 'Date of Birth'),
+    ('जन्म वर्ष', 'Year of Birth'),
+    ('जारी करने की तिथि', 'Date of Issue'),
+    ('जारी करने की तारीख', 'Date of Issue'),
+    ('जारी करने की तिथी', 'Date of Issue'),
+    ('समाप्ति तिथि', 'Expiry Date'),
+    ('वैधता', 'Validity'),
+    ('रक्त समूह', 'Blood Group'),
+    ('राष्ट्रीयता', 'Nationality'),
+    ('मोबाइल', 'Mobile'),
+    ('नामांकन', 'Enrolment'),
+    ('पत्ता', 'Address'),
+    ('पता', 'Address'),
+    ('लिंग', 'Gender'),
+    ('पुरुष', 'Male'),
+    ('महिला', 'Female'),
+    ('स्त्री', 'Female'),
+    ('नाम', 'Name'),
+    ('नाव', 'Name'),
+    // Spanish
+    ('fecha de nacimiento', 'Date of Birth'),
+    ('fecha de caducidad', 'Expiry Date'),
+    ('fecha de vencimiento', 'Expiry Date'),
+    ('válido hasta', 'Valid till'),
+    ('valido hasta', 'Valid till'),
+    ('fecha de expedición', 'Date of Issue'),
+    ('fecha de expedicion', 'Date of Issue'),
+    ('fecha de emisión', 'Date of Issue'),
+    ('primer apellido', 'Surname'),
+    ('apellidos', 'Surname'),
+    ('apellido', 'Surname'),
+    ('nombres', 'Given Names'),
+    ('nombre', 'Given Names'),
+    ('nacionalidad', 'Nationality'),
+    ('domicilio', 'Address'),
+    ('dirección', 'Address'),
+    ('direccion', 'Address'),
+    ('sexo', 'Sex'),
+    ('masculino', 'Male'),
+    ('femenino', 'Female'),
+    // French
+    ('date de naissance', 'Date of Birth'),
+    ("date d'expiration", 'Expiry Date'),
+    ('valable jusqu', 'Valid till'),
+    ('date de délivrance', 'Date of Issue'),
+    ('date de delivrance', 'Date of Issue'),
+    ("nom d'usage", 'Surname'),
+    ('prénoms', 'Given Names'),
+    ('prénom', 'Given Names'),
+    ('prenoms', 'Given Names'),
+    ('prenom', 'Given Names'),
+    ('nationalité', 'Nationality'),
+    ('nationalite', 'Nationality'),
+    ('adresse', 'Address'),
+    ('sexe', 'Sex'),
+    ('masculin', 'Male'),
+    ('féminin', 'Female'),
+    ('nom', 'Surname'),
+    // German
+    ('geburtsdatum', 'Date of Birth'),
+    ('gültig bis', 'Valid till'),
+    ('gultig bis', 'Valid till'),
+    ('ablaufdatum', 'Expiry Date'),
+    ('ausstellungsdatum', 'Date of Issue'),
+    ('familienname', 'Surname'),
+    ('nachname', 'Surname'),
+    ('vornamen', 'Given Names'),
+    ('vorname', 'Given Names'),
+    ('staatsangehörigkeit', 'Nationality'),
+    ('anschrift', 'Address'),
+    ('geschlecht', 'Sex'),
+    ('männlich', 'Male'),
+    ('weiblich', 'Female'),
+    // Italian / Portuguese
+    ('data di nascita', 'Date of Birth'),
+    ('data de nascimento', 'Date of Birth'),
+    ('data di rilascio', 'Date of Issue'),
+    ('data de emissão', 'Date of Issue'),
+    ('data de emissao', 'Date of Issue'),
+    ('scadenza', 'Expiry Date'),
+    ('validade', 'Valid till'),
+    ('cognome', 'Surname'),
+    ('sobrenome', 'Surname'),
+    ('nazionalità', 'Nationality'),
+    ('nacionalidade', 'Nationality'),
+    ('indirizzo', 'Address'),
+    ('endereço', 'Address'),
+    ('sesso', 'Sex'),
+    ('nome', 'Given Names'),
+    // Chinese / Japanese / Korean
+    ('出生日期', 'Date of Birth'),
+    ('生年月日', 'Date of Birth'),
+    ('有効期限', 'Expiry Date'),
+    ('有效期限', 'Expiry Date'),
+    ('有效期至', 'Valid till'),
+    ('签发日期', 'Date of Issue'),
+    ('交付日', 'Date of Issue'),
+    ('姓名', 'Name'),
+    ('氏名', 'Name'),
+    ('住址', 'Address'),
+    ('地址', 'Address'),
+    ('住所', 'Address'),
+    ('性别', 'Sex'),
+    ('性別', 'Sex'),
+    ('国籍', 'Nationality'),
+    ('생년월일', 'Date of Birth'),
+    ('만료일', 'Expiry Date'),
+    ('유효기간', 'Validity'),
+    ('발급일', 'Date of Issue'),
+    ('성명', 'Name'),
+    ('이름', 'Name'),
+    ('주소', 'Address'),
+    ('국적', 'Nationality'),
+    ('성별', 'Sex'),
+  ];
+
+  static final List<(RegExp, String)> _translators = [
+    for (final (from, to) in _labelTranslations)
+      (
+        RegExp.escape(from).contains(RegExp(r'[a-z]'))
+            ? RegExp('(?<![\\p{L}])${RegExp.escape(from)}(?![\\p{L}])', caseSensitive: false, unicode: true)
+            : RegExp(RegExp.escape(from)),
+        to,
+      ),
+  ];
+
+  /// ASCII digits, collapsed spaces, foreign labels in English, and
+  /// bilingual "Name / Name" pairs merged into one.
+  static String normalizeLine(String raw) {
+    var s = _asciiDigits(raw).replaceAll(RegExp(r'\s+'), ' ').trim();
+    if (s.isEmpty) return s;
+    for (final (re, to) in _translators) {
+      if (re.hasMatch(s)) s = s.replaceAll(re, to);
+    }
+    s = s.replaceAllMapped(
+      RegExp(r"([\p{L}' ]{2,}?)\s*/\s*\1(?![\p{L}])", caseSensitive: false, unicode: true),
+      (m) => m[1]!,
+    );
+    return s.trim();
+  }
+
+  // ------------------------------------------------------------- names
+
+  /// Drops Devanagari and other non-Latin script so bilingual labels like
+  /// "नाम / Name" read as "Name".
+  /// Labels are already translated by [normalizeLine]; this only trims
+  /// stray punctuation around the text.
+  static String _latin(String s) => s
+      .replaceAll(RegExp(r'\s+'), ' ')
+      .replaceFirst(RegExp(r'^[\s/|:.\-]+'), '')
+      .trim();
+
+  static final _nameLabel = RegExp(
+    r"^(?:(?:full|holder'?s?|card ?holder'?s?|elector'?s?|applicant'?s?|customer|patient'?s?|insured'?s?|"
+    r"student'?s?|candidate'?s?|account holder'?s?|member'?s?|employee'?s?)\s*)?name(?:\(s\))?"
+    r"(?:\s+of\s+(?:the\s+)?(?:holder|applicant|insured|patient|account holder|card ?holder|candidate|student|member))?"
+    r"(?!\s+of\b)(?=$|[\s:\-./])|^card ?holder\b|^account holder\b|^insured\b(?=\s*[:\-])|^patient\b(?=\s*[:\-])",
+    caseSensitive: false,
+  );
+
+  static final _relationLabel = RegExp(
+    r"^(?:(?:father|mother|husband|guardian|spouse)'?s?\s*(?:/\s*\w+'?s?\s*)?name|"
+    r"s\s*/\s*o|d\s*/\s*o|w\s*/\s*o|c\s*/\s*o|s\s*/\s*d\s*/\s*w\s*/?\s*o(?:f)?|son of|daughter of|wife of|care of)\b",
+    caseSensitive: false,
+  );
+
+  static String _relationName(String label) {
+    final l = label.toLowerCase();
+    if (l.startsWith('mother')) return "Mother's name";
+    if (l.startsWith('husband') || l.startsWith('w') || l.startsWith('spouse')) return "Spouse's name";
+    if (l.startsWith('guardian') || l.startsWith('c') || l.startsWith('s/d') || l.startsWith('s / d')) {
+      return "Guardian's name";
+    }
+    return "Father's name";
+  }
+
+  static const _notNameWords = {
+    'government', 'govt', 'india', 'of', 'the', 'republic', 'income', 'tax', 'department', 'card', 'number',
+    'permanent', 'account', 'date', 'birth', 'dob', 'male', 'female', 'transgender', 'address', 'father',
+    'mother', 'husband', 'signature', 'issue', 'issued', 'valid', 'validity', 'expiry', 'authority',
+    'unique', 'identification', 'aadhaar', 'aadhar', 'enrolment', 'election', 'commission', 'identity',
+    'passport', 'driving', 'licence', 'license', 'union', 'state', 'transport', 'bank', 'branch', 'ifsc',
+    'nationality', 'indian', 'sex', 'gender', 'year', 'vid', 'download', 'help', 'www', 'mera', 'aam',
+    'admi', 'adhikar', 'name', 'type', 'code', 'country', 'surname', 'given', 'place', 'blood', 'group',
+    'policy', 'insurance', 'certificate', 'registration', 'vehicle', 'form', 'details', 'holder',
+  };
+
+  /// Looks like a person's name: 1–5 words of letters, no document words.
+  static bool _nameLike(String s, {int minWords = 1}) {
+    final t = s.trim();
+    if (!RegExp(r"^\p{L}[\p{L}\p{M}.' ]{1,45}$", unicode: true).hasMatch(t)) return false;
+    final words = t.split(RegExp(r'\s+')).where((w) => w.replaceAll('.', '').isNotEmpty).toList();
+    if (words.length < minWords || words.length > 5) return false;
+    if (words.every((w) => w.replaceAll('.', '').length <= 1)) return false;
+    return !words.any((w) => _notNameWords.contains(w.toLowerCase().replaceAll(RegExp(r"[.']"), '')));
+  }
+
+  /// Passport data page: "Surname" / "Given Name(s)" with values below.
+  static String? _passportName(List<String> lines) {
+    String? surname;
+    String? given;
+    for (var i = 0; i < lines.length; i++) {
+      final line = _latin(lines[i]);
+      final next = i + 1 < lines.length ? _latin(lines[i + 1]) : '';
+      String? valueFor(RegExp label) {
+        final m = label.firstMatch(line);
+        if (m == null) return null;
+        final rest = line.substring(m.end).replaceFirst(RegExp(r'^[\s:\-./]+'), '').trim();
+        if (rest.isNotEmpty) return _nameLike(rest) ? rest : null;
+        return _nameLike(next) ? next : null;
+      }
+
+      surname ??= valueFor(RegExp(r'^surname\b', caseSensitive: false));
+      given ??= valueFor(RegExp(r'^given\s*names?(?:\(s\))?', caseSensitive: false));
+    }
+    if (surname == null && given == null) return null;
+    return _titleCase([given, surname].whereType<String>().join(' '));
+  }
+
+  /// IDs without a "Name" label (Aadhaar, old PAN): the name sits just above
+  /// the date of birth / gender line, or just below the issuer header.
+  static String? _nameNearAnchor(List<String> lines) {
+    final anchors = RegExp(r'\b(dob|d\.o\.b|date of birth|year of birth|yob|birth)\b|(?:^|\W)(male|female)\b',
+        caseSensitive: false);
+    for (var i = 0; i < lines.length; i++) {
+      if (!anchors.hasMatch(_latin(lines[i]))) continue;
+      for (var j = i - 1; j >= 0 && j >= i - 3; j--) {
+        final cand = _latin(lines[j]);
+        if (cand.isEmpty) continue;
+        if (_relationLabel.hasMatch(cand) || _nameLabel.hasMatch(cand)) break;
+        if (_nameLike(cand, minWords: 2)) {
+          // On old PAN cards the father's name sits between name and DOB.
+          final above = j > 0 ? _latin(lines[j - 1]) : '';
+          // Bilingual cards print the name twice; take the Latin one.
+          if (!_isLatin(cand) && _isLatin(above) && _nameLike(above, minWords: 2)) return _titleCase(above);
+          if (_isLatin(above) && _isLatin(cand) && _nameLike(above, minWords: 2) && j - 1 >= 0) {
+            final header = j > 1 ? _latin(lines[j - 2]).toLowerCase() : '';
+            if (header.contains('india') || header.contains('department')) return _titleCase(above);
+          }
+          return _titleCase(cand);
+        }
+      }
+    }
+    for (var i = 0; i < lines.length - 1; i++) {
+      final l = _latin(lines[i]).toLowerCase();
+      if (RegExp(r'govt\.? of india|government of india|income tax department').hasMatch(l)) {
+        final cand = _latin(lines[i + 1]);
+        if (_nameLike(cand, minWords: 2)) return _titleCase(cand);
+      }
+    }
+    return null;
+  }
+
   // ------------------------------------------------------------- dates
 
-  static const _months = {
-    'jan': 1, 'feb': 2, 'mar': 3, 'apr': 4, 'may': 5, 'jun': 6,
-    'jul': 7, 'aug': 8, 'sep': 9, 'oct': 10, 'nov': 11, 'dec': 12,
-  };
+  /// Month by name or abbreviation: English, Spanish, French, German,
+  /// Italian, Portuguese. Longer prefixes first (juin / juil).
+  static const _monthPrefixes = [
+    ('janv', 1), ('juin', 6), ('juil', 7), ('jan', 1), ('ene', 1), ('gen', 1),
+    ('feb', 2), ('fev', 2), ('mar', 3), ('mrz', 3), ('apr', 4), ('abr', 4), ('avr', 4),
+    ('may', 5), ('mai', 5), ('mag', 5), ('jun', 6), ('giu', 6), ('jul', 7), ('lug', 7),
+    ('aug', 8), ('ago', 8), ('aou', 8), ('sep', 9), ('set', 9), ('oct', 10), ('okt', 10),
+    ('ott', 10), ('out', 10), ('nov', 11), ('dec', 12), ('dic', 12), ('dez', 12),
+  ];
+
+  static int? _month(String word) {
+    final w = _stripAccents(word.toLowerCase());
+    if (w.length > 10) return null;
+    for (final (p, m) in _monthPrefixes) {
+      if (w.startsWith(p)) return m;
+    }
+    return null;
+  }
+
+  static String _stripAccents(String s) {
+    const from = 'àáâãäåèéêëìíîïòóôõöùúûüçñ';
+    const to = 'aaaaaaeeeeiiiiooooouuuucn';
+    final b = StringBuffer();
+    for (final ch in s.split('')) {
+      final i = from.indexOf(ch);
+      b.write(i >= 0 ? to[i] : ch);
+    }
+    return b.toString();
+  }
 
   static FieldKind _dateKind(String line, String prev) {
     bool has(RegExp r) => r.hasMatch(line) || (!_anyDateLabel.hasMatch(line) && r.hasMatch(prev));
@@ -315,19 +711,19 @@ class FieldDetector {
       final d = _safeDate(int.parse(m[3]!), int.parse(m[2]!), int.parse(m[1]!));
       if (d != null) found.add((m[0]!, d));
     }
-    // 2030-12-31
-    for (final m in RegExp(r'(?<!\d)((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})(?!\d)').allMatches(line)) {
+    // 2030-12-31, 2030/12/31, 2030.12.31, 2030年12月31日, 2030. 12. 31.
+    for (final m in RegExp(r'(?<!\d)((?:19|20)\d{2})\s*[-/.年]\s*(\d{1,2})\s*[-/.月]\s*(\d{1,2})(?!\d)').allMatches(line)) {
       final d = _safeDate(int.parse(m[1]!), int.parse(m[2]!), int.parse(m[3]!));
       if (d != null) found.add((m[0]!, d));
     }
     // 31 Dec 2030, 31-DEC-2030, Dec 31, 2030
-    for (final m in RegExp(r'(?<!\d)(\d{1,2})[\s\-/]*([A-Za-z]{3})[A-Za-z]*[\s\-/,]*((?:19|20)\d{2})', caseSensitive: false).allMatches(line)) {
-      final mon = _months[m[2]!.toLowerCase()];
+    for (final m in RegExp(r'(?<!\d)(\d{1,2})[\s\-/.]*(\p{L}{3,})\.?[\s\-/,.]*((?:19|20)\d{2})', unicode: true).allMatches(line)) {
+      final mon = _month(m[2]!);
       final d = mon == null ? null : _safeDate(int.parse(m[3]!), mon, int.parse(m[1]!));
       if (d != null) found.add((m[0]!, d));
     }
-    for (final m in RegExp(r'\b([A-Za-z]{3})[A-Za-z]*\s+(\d{1,2}),?\s+((?:19|20)\d{2})', caseSensitive: false).allMatches(line)) {
-      final mon = _months[m[1]!.toLowerCase()];
+    for (final m in RegExp(r'(?<!\p{L})(\p{L}{3,})\.?\s+(\d{1,2}),?\s+((?:19|20)\d{2})', unicode: true).allMatches(line)) {
+      final mon = _month(m[1]!);
       final d = mon == null ? null : _safeDate(int.parse(m[3]!), mon, int.parse(m[2]!));
       if (d != null) found.add((m[0]!, d));
     }

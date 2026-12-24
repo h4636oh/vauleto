@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import '../models/vault_entry.dart';
 import '../security/native_bridge.dart';
+import '../services/document_pages.dart';
 import 'entry_icon.dart';
 import 'motion.dart';
 
@@ -35,6 +36,11 @@ DocField? primaryField(VaultEntry entry) {
     entry,
   ).where((f) => f.value.length <= 60).toList();
   if (fields.isEmpty) return null;
+  final chosen = entry.cardField;
+  if (chosen != null) {
+    final match = documentFields(entry).where((f) => f.label == chosen).firstOrNull;
+    if (match != null) return match;
+  }
   for (final f in fields) {
     if (_numberish.hasMatch(f.label)) return f;
   }
@@ -121,7 +127,8 @@ Uint8List? _decode(VaultAttachment a) {
   }
 }
 
-/// Square preview: first photo of the document, a PDF badge, or its type icon.
+/// Square preview: first photo of the document, the first page of its PDF,
+/// or its type icon.
 class DocumentThumb extends StatelessWidget {
   final VaultEntry entry;
   final double size;
@@ -154,7 +161,7 @@ class DocumentThumb extends StatelessWidget {
         errorBuilder: (_, _, _) => _iconTile(cs, accent),
       );
     } else if (hasPdf) {
-      child = Container(
+      final badge = Container(
         color: cs.errorContainer,
         alignment: Alignment.center,
         child: Icon(
@@ -162,6 +169,24 @@ class DocumentThumb extends StatelessWidget {
           color: cs.onErrorContainer,
           size: size * 0.45,
         ),
+      );
+      final pdf = attachments.firstWhere((a) => a.isPdf);
+      final px = (size * MediaQuery.devicePixelRatioOf(context)).round();
+      // First page once drawn; the PDF badge until then or if it can't be.
+      child = FutureBuilder<List<DocPage>>(
+        future: DocumentPages.forAttachment(pdf),
+        initialData: DocumentPages.cached(pdf),
+        builder: (context, snap) {
+          final first = snap.data?.firstOrNull;
+          if (first == null) return badge;
+          return Image.memory(
+            first.bytes,
+            fit: BoxFit.cover,
+            alignment: Alignment.topCenter,
+            cacheWidth: px,
+            gaplessPlayback: true,
+          );
+        },
       );
     } else {
       child = _iconTile(cs, accent);
