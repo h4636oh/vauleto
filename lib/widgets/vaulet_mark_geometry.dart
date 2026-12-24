@@ -4,10 +4,13 @@
 part of 'vaulet_app_icon.dart';
 
 const Offset _triangleCentre = Offset(54, 54);
-/// Largest distance from the centre to any part of the mark.
+const double _outlineWidth = 1.4;
+/// Largest distance from the centre to any part of the mark, outline included.
 const double _markRadius = 32.50;
-const List<List<Offset>> _bands = [
-  [Offset(27.72, 34.88), Offset(68.96, 34.88), Offset(64.16, 43.19), Offset(32.51, 43.19)],
-  [Offset(33.38, 44.69), Offset(42.97, 44.69), Offset(58.80, 72.10), Offset(54.00, 80.40)],
-  [Offset(70.69, 34.88), Offset(75.49, 43.19), Offset(59.66, 70.60), Offset(54.87, 62.29)],
+/// Top band, left band, right band, then the detached top-right corner.
+const List<List<Offset>> _pieces = [
+  [Offset(28.28, 35.29), Offset(64.60, 35.29), Offset(58.43, 45.98), Offset(34.46, 45.98)],
+  [Offset(35.84, 48.38), Offset(48.19, 48.38), Offset(60.17, 69.14), Offset(54.00, 79.83)],
+  [Offset(67.37, 35.29), Offset(73.54, 45.98), Offset(61.56, 66.74), Offset(55.39, 56.05)],
+  [Offset(70.14, 35.29), Offset(79.72, 35.29), Offset(74.93, 43.58)],
 ];

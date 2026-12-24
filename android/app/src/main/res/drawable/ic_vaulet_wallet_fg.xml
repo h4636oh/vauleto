@@ -1,11 +1,13 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Adaptive foreground: Vauleto mark - three 60deg bands (seams where one tucks under the next) around a triangular opening, centred on the triangle axis at its optical centre -->
+<!-- Adaptive foreground: Vauleto mark - three 60deg bands plus a detached top-right corner forming a triangle around a small (28%) opening; cream fill, coral outline; optically centred -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp"
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
     <group>
-        <path android:fillColor="#FA6E5A" android:pathData="M27.72,34.88L68.96,34.88L64.16,43.19L32.51,43.19ZM33.38,44.69L42.97,44.69L58.80,72.10L54.00,80.40ZM70.69,34.88L75.49,43.19L59.66,70.60L54.87,62.29Z" />
+        <path android:fillColor="#FCEDDA"
+            android:strokeColor="#FA6E5A" android:strokeWidth="1.4" android:strokeLineJoin="round"
+            android:pathData="M28.28,35.29L64.60,35.29L58.43,45.98L34.46,45.98ZM35.84,48.38L48.19,48.38L60.17,69.14L54.00,79.83ZM67.37,35.29L73.54,45.98L61.56,66.74L55.39,56.05ZM70.14,35.29L79.72,35.29L74.93,43.58Z" />
     </group>
 </vector>

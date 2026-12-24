@@ -2,19 +2,22 @@ import 'package:flutter/material.dart';
 
 part 'vaulet_mark_geometry.dart';
 
-/// Brand mark: three 60° bands around a triangular opening, in one tone,
-/// optically centred on the triangle. Geometry is shared with
+/// Brand mark: three 60° bands and a detached top-right corner forming a
+/// triangle around a small opening; cream fill with a coral outline,
+/// optically centred. Geometry is shared with
 /// android/app/src/main/res/drawable/ic_vaulet_wallet_fg.xml.
 class VauletAppIcon extends StatelessWidget {
   final double size;
 
-  /// Overrides the mark colour (e.g. for monochrome contexts).
+  /// Overrides the outline colour; the fill becomes a light tint of it
+  /// (e.g. for monochrome contexts).
   final Color? color;
 
   /// Draws the dark launcher tile behind the mark.
   final bool tile;
 
   static const Color coral = Color(0xFFFA6E5A);
+  static const Color cream = Color(0xFFFCEDDA);
   static const Color night = Color(0xFF121212);
 
   const VauletAppIcon({
@@ -26,21 +29,27 @@ class VauletAppIcon extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final line = color ?? coral;
     return SizedBox(
       width: size,
       height: size,
       child: CustomPaint(
-        painter: _VauletMarkPainter(colour: color ?? coral, tile: tile),
+        painter: _VauletMarkPainter(
+          line: line,
+          fill: color == null ? cream : line.withValues(alpha: 0.35),
+          tile: tile,
+        ),
       ),
     );
   }
 }
 
 class _VauletMarkPainter extends CustomPainter {
-  final Color colour;
+  final Color line;
+  final Color fill;
   final bool tile;
 
-  _VauletMarkPainter({required this.colour, required this.tile});
+  _VauletMarkPainter({required this.line, required this.fill, required this.tile});
 
   @override
   void paint(Canvas canvas, Size size) {
@@ -51,8 +60,8 @@ class _VauletMarkPainter extends CustomPainter {
       );
     }
 
-    // Keep the triangle centred: tiled, show the launcher's visible 72-unit
-    // window; bare, fit the circle that holds the whole mark.
+    // Tiled: show the launcher's visible 72-unit window; bare: fit the circle
+    // that holds the whole mark. Either way the triangle stays centred.
     final double span = tile ? 72 : _markRadius * 2;
     final double scale = size.width / span;
     canvas.save();
@@ -60,13 +69,21 @@ class _VauletMarkPainter extends CustomPainter {
     canvas.scale(scale);
     canvas.translate(-_triangleCentre.dx, -_triangleCentre.dy);
 
-    final fill = Paint()..color = colour;
-    for (final pts in _bands) {
-      canvas.drawPath(Path()..addPolygon(pts, true), fill);
+    final fillPaint = Paint()..color = fill;
+    final linePaint = Paint()
+      ..color = line
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = _outlineWidth
+      ..strokeJoin = StrokeJoin.round;
+    for (final pts in _pieces) {
+      final path = Path()..addPolygon(pts, true);
+      canvas.drawPath(path, fillPaint);
+      canvas.drawPath(path, linePaint);
     }
     canvas.restore();
   }
 
   @override
-  bool shouldRepaint(_VauletMarkPainter old) => old.colour != colour || old.tile != tile;
+  bool shouldRepaint(_VauletMarkPainter old) =>
+      old.line != line || old.fill != fill || old.tile != tile;
 }
