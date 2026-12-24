@@ -3,7 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:vauleto/main.dart';
 
 void main() {
-  testWidgets('Vaulet App renders lock screen on initial launch', (WidgetTester tester) async {
+  testWidgets('Vauleto App renders lock screen on initial launch', (WidgetTester tester) async {
     await tester.pumpWidget(
       const ProviderScope(
         child: KeyVaultApp(),

@@ -35,6 +35,8 @@ class ReminderWorker(context: Context, params: WorkerParameters) : Worker(contex
     }
 
     companion object {
+        // Old "vaulet" names below are stored on devices: renaming would lose
+        // state and leave the old schedule running.
         private const val CHANNEL_ID = "vaulet_reminders"
         private const val BLOB_KEY = "reminders"
         private const val PREFS = "VauletReminderState"
@@ -132,7 +134,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : Worker(contex
         private fun notify(context: Context, notificationId: Int, entryId: String, title: String, body: String) {
             val open = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
-                putExtra(MainActivity.EXTRA_VAULET_ACTION, MainActivity.ACTION_OPEN)
+                putExtra(MainActivity.EXTRA_VAULETO_ACTION, MainActivity.ACTION_OPEN)
                 putExtra(MainActivity.EXTRA_ENTRY_ID, entryId)
             }
             val pi = PendingIntent.getActivity(
@@ -140,7 +142,7 @@ class ReminderWorker(context: Context, params: WorkerParameters) : Worker(contex
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
             val n = NotificationCompat.Builder(context, CHANNEL_ID)
-                .setSmallIcon(R.drawable.ic_vaulet_wallet)
+                .setSmallIcon(R.drawable.ic_vauleto_wallet)
                 .setColor(0xFFFA6E5A.toInt())
                 .setContentTitle(title)
                 .setContentText(body)

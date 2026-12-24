@@ -54,7 +54,7 @@ Future<void> copyField(
 }) async {
   final label = field.label.isEmpty ? (documentName ?? 'text') : field.label;
   await NativeBridge.copySensitiveText(label: label, text: field.value);
-  await VauletMotion.selectionHaptic();
+  await VauletoMotion.selectionHaptic();
   if (!context.mounted) return;
   ScaffoldMessenger.of(context)
     ..clearSnackBars()
@@ -295,7 +295,7 @@ class CopyGlyph extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return AnimatedSwitcher(
-      duration: VauletMotion.normal,
+      duration: VauletoMotion.normal,
       switchInCurve: Curves.easeOutBack,
       switchOutCurve: Curves.easeIn,
       transitionBuilder: (child, a) => ScaleTransition(
@@ -338,7 +338,7 @@ class Reveal extends StatefulWidget {
 class _RevealState extends State<Reveal> with SingleTickerProviderStateMixin {
   late final AnimationController _c = AnimationController(
     vsync: this,
-    duration: VauletMotion.normal,
+    duration: VauletoMotion.normal,
   );
   late final Animation<double> _t = CurvedAnimation(
     parent: _c,

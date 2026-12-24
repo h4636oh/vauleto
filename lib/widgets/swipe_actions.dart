@@ -76,7 +76,7 @@ class SwipeActions extends StatefulWidget {
 
 class _SwipeActionsState extends State<SwipeActions> with TickerProviderStateMixin {
   late final AnimationController _drag = AnimationController.unbounded(vsync: this)..addListener(_onMove);
-  late final AnimationController _fold = AnimationController(vsync: this, duration: VauletMotion.normal, value: 1);
+  late final AnimationController _fold = AnimationController(vsync: this, duration: VauletoMotion.normal, value: 1);
   double _extent = 1;
   bool _armed = false;
   bool _gone = false;
@@ -115,7 +115,7 @@ class _SwipeActionsState extends State<SwipeActions> with TickerProviderStateMix
     final armed = side != null && side._mode != _Mode.reveal && _drag.value.abs() >= _threshold(side);
     if (armed != _armed) {
       _armed = armed;
-      if (armed) VauletMotion.lightHaptic();
+      if (armed) VauletoMotion.lightHaptic();
     }
     setState(() {});
   }
@@ -155,17 +155,17 @@ class _SwipeActionsState extends State<SwipeActions> with TickerProviderStateMix
         }
       case _Mode.trigger:
         if (past) {
-          VauletMotion.mediumHaptic();
+          VauletoMotion.mediumHaptic();
           side.all.first.onTap();
         }
         _springTo(0, velocity);
       case _Mode.dismiss:
         if (!past) return _springTo(0, velocity);
         _gone = true;
-        VauletMotion.mediumHaptic();
+        VauletoMotion.mediumHaptic();
         await _drag.animateTo(
           v.sign * (_extent + 24),
-          duration: VauletMotion.fast,
+          duration: VauletoMotion.fast,
           curve: Curves.easeInCubic,
         );
         await _fold.animateTo(0, curve: Curves.easeInOutCubic);
@@ -266,7 +266,7 @@ class _SwipeActionsState extends State<SwipeActions> with TickerProviderStateMix
         ? (fromStart ? Alignment.centerLeft : Alignment.centerRight)
         : (fromStart ? Alignment.topCenter : Alignment.bottomCenter);
     return AnimatedContainer(
-      duration: VauletMotion.fast,
+      duration: VauletoMotion.fast,
       curve: Curves.easeOutCubic,
       decoration: BoxDecoration(
         color: Color.lerp(cs.surfaceContainerHigh, bg, _armed ? 0.9 : 0.5),

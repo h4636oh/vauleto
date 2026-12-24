@@ -9,8 +9,9 @@ import 'media_viewer_dialog.dart';
 import 'motion.dart';
 
 /// Swipeable pages at the top of a document: photos and PDF pages, each
-/// shown whole. The strip's height follows the page's shape (within
-/// limits); spare space shows a blurred copy of the page.
+/// shown whole. The strip keeps one height for every page and while
+/// loading, so nothing below it jumps; spare space shows a blurred copy of
+/// the page.
 class DocumentPagesHeader extends StatefulWidget {
   final VaultEntry entry;
 
@@ -52,10 +53,11 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
     });
   }
 
-  double _heightFor(double width, DocPage? page) {
-    final max = (MediaQuery.sizeOf(context).height * 0.5).clamp(220.0, 440.0);
-    if (page == null) return 220;
-    return (width / page.aspect).clamp(160.0, max);
+  /// Fixed for a given screen: tall enough for a portrait page to read,
+  /// short enough to leave the fields in view.
+  double _height(double width) {
+    final max = (MediaQuery.sizeOf(context).height * 0.42).clamp(220.0, 400.0);
+    return (width * 0.8).clamp(200.0, max);
   }
 
   void _openViewer(List<DocPage> pages, int index) {
@@ -74,8 +76,7 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
 
     return LayoutBuilder(
       builder: (context, box) {
-        final current = pages == null || pages.isEmpty ? null : pages[_page.clamp(0, pages.length - 1)];
-        final height = _heightFor(box.maxWidth, current);
+        final height = _height(box.maxWidth);
 
         final Widget strip;
         if (pages == null) {
@@ -112,9 +113,7 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
                       : ColoredBox(color: cs.surfaceContainerHigh),
                 ),
               ),
-              child: AnimatedContainer(
-                duration: VauletMotion.normal,
-                curve: Curves.easeOutCubic,
+              child: SizedBox(
                 height: height,
                 child: ClipRRect(borderRadius: BorderRadius.circular(20), child: strip),
               ),
@@ -127,7 +126,7 @@ class _DocumentPagesHeaderState extends State<DocumentPagesHeader> {
                   children: [
                     for (var i = 0; i < pages.length; i++)
                       AnimatedContainer(
-                        duration: VauletMotion.fast,
+                        duration: VauletoMotion.fast,
                         margin: const EdgeInsets.symmetric(horizontal: 3),
                         width: i == _page ? 16 : 6,
                         height: 6,

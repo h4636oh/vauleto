@@ -70,7 +70,7 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
       final dir = await getTemporaryDirectory();
       final safeName = title.replaceAll(RegExp(r'[^\w\-]+'), '_');
       final file = File(
-        '${dir.path}/${safeName.isEmpty ? 'vaulet' : safeName}_${DateTime.now().millisecondsSinceEpoch}.pdf',
+        '${dir.path}/${safeName.isEmpty ? 'vauleto' : safeName}_${DateTime.now().millisecondsSinceEpoch}.pdf',
       );
       await file.writeAsBytes(bytes, flush: true);
       final ok = await NativeBridge.openExternalFile(

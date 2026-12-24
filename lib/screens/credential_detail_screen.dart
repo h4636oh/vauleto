@@ -33,7 +33,7 @@ class CredentialDetailScreen extends ConsumerStatefulWidget {
     required VaultEntry entry,
     required Future<void> Function(PinnedTarget target) onPinTarget,
   }) {
-    return VauletMotion.push(
+    return VauletoMotion.push(
       context,
       CredentialDetailScreen(entry: entry, onPinTarget: onPinTarget),
     );
@@ -55,7 +55,7 @@ class _CredentialDetailScreenState
       final dir = await getTemporaryDirectory();
       final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\-]+'), '_');
       final file = File(
-        '${dir.path}/${safe.isEmpty ? 'vaulet' : safe}_${DateTime.now().millisecondsSinceEpoch}.pdf',
+        '${dir.path}/${safe.isEmpty ? 'vauleto' : safe}_${DateTime.now().millisecondsSinceEpoch}.pdf',
       );
       await file.writeAsBytes(bytes, flush: true);
       final ok = await NativeBridge.openExternalFile(
@@ -149,7 +149,7 @@ class _CredentialDetailScreenState
           IconButton(
             tooltip: 'Edit',
             icon: const Icon(Icons.edit_outlined),
-            onPressed: () => VauletMotion.pushSheet(
+            onPressed: () => VauletoMotion.pushSheet(
               context,
               EntryEditorScreen(existingEntry: entry),
             ),

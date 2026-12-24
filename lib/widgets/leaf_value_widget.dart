@@ -36,7 +36,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
       label: _label.isEmpty ? 'Vauleto' : _label,
       text: widget.value,
     );
-    await VauletMotion.selectionHaptic();
+    await VauletoMotion.selectionHaptic();
     if (!mounted) return;
     setState(() => _copied = true);
     ScaffoldMessenger.of(context)
@@ -52,7 +52,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
   }
 
   Future<void> _showFieldMenu() async {
-    await VauletMotion.mediumHaptic();
+    await VauletoMotion.mediumHaptic();
     if (!mounted) return;
     final selected = await showModalBottomSheet<String>(
       context: context,
@@ -118,7 +118,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
         onTap: _copy,
         onLongPress: _showFieldMenu,
         child: AnimatedContainer(
-          duration: VauletMotion.normal,
+          duration: VauletoMotion.normal,
           curve: Curves.easeOutCubic,
           width: double.infinity,
           margin: EdgeInsets.symmetric(vertical: compact ? 3 : 4),

@@ -24,7 +24,7 @@ class OnboardingGuideScreen extends StatefulWidget {
 
   /// Navigates to the full-page guide screen.
   static void show(BuildContext context, {bool isFirstLaunch = false}) {
-    VauletMotion.push(
+    VauletoMotion.push(
       context,
       OnboardingGuideScreen(isFirstLaunch: isFirstLaunch),
     );
@@ -390,9 +390,9 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
                       ),
                       onPressed: () {
-                        VauletMotion.selectionHaptic();
+                        VauletoMotion.selectionHaptic();
                         _pageController.previousPage(
-                          duration: VauletMotion.normal,
+                          duration: VauletoMotion.normal,
                           curve: Curves.easeOutCubic,
                         );
                       },
@@ -413,13 +413,13 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                         ? null
                         : (isLastPage
                             ? () {
-                                VauletMotion.mediumHaptic();
+                                VauletoMotion.mediumHaptic();
                                 _finishOnboarding();
                               }
                             : () {
-                                VauletMotion.selectionHaptic();
+                                VauletoMotion.selectionHaptic();
                                 _pageController.nextPage(
-                                  duration: VauletMotion.normal,
+                                  duration: VauletoMotion.normal,
                                   curve: Curves.easeOutCubic,
                                 );
                               }),

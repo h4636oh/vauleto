@@ -242,7 +242,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
   void _toggleCardField(_LabeledField field) {
     if (_isCardField(field)) {
-      VauletMotion.selectionHaptic();
+      VauletoMotion.selectionHaptic();
       setState(() => _cardField = null);
       return;
     }
@@ -255,14 +255,14 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
         );
       return;
     }
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() => _cardField = label);
   }
 
   /// Fields and note are kept side by side; only the one showing is saved.
   void _setMode(_EntryContentMode mode) {
     if (mode == _mode) return;
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() {
       _mode = mode;
       if (mode == _EntryContentMode.multiFields && _fields.isEmpty) {
@@ -287,7 +287,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   };
 
   void _addLabeledField() {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() => _fields.add(_LabeledField()));
   }
 
@@ -460,7 +460,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     required bool useExpiry,
     bool replace = false,
   }) {
-    VauletMotion.lightHaptic();
+    VauletoMotion.lightHaptic();
     setState(() {
       _keepScannedFiles(result);
 
@@ -703,7 +703,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
 
     if (!mounted) return;
-    await VauletMotion.mediumHaptic();
+    await VauletoMotion.mediumHaptic();
     if (!mounted) return;
 
     if (widget.isEmbedded && widget.onSaveSuccess != null) {
@@ -716,7 +716,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   // ------------------------------------------------------------------ UI
 
   Future<void> _pickIconAndColour() async {
-    await VauletMotion.selectionHaptic();
+    await VauletoMotion.selectionHaptic();
     if (!mounted) return;
     await IconColourPicker.show(
       context,
@@ -732,7 +732,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   /// Camera / photos / PDF. While editing, fields read from the new file
   /// replace ones with the same label.
   Future<void> _showAddFileSheet() async {
-    await VauletMotion.selectionHaptic();
+    await VauletoMotion.selectionHaptic();
     if (!mounted) return;
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
@@ -789,7 +789,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final index = _fields.indexOf(field);
     final keyText = field.key.text;
     final valueText = field.value.text;
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() {
       _fields.remove(field);
       if (_fields.isEmpty) _fields.add(_LabeledField());
@@ -828,7 +828,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
   void _removeAttachment(VaultAttachment attachment) {
     final index = _attachments.indexOf(attachment);
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() => _attachments.remove(attachment));
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -918,7 +918,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
           IconButton(
             tooltip: _isFavorite ? 'Remove from favorites' : 'Add to favorites',
             icon: AnimatedSwitcher(
-              duration: VauletMotion.fast,
+              duration: VauletoMotion.fast,
               transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
               child: Icon(
                 _isFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
@@ -927,7 +927,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
               ),
             ),
             onPressed: () {
-              VauletMotion.selectionHaptic();
+              VauletoMotion.selectionHaptic();
               setState(() => _isFavorite = !_isFavorite);
             },
           ),
@@ -961,7 +961,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                           borderRadius: BorderRadius.circular(18),
                           onTap: _pickIconAndColour,
                           child: AnimatedContainer(
-                            duration: VauletMotion.normal,
+                            duration: VauletoMotion.normal,
                             curve: Curves.easeOutCubic,
                             width: 56,
                             height: 56,
@@ -974,7 +974,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                               children: [
                                 Center(
                                   child: AnimatedSwitcher(
-                                    duration: VauletMotion.normal,
+                                    duration: VauletoMotion.normal,
                                     switchInCurve: Curves.easeOutBack,
                                     transitionBuilder: (c, a) =>
                                         ScaleTransition(scale: a, child: c),
@@ -1117,7 +1117,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                   ),
                   const SizedBox(height: 12),
                   AnimatedSize(
-                    duration: VauletMotion.normal,
+                    duration: VauletoMotion.normal,
                     curve: Curves.easeOutCubic,
                     alignment: Alignment.topCenter,
                     child: isNote
@@ -1151,7 +1151,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                   title: const Text('Markdown'),
                                   value: _isMarkdown,
                                   onChanged: (v) {
-                                    VauletMotion.selectionHaptic();
+                                    VauletoMotion.selectionHaptic();
                                     setState(() => _isMarkdown = v);
                                   },
                                 ),
@@ -1280,7 +1280,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                     known: _knownTags,
                     onAdd: _addTags,
                     onRemove: (t) {
-                      VauletMotion.selectionHaptic();
+                      VauletoMotion.selectionHaptic();
                       setState(() => _tags.remove(t));
                     },
                   ),
@@ -1293,7 +1293,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
               ignoring: !_isScanning,
               child: AnimatedOpacity(
                 opacity: _isScanning ? 1 : 0,
-                duration: VauletMotion.fast,
+                duration: VauletoMotion.fast,
                 child: ColoredBox(
                   color: cs.surface.withValues(alpha: 0.75),
                   child: Center(
@@ -1364,7 +1364,7 @@ class _FieldCard extends StatelessWidget {
     );
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: VauletMotion.normal,
+      duration: VauletoMotion.normal,
       curve: Curves.easeOutCubic,
       builder: (context, t, child) => Opacity(
         opacity: t,
@@ -1413,7 +1413,7 @@ class _FieldCard extends StatelessWidget {
                     field.key.text.trim() == cardField &&
                     field.value.text.trim().isNotEmpty;
                 return AnimatedSwitcher(
-                  duration: VauletMotion.fast,
+                  duration: VauletoMotion.fast,
                   transitionBuilder: (c, a) =>
                       ScaleTransition(scale: a, child: c),
                   child: shown
@@ -1486,7 +1486,7 @@ class _AttachmentTile extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0.85, end: 1),
-      duration: VauletMotion.normal,
+      duration: VauletoMotion.normal,
       curve: Curves.easeOutBack,
       builder: (context, s, child) => Transform.scale(scale: s, child: child),
       child: SizedBox(
@@ -1715,7 +1715,7 @@ class _OrganizeIcon extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return AnimatedContainer(
-      duration: VauletMotion.fast,
+      duration: VauletoMotion.fast,
       width: 40,
       height: 40,
       decoration: BoxDecoration(
@@ -1832,7 +1832,7 @@ class _TagsCard extends StatelessWidget {
 
   void _commit() {
     if (input.text.trim().isEmpty) return;
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     onAdd(input.text);
     focusNode.requestFocus();
   }
@@ -1873,7 +1873,7 @@ class _TagsCard extends StatelessWidget {
           displayStringForOption: (o) => o.tag,
           optionsBuilder: _options,
           onSelected: (o) {
-            VauletMotion.selectionHaptic();
+            VauletoMotion.selectionHaptic();
             onAdd(o.tag);
             focusNode.requestFocus();
           },
@@ -1884,7 +1884,7 @@ class _TagsCard extends StatelessWidget {
             textCapitalization: TextCapitalization.sentences,
             onChanged: (v) {
               if (v.contains(',')) {
-                VauletMotion.selectionHaptic();
+                VauletoMotion.selectionHaptic();
                 onAdd(v);
               }
             },

@@ -1,12 +1,12 @@
 import 'package:flutter/material.dart';
 
-part 'vaulet_mark_geometry.dart';
+part 'vauleto_mark_geometry.dart';
 
 /// Brand mark: three 60° bands and a detached top-right corner forming a
 /// triangle around a small opening; cream fill with a coral outline
 /// (lighter on the corner), optically centred, with no tile behind it. Geometry is shared with
-/// android/app/src/main/res/drawable/ic_vaulet_wallet_fg.xml.
-class VauletAppIcon extends StatelessWidget {
+/// android/app/src/main/res/drawable/ic_vauleto_wallet_fg.xml.
+class VauletoAppIcon extends StatelessWidget {
   final double size;
 
   /// Overrides the outline colour; the fill becomes a light tint of it
@@ -20,7 +20,7 @@ class VauletAppIcon extends StatelessWidget {
   static const Color cream = Color(0xFFFCEDDA);
   static const Color night = Color(0xFF121212);
 
-  const VauletAppIcon({
+  const VauletoAppIcon({
     super.key,
     this.size = 24.0,
     this.color,
@@ -34,7 +34,7 @@ class VauletAppIcon extends StatelessWidget {
       width: size,
       height: size,
       child: CustomPaint(
-        painter: _VauletMarkPainter(
+        painter: _VauletoMarkPainter(
           line: line,
           fill: color == null ? cream : line.withValues(alpha: 0.35),
           tile: tile,
@@ -44,19 +44,19 @@ class VauletAppIcon extends StatelessWidget {
   }
 }
 
-class _VauletMarkPainter extends CustomPainter {
+class _VauletoMarkPainter extends CustomPainter {
   final Color line;
   final Color fill;
   final bool tile;
 
-  _VauletMarkPainter({required this.line, required this.fill, required this.tile});
+  _VauletoMarkPainter({required this.line, required this.fill, required this.tile});
 
   @override
   void paint(Canvas canvas, Size size) {
     if (tile) {
       canvas.drawRRect(
         RRect.fromRectAndRadius(Offset.zero & size, Radius.circular(size.width * 0.22)),
-        Paint()..color = VauletAppIcon.night,
+        Paint()..color = VauletoAppIcon.night,
       );
     }
 
@@ -85,6 +85,6 @@ class _VauletMarkPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_VauletMarkPainter old) =>
+  bool shouldRepaint(_VauletoMarkPainter old) =>
       old.line != line || old.fill != fill || old.tile != tile;
 }

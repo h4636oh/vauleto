@@ -8,7 +8,7 @@ import '../services/app_settings.dart';
 import '../theme/app_theme.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/brand_icons.dart';
-import '../widgets/vaulet_app_icon.dart';
+import '../widgets/vauleto_app_icon.dart';
 import '../widgets/motion.dart';
 import 'onboarding_guide_screen.dart';
 import 'backup_screen.dart';
@@ -75,7 +75,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _pickScanScripts(BuildContext context) async {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     final chosen = Set.of(_scanScripts ?? await AppSettings.getScanScripts());
     if (!context.mounted) return;
     await showModalBottomSheet<void>(
@@ -120,7 +120,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   }
 
   Future<void> _pickTheme(BuildContext context) async {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     await showModalBottomSheet<void>(
       context: context,
       showDragHandle: true,
@@ -167,7 +167,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       body: ListView(
         children: [
           const SizedBox(height: 28),
-          const Center(child: VauletAppIcon(size: 72)),
+          const Center(child: VauletoAppIcon(size: 72)),
           const SizedBox(height: 20),
           Divider(height: 1, color: colorScheme.outlineVariant.withValues(alpha: 0.45)),
 
@@ -208,8 +208,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             icon: LucideIcons.database,
             title: 'Backup and restore',
             onTap: () {
-              VauletMotion.selectionHaptic();
-              VauletMotion.push(context, const BackupScreen());
+              VauletoMotion.selectionHaptic();
+              VauletoMotion.push(context, const BackupScreen());
             },
           ),
           _SettingsNavRow(
@@ -301,7 +301,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              const VauletAppIcon(size: 56),
+              const VauletoAppIcon(size: 56),
               const SizedBox(height: 16),
               Text(
                 'Vauleto',
@@ -537,7 +537,7 @@ class _SettingsWidgetRow extends StatelessWidget {
         onTap: onTap == null
             ? null
             : () {
-                VauletMotion.selectionHaptic();
+                VauletoMotion.selectionHaptic();
                 onTap!();
               },
       ),
@@ -602,7 +602,7 @@ class _ThemePickerSheet extends ConsumerWidget {
                   ],
                   selected: {settings.mode},
                   onSelectionChanged: (s) {
-                    VauletMotion.selectionHaptic();
+                    VauletoMotion.selectionHaptic();
                     controller.setMode(s.first);
                   },
                 ),
@@ -624,7 +624,7 @@ class _ThemePickerSheet extends ConsumerWidget {
                           : AppTheme.scheme(id, brightness),
                       selected: id == settings.themeId,
                       onTap: () {
-                        VauletMotion.selectionHaptic();
+                        VauletoMotion.selectionHaptic();
                         controller.setTheme(id);
                       },
                     ),
@@ -655,7 +655,7 @@ class _ThemeSwatch extends StatelessWidget {
           child: GestureDetector(
             onTap: onTap,
             child: AnimatedContainer(
-              duration: VauletMotion.fast,
+              duration: VauletoMotion.fast,
               decoration: BoxDecoration(
                 color: scheme.surface,
                 borderRadius: BorderRadius.circular(18),

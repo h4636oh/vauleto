@@ -19,7 +19,7 @@ class ShareEntrySheet extends StatefulWidget {
       if (!ok) messenger.showSnackBar(const SnackBar(content: Text('Share failed')));
       return;
     }
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     final picked = await showModalBottomSheet<(bool, Set<String>)>(
       context: context,
       showDragHandle: true,
@@ -44,7 +44,7 @@ class _ShareEntrySheetState extends State<ShareEntrySheet> {
   int get _count => (_text ? 1 : 0) + _selected.length;
 
   void _toggleAll() {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() {
       final select = !_all;
       _text = select;

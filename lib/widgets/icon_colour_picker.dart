@@ -79,7 +79,7 @@ class _IconColourPickerState extends State<IconColourPicker> {
   void _emit() => widget.onChanged(_icon, _hex);
 
   void _setIcon(String name) {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() => _icon = name);
     _emit();
   }
@@ -120,7 +120,7 @@ class _IconColourPickerState extends State<IconColourPicker> {
       children: [
         Center(
           child: AnimatedContainer(
-            duration: VauletMotion.normal,
+            duration: VauletoMotion.normal,
             curve: Curves.easeOutCubic,
             width: 72,
             height: 72,
@@ -129,7 +129,7 @@ class _IconColourPickerState extends State<IconColourPicker> {
               borderRadius: BorderRadius.circular(22),
             ),
             child: AnimatedSwitcher(
-              duration: VauletMotion.normal,
+              duration: VauletoMotion.normal,
               switchInCurve: Curves.easeOutBack,
               transitionBuilder: (c, a) => ScaleTransition(scale: a, child: c),
               child: Icon(entryIconData(_icon), key: ValueKey(_icon), color: accent, size: 34),
@@ -154,7 +154,7 @@ class _IconColourPickerState extends State<IconColourPicker> {
                 color: parseAccentColor(hex)!,
                 selected: _hex?.toUpperCase() == hex,
                 onTap: () {
-                  VauletMotion.selectionHaptic();
+                  VauletoMotion.selectionHaptic();
                   _setHex(hex);
                 },
               ),
@@ -171,7 +171,7 @@ class _IconColourPickerState extends State<IconColourPicker> {
               selected: isCustom || _customOpen,
               tooltip: 'Custom colour',
               onTap: () {
-                VauletMotion.selectionHaptic();
+                VauletoMotion.selectionHaptic();
                 setState(() => _customOpen = !_customOpen);
               },
               child: const Icon(Icons.tune_rounded, size: 14, color: Colors.white),
@@ -179,7 +179,7 @@ class _IconColourPickerState extends State<IconColourPicker> {
           ],
         ),
         AnimatedSize(
-          duration: VauletMotion.normal,
+          duration: VauletoMotion.normal,
           curve: Curves.easeOutCubic,
           alignment: Alignment.topCenter,
           child: !_customOpen
@@ -279,7 +279,7 @@ class _IconCell extends StatelessWidget {
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
     return AnimatedContainer(
-      duration: VauletMotion.fast,
+      duration: VauletoMotion.fast,
       curve: Curves.easeOutCubic,
       decoration: BoxDecoration(
         color: selected ? color.withValues(alpha: 0.18) : cs.surfaceContainerHigh,
@@ -317,7 +317,7 @@ class _Dot extends StatelessWidget {
     final dot = GestureDetector(
       onTap: onTap,
       child: AnimatedContainer(
-        duration: VauletMotion.fast,
+        duration: VauletoMotion.fast,
         curve: Curves.easeOutCubic,
         width: 38,
         height: 38,

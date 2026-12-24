@@ -92,7 +92,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     final stamp = DateTime.now().toIso8601String().replaceAll(':', '-');
     final ok = await ShareService.shareVaultFile(
       payload,
-      filename: 'vaulet-backup-$stamp.vault',
+      filename: 'vauleto-backup-$stamp.vault',
     );
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(

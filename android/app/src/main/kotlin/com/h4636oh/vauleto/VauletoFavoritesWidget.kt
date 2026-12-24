@@ -14,7 +14,7 @@ import org.json.JSONArray
  * Home-screen widget showing up to three favorite entry titles.
  * Data comes from SharedPreferences key [PREF_KEY] as a JSON array of `{id,title}`.
  */
-class VauletFavoritesWidget : AppWidgetProvider() {
+class VauletoFavoritesWidget : AppWidgetProvider() {
 
     override fun onUpdate(
         context: Context,
@@ -61,10 +61,10 @@ class VauletFavoritesWidget : AppWidgetProvider() {
         fun refreshAll(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val ids = manager.getAppWidgetIds(
-                ComponentName(context, VauletFavoritesWidget::class.java)
+                ComponentName(context, VauletoFavoritesWidget::class.java)
             )
             if (ids.isEmpty()) return
-            val provider = VauletFavoritesWidget()
+            val provider = VauletoFavoritesWidget()
             provider.onUpdate(context, manager, ids)
         }
 
@@ -116,7 +116,7 @@ class VauletFavoritesWidget : AppWidgetProvider() {
                 action = Intent.ACTION_VIEW
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(MainActivity.EXTRA_VAULET_ACTION, MainActivity.ACTION_OPEN)
+                putExtra(MainActivity.EXTRA_VAULETO_ACTION, MainActivity.ACTION_OPEN)
                 putExtra(MainActivity.EXTRA_ENTRY_ID, entryId)
             }
             val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE

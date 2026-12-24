@@ -18,7 +18,7 @@
             android:excludeFromRecents="true"
             android:noHistory="false"
             android:taskAffinity=""
-            android:theme="@style/VauletTranslucentTheme"
+            android:theme="@style/VauletoTranslucentTheme"
             android:windowSoftInputMode="adjustResize" />
         <activity
             android:name=".MainActivity"
@@ -77,7 +77,7 @@
         <service
             android:name=".VauletoTileService"
             android:label="Vauleto Copy"
-            android:icon="@drawable/ic_vaulet_wallet"
+            android:icon="@drawable/ic_vauleto_wallet"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">
             <intent-filter>
@@ -87,9 +87,9 @@
 
         <!-- Autofill service: document fields as Gboard suggestion chips -->
         <service
-            android:name=".VauletAutofillService"
+            android:name=".VauletoAutofillService"
             android:label="@string/autofill_service_label"
-            android:icon="@drawable/ic_vaulet_wallet"
+            android:icon="@drawable/ic_vauleto_wallet"
             android:permission="android.permission.BIND_AUTOFILL_SERVICE"
             android:exported="true">
             <intent-filter>
@@ -102,7 +102,7 @@
 
         <!-- Home screen favorites widget -->
         <receiver
-            android:name=".VauletFavoritesWidget"
+            android:name=".VauletoFavoritesWidget"
             android:label="Vauleto Favorites"
             android:exported="true">
             <intent-filter>

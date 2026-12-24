@@ -11,7 +11,7 @@ import '../widgets/motion.dart';
 import '../widgets/share_entry_sheet.dart';
 import '../widgets/swipe_actions.dart';
 import '../widgets/loading_indicator.dart';
-import '../widgets/vaulet_app_icon.dart';
+import '../widgets/vauleto_app_icon.dart';
 import 'credential_detail_screen.dart';
 import 'entry_editor_screen.dart';
 import 'onboarding_guide_screen.dart';
@@ -92,7 +92,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           .read(vaultProvider.notifier)
           .authenticateAndUnlockApp();
       if (!ok || !mounted) return;
-      VauletMotion.mediumHaptic();
+      VauletoMotion.mediumHaptic();
       OnboardingGuideScreen.showIfFirstLaunch(context);
       _checkIncomingSharedMedia();
       await _handleLaunchAction();
@@ -142,7 +142,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       return;
     }
 
-    VauletMotion.pushSheet(context, EntryEditorScreen(initialScan: result));
+    VauletoMotion.pushSheet(context, EntryEditorScreen(initialScan: result));
   }
 
   // ------------------------------------------------------------ navigation
@@ -156,7 +156,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   void _openEditor({bool startWithScan = false}) {
     _unfocusThen(() {
-      VauletMotion.pushSheet(
+      VauletoMotion.pushSheet(
         context,
         EntryEditorScreen(startWithScan: startWithScan),
       );
@@ -178,7 +178,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 
   void _openSettings() {
-    _unfocusThen(() => VauletMotion.push(context, const SettingsScreen()));
+    _unfocusThen(() => VauletoMotion.push(context, const SettingsScreen()));
   }
 
   void _clearSearch() {
@@ -190,7 +190,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   /// Auto scans a photo or PDF and fills the fields; Manual starts blank.
   Future<void> _showAddSheet() async {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
 
@@ -318,7 +318,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   void _editDocument(VaultEntry entry) {
     _unfocusThen(
-      () => VauletMotion.pushSheet(
+      () => VauletoMotion.pushSheet(
         context,
         EntryEditorScreen(existingEntry: entry),
       ),
@@ -327,7 +327,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   /// Long-press: every action for a document in one place.
   Future<void> _showDocumentActions(VaultEntry entry) async {
-    VauletMotion.mediumHaptic();
+    VauletoMotion.mediumHaptic();
     final notifier = ref.read(vaultProvider.notifier);
     final selected = await showModalBottomSheet<String>(
       context: context,
@@ -478,7 +478,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                     children: [
                       const Icon(LucideIcons.plus),
                       AnimatedSize(
-                        duration: VauletMotion.normal,
+                        duration: VauletoMotion.normal,
                         curve: Curves.easeOutCubic,
                         child: _fabExtended
                             ? const Padding(
@@ -493,7 +493,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               : null,
         ),
         AnimatedSwitcher(
-          duration: VauletMotion.slow,
+          duration: VauletoMotion.slow,
           switchInCurve: Curves.easeOutCubic,
           switchOutCurve: Curves.easeInCubic,
           transitionBuilder: (child, animation) => FadeTransition(
@@ -526,7 +526,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           padding: const EdgeInsets.fromLTRB(20, 12, 8, 4),
           child: Row(
             children: [
-              const VauletAppIcon(size: 30),
+              const VauletoAppIcon(size: 30),
               const SizedBox(width: 10),
               Expanded(
                 child: Text(
@@ -646,7 +646,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       String? tag,
       bool expiring = false,
     }) async {
-      await VauletMotion.selectionHaptic();
+      await VauletoMotion.selectionHaptic();
       setState(() => _expiringOnly = expiring);
       await notifier.setFavoritesOnly(fav);
       await notifier.setSelectedTag(tag);
@@ -1004,7 +1004,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              const FloatingPulse(child: VauletAppIcon(size: 84)),
+              const FloatingPulse(child: VauletoAppIcon(size: 84)),
               const SizedBox(height: 24),
               StaggeredEntrance(
                 index: 0,
@@ -1030,7 +1030,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 child: SizedBox(
                   height: 52,
                   child: AnimatedSwitcher(
-                    duration: VauletMotion.normal,
+                    duration: VauletoMotion.normal,
                     switchInCurve: Curves.easeOutCubic,
                     switchOutCurve: Curves.easeInCubic,
                     transitionBuilder: (child, anim) => FadeTransition(
@@ -1043,14 +1043,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                     child: busy
                         ? const LoadingIndicator.small(
                             key: ValueKey('unlocking'),
-                            color: VauletAppIcon.coral,
+                            color: VauletoAppIcon.coral,
                           )
                         : FilledButton.icon(
                             key: const ValueKey('unlock'),
                             icon: const Icon(Icons.fingerprint_rounded),
                             label: const Text('Unlock'),
                             style: FilledButton.styleFrom(
-                              backgroundColor: VauletAppIcon.coral,
+                              backgroundColor: VauletoAppIcon.coral,
                               foregroundColor: Colors.white,
                               padding: const EdgeInsets.symmetric(
                                 horizontal: 28,
@@ -1061,7 +1061,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                               ),
                             ),
                             onPressed: () {
-                              VauletMotion.selectionHaptic();
+                              VauletoMotion.selectionHaptic();
                               _promptUnlock(manual: true);
                             },
                           ),

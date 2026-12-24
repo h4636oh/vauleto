@@ -32,7 +32,7 @@ import java.util.regex.Pattern
  * biometric / device-credential confirmation in [AutofillAuthActivity].
  */
 @RequiresApi(Build.VERSION_CODES.O)
-class VauletAutofillService : AutofillService() {
+class VauletoAutofillService : AutofillService() {
 
     override fun onFillRequest(
         request: FillRequest,
@@ -165,7 +165,7 @@ class VauletAutofillService : AutofillService() {
         )
         val content = InlineSuggestionUi.newContentBuilder(attribution)
             .setTitle(title)
-            .setStartIcon(Icon.createWithResource(this, R.drawable.ic_vaulet_wallet))
+            .setStartIcon(Icon.createWithResource(this, R.drawable.ic_vauleto_wallet))
             .setContentDescription("Vauleto: $title")
         if (!subtitle.isNullOrBlank() && !pinned) content.setSubtitle(subtitle)
         return InlinePresentation(content.build().slice, spec, pinned)

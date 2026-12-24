@@ -301,7 +301,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
   }
 
   void _tapLine(int k) {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() {
       final target = _target;
       if (target != null) {
@@ -339,7 +339,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
   }
 
   void _arm(_Pick p, _Aim aim) {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     FocusScope.of(context).unfocus();
     setState(() {
       if (identical(_target, p) && _aim == aim) {
@@ -352,12 +352,12 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
   }
 
   void _remove(_Pick p) {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() => _discard(p));
   }
 
   void _done() {
-    VauletMotion.lightHaptic();
+    VauletoMotion.lightHaptic();
     Navigator.of(context).pop([
       for (final p in _picks)
         if (p.value.text.trim().isNotEmpty)
@@ -412,7 +412,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                           )
                         : FilledButton.tonal(
                             onPressed: () {
-                              VauletMotion.selectionHaptic();
+                              VauletoMotion.selectionHaptic();
                               setState(() => _target = null);
                             },
                             child: const Text('Done'),
@@ -489,7 +489,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                       children: [
                         for (var i = 0; i < count; i++)
                           AnimatedContainer(
-                            duration: VauletMotion.fast,
+                            duration: VauletoMotion.fast,
                             margin: const EdgeInsets.symmetric(horizontal: 3),
                             width: i == _page ? 16 : 6,
                             height: 6,
@@ -700,7 +700,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                         );
                     return AnimatedOpacity(
                       key: ObjectKey(p),
-                      duration: VauletMotion.fast,
+                      duration: VauletoMotion.fast,
                       opacity: dimmed ? 0.45 : 1,
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -822,7 +822,7 @@ class _Box extends StatelessWidget {
       behavior: HitTestBehavior.opaque,
       onTap: onTap,
       child: AnimatedContainer(
-        duration: VauletMotion.fast,
+        duration: VauletoMotion.fast,
         decoration: BoxDecoration(
           color: c.withValues(alpha: on ? 0.35 : 0.08),
           border: Border.all(

@@ -93,7 +93,7 @@ class ShareService {
       try {
         final tempDir = await getTemporaryDirectory();
         final sanitizedTitle = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
-        final filename = sanitizedTitle.isEmpty ? 'vaulet_attachment' : sanitizedTitle;
+        final filename = sanitizedTitle.isEmpty ? 'vauleto_attachment' : sanitizedTitle;
         final files = <XFile>[];
         final created = <File>[];
 
@@ -130,7 +130,7 @@ class ShareService {
   }
 
   /// Shares a .vault archive file via the system share sheet.
-  static Future<bool> shareVaultFile(String archiveJson, {String filename = 'vaulet-backup.vault'}) async {
+  static Future<bool> shareVaultFile(String archiveJson, {String filename = 'vauleto-backup.vault'}) async {
     return AppLifecycleManager.runWithPickerIgnore(() async {
       try {
         final tempDir = await getTemporaryDirectory();

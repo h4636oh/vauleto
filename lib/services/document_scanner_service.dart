@@ -112,7 +112,7 @@ class DocumentScannerService {
     final bytes = await File(path).readAsBytes();
     final out = await compute(_prepare, (bytes, quarterTurns));
     final dir = await getTemporaryDirectory();
-    final file = File('${dir.path}/vaulet_page_${DateTime.now().microsecondsSinceEpoch}.jpg');
+    final file = File('${dir.path}/vauleto_page_${DateTime.now().microsecondsSinceEpoch}.jpg');
     await file.writeAsBytes(out.$1, flush: true);
     return PreparedPage(file.path, out.$2, out.$3);
   }
@@ -231,7 +231,7 @@ class DocumentScannerService {
     final reader = await _MultiScriptReader.open();
     try {
       for (var i = 0; i < pages.length; i++) {
-        final temp = File('${dir.path}/vaulet_ocr_${DateTime.now().microsecondsSinceEpoch}_$i.jpg');
+        final temp = File('${dir.path}/vauleto_ocr_${DateTime.now().microsecondsSinceEpoch}_$i.jpg');
         try {
           await temp.writeAsBytes(pages[i], flush: true);
           for (final (t, box) in await reader.read(temp.path)) {
@@ -377,7 +377,7 @@ class DocumentScannerService {
         // Run ML Kit OCR on shared images (write temp file for InputImage)
         try {
           final dir = await getTemporaryDirectory();
-          final temp = File('${dir.path}/vaulet_shared_${DateTime.now().millisecondsSinceEpoch}.jpg');
+          final temp = File('${dir.path}/vauleto_shared_${DateTime.now().millisecondsSinceEpoch}.jpg');
           await temp.writeAsBytes(bytes, flush: true);
           final reader = await _MultiScriptReader.open();
           for (final (text, box) in await reader.read(temp.path).whenComplete(reader.close)) {

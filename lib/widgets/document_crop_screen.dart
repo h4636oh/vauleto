@@ -85,13 +85,13 @@ class _DocumentCropScreenState extends State<DocumentCropScreen> {
   _PageState get _current => _pages[_index];
 
   void _rotate() {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     _current.turns = (_current.turns + 1) % 4;
     _prepare(_current);
   }
 
   void _toggleFull() {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     final p = _current;
     setState(() => p.quad = _isFull(p) && p.auto != null ? List.of(p.auto!) : p.full);
   }
@@ -105,7 +105,7 @@ class _DocumentCropScreenState extends State<DocumentCropScreen> {
   }
 
   void _removeCurrent() {
-    VauletMotion.selectionHaptic();
+    VauletoMotion.selectionHaptic();
     setState(() {
       final p = _pages.removeAt(_index);
       if (p.page != null) DocumentScannerService.deleteQuietly(p.page!.path);
@@ -130,7 +130,7 @@ class _DocumentCropScreenState extends State<DocumentCropScreen> {
       }
       return;
     }
-    VauletMotion.lightHaptic();
+    VauletoMotion.lightHaptic();
     if (mounted) Navigator.of(context).pop(out);
   }
 
@@ -202,7 +202,7 @@ class _DocumentCropScreenState extends State<DocumentCropScreen> {
                         return GestureDetector(
                           onTap: () => setState(() => _index = i),
                           child: AnimatedContainer(
-                            duration: VauletMotion.fast,
+                            duration: VauletoMotion.fast,
                             width: 48,
                             decoration: BoxDecoration(
                               borderRadius: BorderRadius.circular(8),

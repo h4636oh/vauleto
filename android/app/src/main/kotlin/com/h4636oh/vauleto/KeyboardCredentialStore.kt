@@ -38,6 +38,7 @@ import javax.crypto.spec.SecretKeySpec
  * (Object name kept for storage compatibility with earlier builds.)
  */
 object KeyboardCredentialStore {
+    // Old "vaulet" names below are stored on devices: renaming would lose data.
     private const val PREFS = "VauletKeyboardPrefs"
     private const val KEY_LEGACY_CREDS = "keyboard_credentials_encrypted"
     private const val KEY_LABELS = "autofill_labels"

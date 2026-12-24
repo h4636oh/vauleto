@@ -51,15 +51,15 @@ class MainActivity : FlutterFragmentActivity() {
         if (intent == null) return
 
         // App shortcuts / widget / tile "open" extras
-        val vauletAction = intent.getStringExtra(EXTRA_VAULET_ACTION)
-        if (!vauletAction.isNullOrEmpty()) {
+        val vauletoAction = intent.getStringExtra(EXTRA_VAULETO_ACTION)
+        if (!vauletoAction.isNullOrEmpty()) {
             val entryId = intent.getStringExtra(EXTRA_ENTRY_ID)
             pendingLaunchAction = buildMap {
-                put("action", vauletAction)
+                put("action", vauletoAction)
                 if (!entryId.isNullOrEmpty()) put("entryId", entryId)
             }
             // Consume so recreation / re-delivery doesn't replay forever
-            intent.removeExtra(EXTRA_VAULET_ACTION)
+            intent.removeExtra(EXTRA_VAULETO_ACTION)
             intent.removeExtra(EXTRA_ENTRY_ID)
         }
 
@@ -166,8 +166,8 @@ class MainActivity : FlutterFragmentActivity() {
                 }
                 "updateWidgetFavorites" -> {
                     val favoritesJson = call.argument<String>("favoritesJson") ?: "[]"
-                    VauletFavoritesWidget.saveFavoritesJson(this, favoritesJson)
-                    VauletFavoritesWidget.refreshAll(this)
+                    VauletoFavoritesWidget.saveFavoritesJson(this, favoritesJson)
+                    VauletoFavoritesWidget.refreshAll(this)
                     result.success(true)
                 }
                 "getInitialSharedMedia" -> {
@@ -279,7 +279,7 @@ class MainActivity : FlutterFragmentActivity() {
             fun shortcut(id: String, shortLabel: String, action: String, rank: Int): ShortcutInfo {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     this.action = Intent.ACTION_VIEW
-                    putExtra(EXTRA_VAULET_ACTION, action)
+                    putExtra(EXTRA_VAULETO_ACTION, action)
                     flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                         Intent.FLAG_ACTIVITY_SINGLE_TOP
                 }
@@ -334,7 +334,7 @@ class MainActivity : FlutterFragmentActivity() {
     }
 
     companion object {
-        const val EXTRA_VAULET_ACTION = "vaulet_action"
+        const val EXTRA_VAULETO_ACTION = "vauleto_action"
         const val EXTRA_ENTRY_ID = "entry_id"
         const val ACTION_NEW = "new"
         const val ACTION_SCAN = "scan"

@@ -100,7 +100,7 @@ class VauletoTileService : TileService() {
                 .setItems(actions) { dialog, which ->
                     when (which) {
                         0 -> copyToClipboard(item.label, item.value)
-                        1 -> openInVaulet(item)
+                        1 -> openInVauleto(item)
                     }
                     dialog.dismiss()
                 }
@@ -115,13 +115,13 @@ class VauletoTileService : TileService() {
         }
     }
 
-    private fun openInVaulet(item: PinnedItem) {
+    private fun openInVauleto(item: PinnedItem) {
         try {
             val intent = Intent(this, MainActivity::class.java).apply {
                 action = Intent.ACTION_VIEW
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or
                     Intent.FLAG_ACTIVITY_SINGLE_TOP
-                putExtra(MainActivity.EXTRA_VAULET_ACTION, MainActivity.ACTION_OPEN)
+                putExtra(MainActivity.EXTRA_VAULETO_ACTION, MainActivity.ACTION_OPEN)
                 val entryId = item.entryId
                 if (!entryId.isNullOrEmpty()) {
                     putExtra(MainActivity.EXTRA_ENTRY_ID, entryId)

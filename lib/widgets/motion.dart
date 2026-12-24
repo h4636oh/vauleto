@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 /// Shared page transitions, press feedback, and list entrance motion.
-class VauletMotion {
+class VauletoMotion {
   static const Duration fast = Duration(milliseconds: 220);
   static const Duration normal = Duration(milliseconds: 320);
   static const Duration slow = Duration(milliseconds: 480);
@@ -106,18 +106,18 @@ class _PressableScaleState extends State<PressableScale> {
           ? null
           : () {
               _setPressed(false);
-              VauletMotion.selectionHaptic();
+              VauletoMotion.selectionHaptic();
               widget.onTap?.call();
             },
       onLongPress: widget.onLongPress == null
           ? null
           : () {
-              VauletMotion.mediumHaptic();
+              VauletoMotion.mediumHaptic();
               widget.onLongPress?.call();
             },
       child: AnimatedScale(
         scale: _pressed ? widget.pressedScale : 1,
-        duration: VauletMotion.fast,
+        duration: VauletoMotion.fast,
         curve: Curves.easeOutCubic,
         child: widget.child,
       ),
@@ -143,7 +143,7 @@ class StaggeredEntrance extends StatelessWidget {
     final delayMs = (index.clamp(0, 12) * baseDelay.inMilliseconds);
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
-      duration: VauletMotion.normal + Duration(milliseconds: delayMs),
+      duration: VauletoMotion.normal + Duration(milliseconds: delayMs),
       curve: Curves.easeOutCubic,
       builder: (context, value, child) {
         return Opacity(
