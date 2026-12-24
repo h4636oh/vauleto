@@ -17,7 +17,6 @@ import javax.crypto.spec.GCMParameterSpec
  * Plaintext values never remain in SharedPreferences.
  */
 object SecurePinStore {
-    private const val PREFS = "KeyVaultPrefs"
     private const val KEY_ENCRYPTED_PINS = "pinned_targets_encrypted"
     private const val KEY_LEGACY_ARRAY = "pinned_targets_json"
     private const val KEY_LEGACY_SINGLE = "pinned_target_json"
@@ -26,19 +25,19 @@ object SecurePinStore {
     private const val GCM_TAG_BITS = 128
 
     fun setSessionUnlocked(context: Context, unlocked: Boolean) {
-        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        AppPrefs.get(context)
             .edit()
             .putBoolean(KEY_SESSION, unlocked)
             .apply()
     }
 
     fun isSessionUnlocked(context: Context): Boolean {
-        return context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        return AppPrefs.get(context)
             .getBoolean(KEY_SESSION, false)
     }
 
     fun savePinsJson(context: Context, jsonArray: String) {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.get(context)
         val encrypted = encrypt(jsonArray.toByteArray(Charsets.UTF_8))
         prefs.edit()
             .putString(KEY_ENCRYPTED_PINS, encrypted)
@@ -48,7 +47,7 @@ object SecurePinStore {
     }
 
     fun loadPinsJson(context: Context): String {
-        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val prefs = AppPrefs.get(context)
         val encrypted = prefs.getString(KEY_ENCRYPTED_PINS, null)
         if (!encrypted.isNullOrEmpty()) {
             return try {

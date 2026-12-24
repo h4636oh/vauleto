@@ -9,6 +9,8 @@ import '../providers/vault_provider.dart';
 import '../services/document_scanner_service.dart';
 import '../widgets/document_crop_screen.dart';
 import '../services/field_detector.dart';
+import '../services/document_pages.dart';
+import '../services/tag_matcher.dart';
 import '../security/native_bridge.dart';
 import '../widgets/image_text_picker.dart';
 import '../widgets/loading_indicator.dart';
@@ -26,7 +28,6 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   final bool isEmbedded;
   final VoidCallback? onSaveSuccess;
   final bool startWithScan;
-  final bool startFromClipboard;
 
   /// OCR result shared into the app; reviewed like a fresh scan.
   final ExtractedDocumentResult? initialScan;
@@ -37,7 +38,6 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
     this.isEmbedded = false,
     this.onSaveSuccess,
     this.startWithScan = false,
-    this.startFromClipboard = false,
     this.initialScan,
   });
 
@@ -82,26 +82,23 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
   bool get _isEditing => widget.existingEntry != null;
 
+  /// False while an existing entry's attachments are still being decrypted
+  /// after unlock; the form is shown once they are in.
+  bool _ready = true;
+
+  /// The document's files could not be decrypted this session. Saving then
+  /// leaves the stored files untouched instead of replacing them with none.
+  bool _filesUnavailable = false;
+
   @override
   void initState() {
     super.initState();
     final existing = widget.existingEntry;
-    if (existing != null) {
-      _titleController.text = existing.rootKey;
-      _attachments.addAll(existing.resolvedAttachments);
-      _isFavorite = existing.isFavorite;
-      _isMarkdown = existing.isMarkdown;
-      _cardField = existing.cardField;
-      _accentColor = existing.accentColor;
-      _iconName = existing.iconName;
-      _tags.addAll(existing.tags);
-      if (existing.expiresAt != null) {
-        _expiresAt = DateTime.fromMillisecondsSinceEpoch(existing.expiresAt!);
-      }
-      if (existing.remindAt != null) {
-        _remindAt = DateTime.fromMillisecondsSinceEpoch(existing.remindAt!);
-      }
-      _loadPayload(existing.payload);
+    if (existing != null && !existing.attachmentsLoaded) {
+      _ready = false;
+      _waitForAttachments(existing);
+    } else if (existing != null) {
+      _initFrom(existing);
     } else {
       // Documents are mostly label/value pairs; start there.
       _mode = _EntryContentMode.multiFields;
@@ -109,14 +106,53 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (!mounted) return;
-      if (widget.startFromClipboard) {
-        await _pasteFromClipboard();
-      } else if (widget.initialScan != null) {
+      if (widget.initialScan != null) {
         await _processScanResult(widget.initialScan!);
       } else if (widget.startWithScan && !_isEditing) {
         _showAddFileSheet();
       }
     });
+  }
+
+  /// Waits for the vault to finish loading attachments, then fills the form
+  /// from the up-to-date copy of [entry].
+  Future<void> _waitForAttachments(VaultEntry entry) async {
+    try {
+      await ref.read(vaultProvider.notifier).attachmentsReady;
+    } catch (_) {
+      // Fall through and edit what we have.
+    }
+    if (!mounted) return;
+    final fresh =
+        ref
+            .read(vaultProvider)
+            .entries
+            .where((e) => e.id == entry.id)
+            .firstOrNull ??
+        entry;
+    setState(() {
+      _initFrom(fresh);
+      _filesUnavailable = !fresh.attachmentsLoaded;
+      _ready = true;
+    });
+  }
+
+  void _initFrom(VaultEntry existing) {
+    _titleController.text = existing.rootKey;
+    _attachments.addAll(existing.resolvedAttachments);
+    _isFavorite = existing.isFavorite;
+    _isMarkdown = existing.isMarkdown;
+    _cardField = existing.cardField;
+    _accentColor = existing.accentColor;
+    _iconName = existing.iconName;
+    _tags.addAll(existing.tags);
+    if (existing.expiresAt != null) {
+      _expiresAt = DateTime.fromMillisecondsSinceEpoch(existing.expiresAt!);
+    }
+    if (existing.remindAt != null) {
+      _remindAt = DateTime.fromMillisecondsSinceEpoch(existing.remindAt!);
+    }
+    _loadPayload(existing.payload);
   }
 
   void _loadPayload(VaultNode node) {
@@ -170,7 +206,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final out = List.of(_tags);
     final known = _knownTags;
     for (final t in _tagInput.text.split(RegExp(r'[,#]+'))) {
-      final tag = _correctTag(t, known);
+      final tag = TagMatcher.correct(t, known);
       if (tag != null &&
           !out.any((x) => x.toLowerCase() == tag.toLowerCase())) {
         out.add(tag);
@@ -185,7 +221,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final known = _knownTags;
     setState(() {
       for (final t in text.split(RegExp(r'[,#]+'))) {
-        final tag = _correctTag(t, known);
+        final tag = TagMatcher.correct(t, known);
         if (tag != null &&
             !_tags.any((x) => x.toLowerCase() == tag.toLowerCase())) {
           _tags.add(tag);
@@ -253,33 +289,6 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
   void _addLabeledField() {
     VauletMotion.selectionHaptic();
     setState(() => _fields.add(_LabeledField()));
-  }
-
-  Future<void> _pasteFromClipboard() async {
-    final data = await Clipboard.getData(Clipboard.kTextPlain);
-    final text = data?.text?.trim();
-    if (text == null || text.isEmpty) {
-      if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(const SnackBar(content: Text('Clipboard is empty')));
-      }
-      return;
-    }
-    setState(() {
-      if (_titleController.text.trim().isEmpty) {
-        _titleController.text = 'Clipboard';
-      }
-      if (_mode == _EntryContentMode.simpleText) {
-        if (_contentController.text.trim().isEmpty) {
-          _contentController.text = text;
-        } else {
-          _contentController.text = '${_contentController.text.trim()}\n$text';
-        }
-      } else {
-        _fields.add(_LabeledField(keyText: 'Note', valueText: text));
-      }
-    });
   }
 
   InputDecoration _roundedDecoration({
@@ -650,26 +659,33 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       );
       await ref.read(vaultProvider.notifier).addEntry(newEntry);
     } else {
-      final updatedEntry = widget.existingEntry!.copyWith(
-        rootKey: rootKey,
-        payload: payload,
-        attachments: List.of(_attachments),
-        clearAttachments: _attachments.isEmpty,
-        tags: tags,
-        isFavorite: _isFavorite,
-        expiresAt: _expiresAt?.millisecondsSinceEpoch,
-        clearExpiresAt: _expiresAt == null,
-        remindAt: _remindAt?.millisecondsSinceEpoch,
-        clearRemindAt: _remindAt == null,
-        accentColor: _accentColor,
-        clearAccentColor: _accentColor == null,
-        iconName: _iconName,
-        clearIconName: _iconName == null,
-        isMarkdown: _isMarkdown && _mode == _EntryContentMode.simpleText,
-        cardField: _effectiveCardField,
-        clearCardField: _effectiveCardField == null,
-        updatedAt: now,
-      );
+      final base = widget.existingEntry!;
+      final updatedEntry =
+          (_filesUnavailable
+                  ? base.copyWith(attachmentsLoaded: false)
+                  : base.copyWith(
+                      attachments: List.of(_attachments),
+                      clearAttachments: _attachments.isEmpty,
+                    ))
+              .copyWith(
+                rootKey: rootKey,
+                payload: payload,
+                tags: tags,
+                isFavorite: _isFavorite,
+                expiresAt: _expiresAt?.millisecondsSinceEpoch,
+                clearExpiresAt: _expiresAt == null,
+                remindAt: _remindAt?.millisecondsSinceEpoch,
+                clearRemindAt: _remindAt == null,
+                accentColor: _accentColor,
+                clearAccentColor: _accentColor == null,
+                iconName: _iconName,
+                clearIconName: _iconName == null,
+                isMarkdown:
+                    _isMarkdown && _mode == _EntryContentMode.simpleText,
+                cardField: _effectiveCardField,
+                clearCardField: _effectiveCardField == null,
+                updatedAt: now,
+              );
       await ref.read(vaultProvider.notifier).updateEntry(updatedEntry);
     }
 
@@ -823,8 +839,49 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       );
   }
 
+  /// Photos open as one page; PDFs open on their drawn pages.
+  Future<void> _openAttachment(VaultAttachment a) async {
+    final title = _titleController.text.isEmpty
+        ? 'Attachment'
+        : _titleController.text;
+    if (!a.isPdf) {
+      MediaViewerDialog.show(context, imageBase64: a.dataBase64, title: title);
+      return;
+    }
+    List<DocPage> pages;
+    try {
+      pages = DocumentPages.cached(a) ?? await DocumentPages.forAttachment(a);
+    } catch (_) {
+      pages = const [];
+    }
+    if (!mounted) return;
+    if (pages.isEmpty) {
+      ScaffoldMessenger.of(context)
+        ..hideCurrentSnackBar()
+        ..showSnackBar(const SnackBar(content: Text("Couldn't open this PDF")));
+      return;
+    }
+    MediaViewerDialog.show(
+      context,
+      pages: [for (final p in pages) p.dataUri],
+      title: a.name ?? title,
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
+    if (!_ready) {
+      return Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Close',
+            icon: const Icon(Icons.close_rounded),
+            onPressed: () => Navigator.of(context).maybePop(),
+          ),
+        ),
+        body: const Center(child: LoadingIndicator()),
+      );
+    }
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
     final dateFmt = DateFormat.yMMMd();
@@ -974,41 +1031,55 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
                   // Photos & files
                   _sectionTitle(context, 'Photos & files'),
-                  SizedBox(
-                    height: 96,
-                    child: ListView(
-                      scrollDirection: Axis.horizontal,
-                      clipBehavior: Clip.none,
-                      children: [
-                        for (final a in _attachments)
-                          Padding(
-                            padding: const EdgeInsets.only(right: 10),
-                            child: _AttachmentTile(
-                              key: ValueKey(a.id),
-                              attachment: a,
-                              onRemove: () => _removeAttachment(a),
-                              onRescan: _isScanning
-                                  ? null
-                                  : () => _scan(
-                                      'attachment:${a.id}',
-                                      replace: true,
-                                    ),
-                              onOpen: () => MediaViewerDialog.show(
-                                context,
-                                imageBase64: a.dataBase64,
-                                title: _titleController.text.isEmpty
-                                    ? 'Attachment'
-                                    : _titleController.text,
-                              ),
+                  if (_filesUnavailable)
+                    Container(
+                      padding: const EdgeInsets.all(14),
+                      decoration: BoxDecoration(
+                        color: cs.errorContainer.withValues(alpha: 0.5),
+                        borderRadius: BorderRadius.circular(16),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.error_outline_rounded, color: cs.error),
+                          const SizedBox(width: 12),
+                          const Expanded(
+                            child: Text(
+                              "Files couldn't be opened. They stay saved as they are.",
                             ),
                           ),
-                        _AddTile(
-                          onTap: _showAddFileSheet,
-                          label: _attachments.isEmpty ? 'Scan or add' : 'Add',
-                        ),
-                      ],
+                        ],
+                      ),
+                    )
+                  else
+                    SizedBox(
+                      height: 96,
+                      child: ListView(
+                        scrollDirection: Axis.horizontal,
+                        clipBehavior: Clip.none,
+                        children: [
+                          for (final a in _attachments)
+                            Padding(
+                              padding: const EdgeInsets.only(right: 10),
+                              child: _AttachmentTile(
+                                key: ValueKey(a.id),
+                                attachment: a,
+                                onRemove: () => _removeAttachment(a),
+                                onRescan: _isScanning
+                                    ? null
+                                    : () => _scan(
+                                        'attachment:${a.id}',
+                                        replace: true,
+                                      ),
+                                onOpen: () => _openAttachment(a),
+                              ),
+                            ),
+                          _AddTile(
+                            onTap: _showAddFileSheet,
+                            label: _attachments.isEmpty ? 'Scan or add' : 'Add',
+                          ),
+                        ],
+                      ),
                     ),
-                  ),
 
                   // Details
                   _sectionTitle(context, 'Details'),
@@ -1414,30 +1485,9 @@ class _AttachmentTile extends StatelessWidget {
               child: ClipRRect(
                 borderRadius: BorderRadius.circular(16),
                 child: GestureDetector(
-                  onTap: attachment.isPdf ? null : onOpen,
+                  onTap: onOpen,
                   child: attachment.isPdf
-                      ? Container(
-                          color: cs.errorContainer,
-                          padding: const EdgeInsets.all(8),
-                          child: Column(
-                            mainAxisAlignment: MainAxisAlignment.center,
-                            children: [
-                              Icon(
-                                Icons.picture_as_pdf_rounded,
-                                color: cs.onErrorContainer,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                attachment.name ?? 'PDF',
-                                maxLines: 2,
-                                textAlign: TextAlign.center,
-                                overflow: TextOverflow.ellipsis,
-                                style: Theme.of(context).textTheme.labelSmall
-                                    ?.copyWith(color: cs.onErrorContainer),
-                              ),
-                            ],
-                          ),
-                        )
+                      ? _PdfThumb(attachment: attachment)
                       : AttachmentImage(attachment: attachment, height: 96),
                 ),
               ),
@@ -1462,8 +1512,114 @@ class _AttachmentTile extends StatelessWidget {
                 onTap: onRescan,
               ),
             ),
+            if (attachment.isPdf)
+              Positioned(
+                bottom: 6,
+                right: 6,
+                child: IgnorePointer(
+                  child: Container(
+                    padding: const EdgeInsets.all(3),
+                    decoration: BoxDecoration(
+                      color: cs.errorContainer,
+                      borderRadius: BorderRadius.circular(6),
+                    ),
+                    child: Icon(
+                      Icons.picture_as_pdf_rounded,
+                      size: 14,
+                      color: cs.onErrorContainer,
+                    ),
+                  ),
+                ),
+              ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+/// First page of a PDF attachment, with the plain PDF tile shown while it
+/// is drawn or when no page could be drawn.
+class _PdfThumb extends StatefulWidget {
+  final VaultAttachment attachment;
+  const _PdfThumb({required this.attachment});
+
+  @override
+  State<_PdfThumb> createState() => _PdfThumbState();
+}
+
+class _PdfThumbState extends State<_PdfThumb> {
+  Uint8List? _firstPage;
+
+  @override
+  void initState() {
+    super.initState();
+    _load();
+  }
+
+  @override
+  void didUpdateWidget(_PdfThumb old) {
+    super.didUpdateWidget(old);
+    if (old.attachment.id != widget.attachment.id ||
+        old.attachment.dataBase64.length !=
+            widget.attachment.dataBase64.length) {
+      _firstPage = null;
+      _load();
+    }
+  }
+
+  void _load() {
+    final a = widget.attachment;
+    final cached = DocumentPages.cached(a);
+    if (cached != null) {
+      _firstPage = cached.isEmpty ? null : cached.first.bytes;
+      return;
+    }
+    DocumentPages.forAttachment(a).then((pages) {
+      if (!mounted || widget.attachment.id != a.id || pages.isEmpty) return;
+      setState(() => _firstPage = pages.first.bytes);
+    }, onError: (_) {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final page = _firstPage;
+    if (page != null) {
+      return Container(
+        color: Colors.white,
+        child: Image.memory(
+          page,
+          fit: BoxFit.cover,
+          alignment: Alignment.topCenter,
+          cacheWidth: 288,
+          gaplessPlayback: true,
+          errorBuilder: (context, _, _) => _placeholder(context, cs),
+        ),
+      );
+    }
+    return _placeholder(context, cs);
+  }
+
+  Widget _placeholder(BuildContext context, ColorScheme cs) {
+    return Container(
+      color: cs.errorContainer,
+      padding: const EdgeInsets.all(8),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.center,
+        children: [
+          Icon(Icons.picture_as_pdf_rounded, color: cs.onErrorContainer),
+          const SizedBox(height: 4),
+          Text(
+            widget.attachment.name ?? 'PDF',
+            maxLines: 2,
+            textAlign: TextAlign.center,
+            overflow: TextOverflow.ellipsis,
+            style: Theme.of(
+              context,
+            ).textTheme.labelSmall?.copyWith(color: cs.onErrorContainer),
+          ),
+        ],
       ),
     );
   }
@@ -1612,51 +1768,6 @@ class _OrganizeTile extends StatelessWidget {
   }
 }
 
-/// Edit distance between [a] and [b] (insert/delete/substitute = 1).
-int _levenshtein(String a, String b) {
-  if (a == b) return 0;
-  if (a.isEmpty) return b.length;
-  if (b.isEmpty) return a.length;
-  var prev = List<int>.generate(b.length + 1, (i) => i);
-  for (var i = 0; i < a.length; i++) {
-    final cur = List<int>.filled(b.length + 1, 0)..[0] = i + 1;
-    for (var j = 0; j < b.length; j++) {
-      final cost = a.codeUnitAt(i) == b.codeUnitAt(j) ? 0 : 1;
-      final best = prev[j + 1] + 1 < cur[j] + 1 ? prev[j + 1] + 1 : cur[j] + 1;
-      cur[j + 1] = best < prev[j] + cost ? best : prev[j] + cost;
-    }
-    prev = cur;
-  }
-  return prev[b.length];
-}
-
-/// The existing tag [raw] most likely means: a case-insensitive match, or
-/// the closest near-typo (distance <= 1 up to 5 chars, <= 2 beyond).
-String? _closestTag(String raw, Iterable<String> known) {
-  final q = raw.trim().toLowerCase();
-  if (q.isEmpty) return null;
-  final limit = q.length <= 5 ? 1 : 2;
-  String? best;
-  var bestDist = limit + 1;
-  for (final t in known) {
-    final d = _levenshtein(q, t.toLowerCase());
-    if (d < bestDist) {
-      best = t;
-      bestDist = d;
-      if (d == 0) break;
-    }
-  }
-  return best;
-}
-
-/// [raw] trimmed, snapped to an existing tag's spelling when close enough;
-/// null when empty.
-String? _correctTag(String raw, Iterable<String> known) {
-  final tag = raw.trim();
-  if (tag.isEmpty) return null;
-  return _closestTag(tag, known) ?? tag;
-}
-
 class _TagOption {
   final String tag;
 
@@ -1693,25 +1804,11 @@ class _TagsCard extends StatelessWidget {
   Iterable<_TagOption> _options(TextEditingValue value) {
     final q = value.text.trim().toLowerCase();
     if (q.isEmpty) return const [];
-    final prefix = <String>[];
-    final contains = <String>[];
-    for (final t in suggestions) {
-      final l = t.toLowerCase();
-      if (l.startsWith(q)) {
-        prefix.add(t);
-      } else if (l.contains(q)) {
-        contains.add(t);
-      }
-    }
-    int byName(String a, String b) =>
-        a.toLowerCase().compareTo(b.toLowerCase());
-    prefix.sort(byName);
-    contains.sort(byName);
     final out = [
-      for (final t in [...prefix, ...contains]) _TagOption(t),
+      for (final t in TagMatcher.suggestions(q, suggestions)) _TagOption(t),
     ];
     // A misspelling with no plain match: offer the tag it will become.
-    final fix = _closestTag(q, suggestions);
+    final fix = TagMatcher.closest(q, suggestions);
     if (fix != null &&
         fix.toLowerCase() != q &&
         !out.any((o) => o.tag == fix)) {

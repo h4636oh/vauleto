@@ -27,20 +27,19 @@ class VauletFavoritesWidget : AppWidgetProvider() {
     }
 
     companion object {
-        const val PREFS = "KeyVaultPrefs"
         const val PREF_KEY = "widget_favorites_json"
 
         data class Favorite(val id: String, val title: String)
 
         fun saveFavoritesJson(context: Context, favoritesJson: String) {
-            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            AppPrefs.get(context)
                 .edit()
                 .putString(PREF_KEY, favoritesJson)
                 .apply()
         }
 
         fun loadFavorites(context: Context): List<Favorite> {
-            val raw = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val raw = AppPrefs.get(context)
                 .getString(PREF_KEY, "[]") ?: "[]"
             val list = mutableListOf<Favorite>()
             try {

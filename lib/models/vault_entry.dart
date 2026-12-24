@@ -75,6 +75,12 @@ class VaultEntry {
   final int createdAt;
   final int updatedAt;
 
+  /// Transient, never serialized: false while the vault is still decrypting
+  /// this entry's attachments in the background, in which case [attachments]
+  /// is empty only because it has not been read yet. Saving such an entry
+  /// leaves its stored attachments untouched.
+  final bool attachmentsLoaded;
+
   const VaultEntry({
     required this.id,
     required this.rootKey,
@@ -94,6 +100,7 @@ class VaultEntry {
     String? attachedImageBase64,
     required this.createdAt,
     required this.updatedAt,
+    this.attachmentsLoaded = true,
   })  : _legacyPinnedTileTarget = pinnedTileTarget,
         _legacyAttachedImageBase64 = attachedImageBase64;
 
@@ -166,7 +173,13 @@ class VaultEntry {
     bool clearCardField = false,
     int? createdAt,
     int? updatedAt,
+    bool? attachmentsLoaded,
   }) {
+    // Passing attachments explicitly means the caller knows the full list.
+    final attachmentsGiven = clearAttachments ||
+        clearAttachedImage ||
+        attachments != null ||
+        attachedImageBase64 != null;
     List<VaultAttachment> nextAttachments;
     if (clearAttachments || clearAttachedImage) {
       nextAttachments = const [];
@@ -203,6 +216,8 @@ class VaultEntry {
       cardField: clearCardField ? null : (cardField ?? this.cardField),
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
+      attachmentsLoaded:
+          attachmentsLoaded ?? (attachmentsGiven ? true : this.attachmentsLoaded),
     );
   }
 

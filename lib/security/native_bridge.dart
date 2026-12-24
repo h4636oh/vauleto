@@ -3,7 +3,7 @@ import 'package:flutter/services.dart';
 import '../models/vault_entry.dart';
 
 class NativeBridge {
-  static const MethodChannel _channel = MethodChannel('com.keyvault.app/native');
+  static const MethodChannel _channel = MethodChannel('com.h4636oh.vauleto/native');
 
   /// Copies text to Android clipboard with EXTRA_IS_SENSITIVE flag and 30-second auto-clear timer.
   static Future<void> copySensitiveText({

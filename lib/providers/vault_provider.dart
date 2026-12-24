@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -20,6 +21,11 @@ class VaultState {
   final String? selectedTag;
   final String? errorMessage;
 
+  /// False between unlock and the moment every entry's attachments have been
+  /// decrypted (entries then have `attachmentsLoaded == false`); true
+  /// otherwise, including while locked.
+  final bool attachmentsLoaded;
+
   const VaultState({
     required this.entries,
     this.isLoading = false,
@@ -30,6 +36,7 @@ class VaultState {
     this.favoritesOnly = false,
     this.selectedTag,
     this.errorMessage,
+    this.attachmentsLoaded = true,
   });
 
   VaultState copyWith({
@@ -44,6 +51,7 @@ class VaultState {
     bool clearSelectedTag = false,
     String? errorMessage,
     bool clearError = false,
+    bool? attachmentsLoaded,
   }) {
     return VaultState(
       entries: entries ?? this.entries,
@@ -55,6 +63,7 @@ class VaultState {
       favoritesOnly: favoritesOnly ?? this.favoritesOnly,
       selectedTag: clearSelectedTag ? null : (selectedTag ?? this.selectedTag),
       errorMessage: clearError ? null : (errorMessage ?? this.errorMessage),
+      attachmentsLoaded: attachmentsLoaded ?? this.attachmentsLoaded,
     );
   }
 
@@ -131,16 +140,107 @@ class VaultNotifier extends StateNotifier<VaultState> {
     await NativeBridge.updateWidgetFavorites(jsonEncode(favorites));
   }
 
+  // ---- Attachments: loaded lazily after the records (two-phase load) ----
+
+  /// Decrypted attachments by record id, for this unlock session. Entries
+  /// saved with known attachments overwrite their slot immediately, so a
+  /// background load that read older rows cannot win over them.
+  final Map<String, List<VaultAttachment>> _attachmentCache = {};
+
+  /// True once the background load finished: ids missing from the cache
+  /// then simply have no attachments.
+  bool _attachmentCacheComplete = false;
+
+  Future<void>? _attachmentLoad;
+  Completer<void>? _attachmentsWaiter;
+
+  /// Completes when this session's attachments are decrypted (immediately if
+  /// they already are, or once the vault locks). Afterwards, re-read entries
+  /// from [VaultState.entries]; an entry may still have
+  /// `attachmentsLoaded == false` if decrypting them failed.
+  Future<void> get attachmentsReady => _attachmentsWaiter?.future ?? Future<void>.value();
+
+  void _releaseAttachmentWaiters() {
+    final waiter = _attachmentsWaiter;
+    _attachmentsWaiter = null;
+    if (waiter != null && !waiter.isCompleted) waiter.complete();
+  }
+
+  /// [entry] with attachments from the cache filled in, if they are known.
+  VaultEntry _withCachedAttachments(VaultEntry entry) {
+    if (entry.attachmentsLoaded) return entry;
+    final cached = _attachmentCache[entry.id];
+    if (cached != null) return entry.copyWith(attachments: cached);
+    if (_attachmentCacheComplete) return entry.copyWith(attachments: const []);
+    return entry;
+  }
+
+  /// Records what was just saved, so reloads do not need to decrypt it again.
+  void _rememberAttachments(VaultEntry entry) {
+    if (entry.attachmentsLoaded) {
+      _attachmentCache[entry.id] = entry.resolvedAttachments;
+    }
+  }
+
+  void _startAttachmentLoad(int session) {
+    if (_attachmentLoad != null) return; // already running for this session
+    _attachmentsWaiter ??= Completer<void>();
+    _attachmentLoad = () async {
+      try {
+        final all = await VaultDatabase.getAllAttachments();
+        if (session != _lockCount) return; // locked meanwhile: discard
+        all.forEach((id, list) => _attachmentCache.putIfAbsent(id, () => list));
+        _attachmentCacheComplete = true;
+        state = state.copyWith(
+          entries: state.entries.map(_withCachedAttachments).toList(),
+          attachmentsLoaded: true,
+        );
+      } catch (e) {
+        if (session == _lockCount) {
+          state = state.copyWith(errorMessage: 'Failed to load attachments: $e');
+        }
+      } finally {
+        if (session == _lockCount) {
+          _attachmentLoad = null;
+          _releaseAttachmentWaiters();
+        }
+      }
+    }();
+  }
+
+  /// Phase 1 decrypts the records only and shows them; phase 2 decrypts the
+  /// attachments in the background and fills them in (see [attachmentsReady]).
   Future<void> loadVault() async {
-    state = state.copyWith(isLoading: true, clearError: true);
+    final session = _lockCount;
+    if (!_attachmentCacheComplete) _attachmentsWaiter ??= Completer<void>();
+    state = state.copyWith(
+      isLoading: true,
+      clearError: true,
+      attachmentsLoaded: _attachmentCacheComplete,
+    );
     try {
-      final list = await VaultDatabase.getAllEntries();
-      state = state.copyWith(entries: list, isLoading: false);
+      final records = await VaultDatabase.getAllEntries(withAttachments: false);
+      if (session != _lockCount) {
+        state = state.copyWith(isLoading: false);
+        return;
+      }
+      final list = records.map(_withCachedAttachments).toList();
+      state = state.copyWith(
+        entries: list,
+        isLoading: false,
+        attachmentsLoaded: _attachmentCacheComplete,
+      );
+      if (!_attachmentCacheComplete) _startAttachmentLoad(session);
+
+      // None of these need attachments.
       await NativeBridge.updateAllPinnedTargets(list);
       await NativeBridge.syncKeyboardCredentials(list);
       await NativeBridge.syncReminders(list);
       await _syncWidgetFavorites(list);
     } catch (e) {
+      if (session == _lockCount && _attachmentLoad == null) {
+        _releaseAttachmentWaiters();
+      }
       state = state.copyWith(
         isLoading: false,
         errorMessage: 'Failed to load vault records: $e',
@@ -174,6 +274,10 @@ class VaultNotifier extends StateNotifier<VaultState> {
 
   Future<void> lockVault() async {
     _lockCount++;
+    _attachmentCache.clear();
+    _attachmentCacheComplete = false;
+    _attachmentLoad = null;
+    _releaseAttachmentWaiters();
     DocumentPages.clear();
     CryptoService.wipeInMemoryKey();
     await NativeBridge.setVaultSessionUnlocked(false);
@@ -182,6 +286,7 @@ class VaultNotifier extends StateNotifier<VaultState> {
       entries: const [],
       searchQuery: '',
       clearError: true,
+      attachmentsLoaded: true,
     );
   }
 
@@ -215,12 +320,20 @@ class VaultNotifier extends StateNotifier<VaultState> {
     }
   }
 
+  /// Swaps in [updated] for the entry with its id, keeping attachments known.
+  List<VaultEntry> _replaceEntry(VaultEntry updated) {
+    final next = _withCachedAttachments(updated);
+    return state.entries.map((e) => e.id == updated.id ? next : e).toList();
+  }
+
   Future<void> addEntry(VaultEntry entry) async {
+    _rememberAttachments(entry);
     await VaultDatabase.insertEntry(entry);
     await loadVault();
   }
 
   Future<void> updateEntry(VaultEntry entry) async {
+    _rememberAttachments(entry);
     await VaultDatabase.updateEntry(entry);
     await loadVault();
   }
@@ -230,8 +343,9 @@ class VaultNotifier extends StateNotifier<VaultState> {
       isFavorite: !entry.isFavorite,
       updatedAt: DateTime.now().millisecondsSinceEpoch,
     );
+    _rememberAttachments(updated);
     await VaultDatabase.updateEntry(updated);
-    final updatedEntries = state.entries.map((e) => e.id == entry.id ? updated : e).toList();
+    final updatedEntries = _replaceEntry(updated);
     state = state.copyWith(entries: updatedEntries);
     await _syncWidgetFavorites(updatedEntries);
   }
@@ -245,12 +359,21 @@ class VaultNotifier extends StateNotifier<VaultState> {
         break;
       }
     }
+    // Undo re-inserts the removed entry, so it must carry its attachments.
+    if (removed != null && !removed.attachmentsLoaded) {
+      final cached = _attachmentCache[id];
+      removed = removed.copyWith(
+        attachments: cached ?? await VaultDatabase.getAttachments(id),
+      );
+    }
     await VaultDatabase.deleteEntry(id);
+    _attachmentCache.remove(id);
     await loadVault();
     return removed;
   }
 
   Future<void> undoDelete(VaultEntry entry) async {
+    _rememberAttachments(entry);
     await VaultDatabase.insertEntry(entry);
     await loadVault();
   }
@@ -264,9 +387,10 @@ class VaultNotifier extends StateNotifier<VaultState> {
     }
 
     final updatedEntry = entry.copyWith(pinnedTileTargets: currentTargets);
+    _rememberAttachments(updatedEntry);
     await VaultDatabase.updateEntry(updatedEntry);
 
-    final updatedEntries = state.entries.map((e) => e.id == entry.id ? updatedEntry : e).toList();
+    final updatedEntries = _replaceEntry(updatedEntry);
     state = state.copyWith(entries: updatedEntries);
 
     await NativeBridge.updateAllPinnedTargets(updatedEntries);
@@ -281,9 +405,10 @@ class VaultNotifier extends StateNotifier<VaultState> {
       pinnedTileTargets: currentTargets,
       clearPinnedTarget: currentTargets.isEmpty,
     );
+    _rememberAttachments(updatedEntry);
     await VaultDatabase.updateEntry(updatedEntry);
 
-    final updatedEntries = state.entries.map((e) => e.id == entry.id ? updatedEntry : e).toList();
+    final updatedEntries = _replaceEntry(updatedEntry);
     state = state.copyWith(entries: updatedEntries);
 
     await NativeBridge.updateAllPinnedTargets(updatedEntries);
@@ -292,9 +417,10 @@ class VaultNotifier extends StateNotifier<VaultState> {
   Future<void> unpinQuickTile(String entryId) async {
     final entry = state.entries.firstWhere((e) => e.id == entryId);
     final updatedEntry = entry.copyWith(clearPinnedTarget: true);
+    _rememberAttachments(updatedEntry);
     await VaultDatabase.updateEntry(updatedEntry);
 
-    final updatedEntries = state.entries.map((e) => e.id == entryId ? updatedEntry : e).toList();
+    final updatedEntries = _replaceEntry(updatedEntry);
     state = state.copyWith(entries: updatedEntries);
 
     await NativeBridge.updateAllPinnedTargets(updatedEntries);

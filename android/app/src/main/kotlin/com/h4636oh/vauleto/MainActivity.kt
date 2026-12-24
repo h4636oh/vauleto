@@ -25,7 +25,7 @@ import java.io.File
 import java.io.InputStream
 
 class MainActivity : FlutterFragmentActivity() {
-    private val CHANNEL = "com.keyvault.app/native"
+    private val CHANNEL = "com.h4636oh.vauleto/native"
     private var sharedMediaData: Map<String, Any>? = null
     private var pendingLaunchAction: Map<String, Any?>? = null
 

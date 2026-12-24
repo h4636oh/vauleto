@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:isolate';
 import 'dart:math';
 import 'package:cryptography/cryptography.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class CryptoService {
@@ -13,6 +14,10 @@ class CryptoService {
   );
 
   static SecretKey? _cachedKey;
+
+  /// Unit tests have no secure storage: hand the key in directly.
+  @visibleForTesting
+  static void debugSetKey(List<int> keyBytes) => _cachedKey = SecretKey(keyBytes);
 
   /// Initializes or retrieves the hardware-backed database master encryption key.
   static Future<SecretKey> _getDatabaseMasterKey() async {

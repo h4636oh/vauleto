@@ -4,6 +4,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import '../database/vault_database.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
@@ -48,7 +49,17 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
 
     setState(() => _isProcessing = true);
     try {
-      final entries = ref.read(vaultProvider).entries;
+      // Attachments decrypt in the background after unlock; a backup must
+      // contain them, so wait (and read any still missing straight from disk).
+      await ref.read(vaultProvider.notifier).attachmentsReady;
+      final entries = <VaultEntry>[];
+      for (final e in ref.read(vaultProvider).entries) {
+        entries.add(
+          e.attachmentsLoaded
+              ? e
+              : e.copyWith(attachments: await VaultDatabase.getAttachments(e.id)),
+        );
+      }
       final jsonList = entries.map((e) => e.toJson()).toList();
       final rawJson = jsonEncode(jsonList);
 

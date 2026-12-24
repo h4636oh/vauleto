@@ -1,6 +1,6 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:keyvault/models/vault_node.dart';
-import 'package:keyvault/models/vault_entry.dart';
+import 'package:vauleto/models/vault_node.dart';
+import 'package:vauleto/models/vault_entry.dart';
 
 void main() {
   group('VaultNode Depth & Schema Validation', () {

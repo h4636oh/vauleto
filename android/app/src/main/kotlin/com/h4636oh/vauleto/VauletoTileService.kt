@@ -17,7 +17,7 @@ import org.json.JSONArray
 
 data class PinnedItem(val label: String, val value: String, val entryId: String? = null)
 
-class KeyVaultTileService : TileService() {
+class VauletoTileService : TileService() {
 
     override fun onStartListening() {
         super.onStartListening()

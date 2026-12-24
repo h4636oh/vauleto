@@ -35,7 +35,14 @@ class VaultPalette {
 
   bool get _dark => brightness == Brightness.dark;
 
-  Color _on(Color c) => c.computeLuminance() > 0.4 ? const Color(0xFF111111) : Colors.white;
+  /// Near-black or white, whichever reads better on [c].
+  Color _on(Color c) {
+    const dark = Color(0xFF111111);
+    final l = c.computeLuminance();
+    final onDark = (l + 0.05) / (dark.computeLuminance() + 0.05);
+    final onWhite = 1.05 / (l + 0.05);
+    return onDark >= onWhite ? dark : Colors.white;
+  }
 
   Color _container(Color c) => Color.alphaBlend(c.withValues(alpha: _dark ? 0.24 : 0.16), background);
 
@@ -186,7 +193,7 @@ class VaultThemes {
       'Tokyo Night',
       light: VaultPalette(
         brightness: _l,
-        background: Color(0xFFE1E2E7), dim: Color(0xFFD0D5E3), card: Color(0xFFD5D6DB),
+        background: Color(0xFFE1E2E7), dim: Color(0xFFD0D5E3), card: Color(0xFFECEDF1),
         high: Color(0xFFC4C8DA), highest: Color(0xFFB7BCD1),
         text: Color(0xFF3760BF), muted: Color(0xFF6172B0), outline: Color(0xFF848CB5),
         primary: Color(0xFF2E7DE9), secondary: Color(0xFF9854F1), tertiary: Color(0xFF007197),

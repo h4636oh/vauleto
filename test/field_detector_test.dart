@@ -1,5 +1,5 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:keyvault/services/field_detector.dart';
+import 'package:vauleto/services/field_detector.dart';
 
 DetectedField? _first(DetectionResult r, FieldKind k) => r.fields.where((f) => f.kind == k).firstOrNull;
 
