@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:convert';
 
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/vault_entry.dart';
@@ -131,15 +130,6 @@ class VaultNotifier extends StateNotifier<VaultState> {
     );
   }
 
-  Future<void> _syncWidgetFavorites(List<VaultEntry> entries) async {
-    final favorites = entries
-        .where((e) => e.isFavorite)
-        .take(3)
-        .map((e) => {'id': e.id, 'title': e.rootKey})
-        .toList();
-    await NativeBridge.updateWidgetFavorites(jsonEncode(favorites));
-  }
-
   // ---- Attachments: loaded lazily after the records (two-phase load) ----
 
   /// Decrypted attachments by record id, for this unlock session. Entries
@@ -232,11 +222,8 @@ class VaultNotifier extends StateNotifier<VaultState> {
       );
       if (!_attachmentCacheComplete) _startAttachmentLoad(session);
 
-      // None of these need attachments.
-      await NativeBridge.updateAllPinnedTargets(list);
-      await NativeBridge.syncKeyboardCredentials(list);
+      // Doesn't need attachments.
       await NativeBridge.syncReminders(list);
-      await _syncWidgetFavorites(list);
     } catch (e) {
       if (session == _lockCount && _attachmentLoad == null) {
         _releaseAttachmentWaiters();
@@ -258,7 +245,6 @@ class VaultNotifier extends StateNotifier<VaultState> {
       // Decrypt behind the lock screen, then reveal the finished list in one
       // transition instead of fading to a spinner.
       final session = _lockCount;
-      await NativeBridge.setVaultSessionUnlocked(true);
       await loadVault();
       if (session != _lockCount) {
         state = state.copyWith(entries: const []); // locked again meanwhile
@@ -280,7 +266,6 @@ class VaultNotifier extends StateNotifier<VaultState> {
     _releaseAttachmentWaiters();
     DocumentPages.clear();
     CryptoService.wipeInMemoryKey();
-    await NativeBridge.setVaultSessionUnlocked(false);
     state = state.copyWith(
       isAppUnlocked: false,
       entries: const [],
@@ -347,7 +332,6 @@ class VaultNotifier extends StateNotifier<VaultState> {
     await VaultDatabase.updateEntry(updated);
     final updatedEntries = _replaceEntry(updated);
     state = state.copyWith(entries: updatedEntries);
-    await _syncWidgetFavorites(updatedEntries);
   }
 
   /// Soft-delete for undo: removes from DB but returns the entry so UI can restore.
@@ -376,68 +360,6 @@ class VaultNotifier extends StateNotifier<VaultState> {
     _rememberAttachments(entry);
     await VaultDatabase.insertEntry(entry);
     await loadVault();
-  }
-
-  Future<void> pinToQuickTile(VaultEntry entry, PinnedTarget target) async {
-    final List<PinnedTarget> currentTargets = List.from(entry.pinnedTargets);
-    final exists = currentTargets.any((t) =>
-        t.path.join('/') == target.path.join('/') && t.listIndex == target.listIndex);
-    if (!exists) {
-      currentTargets.add(target);
-    }
-
-    final updatedEntry = entry.copyWith(pinnedTileTargets: currentTargets);
-    _rememberAttachments(updatedEntry);
-    await VaultDatabase.updateEntry(updatedEntry);
-
-    final updatedEntries = _replaceEntry(updatedEntry);
-    state = state.copyWith(entries: updatedEntries);
-
-    await NativeBridge.updateAllPinnedTargets(updatedEntries);
-  }
-
-  Future<void> unpinTarget(VaultEntry entry, PinnedTarget target) async {
-    final List<PinnedTarget> currentTargets = List.from(entry.pinnedTargets);
-    currentTargets.removeWhere((t) =>
-        t.path.join('/') == target.path.join('/') && t.listIndex == target.listIndex);
-
-    final updatedEntry = entry.copyWith(
-      pinnedTileTargets: currentTargets,
-      clearPinnedTarget: currentTargets.isEmpty,
-    );
-    _rememberAttachments(updatedEntry);
-    await VaultDatabase.updateEntry(updatedEntry);
-
-    final updatedEntries = _replaceEntry(updatedEntry);
-    state = state.copyWith(entries: updatedEntries);
-
-    await NativeBridge.updateAllPinnedTargets(updatedEntries);
-  }
-
-  Future<void> unpinQuickTile(String entryId) async {
-    final entry = state.entries.firstWhere((e) => e.id == entryId);
-    final updatedEntry = entry.copyWith(clearPinnedTarget: true);
-    _rememberAttachments(updatedEntry);
-    await VaultDatabase.updateEntry(updatedEntry);
-
-    final updatedEntries = _replaceEntry(updatedEntry);
-    state = state.copyWith(entries: updatedEntries);
-
-    await NativeBridge.updateAllPinnedTargets(updatedEntries);
-  }
-
-  /// Toggles pin state: if target is already pinned, unpins it; otherwise pins it.
-  Future<bool> togglePinQuickTile(VaultEntry entry, PinnedTarget target) async {
-    final isAlreadyPinned = entry.pinnedTargets.any((t) =>
-        t.path.join('/') == target.path.join('/') && t.listIndex == target.listIndex);
-
-    if (isAlreadyPinned) {
-      await unpinTarget(entry, target);
-      return false;
-    } else {
-      await pinToQuickTile(entry, target);
-      return true;
-    }
   }
 }
 

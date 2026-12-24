@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -6,11 +7,17 @@ import 'package:dynamic_color/dynamic_color.dart';
 import 'lifecycle/app_lifecycle_manager.dart';
 import 'providers/vault_provider.dart';
 import 'screens/vault_home_screen.dart';
+import 'services/temp_files.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
+  // Error messages can quote document text: keep them out of the system log
+  // in builds that ship.
+  if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
+  // Leftover decrypted copies from the last run.
+  TempFiles.wipe();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   runApp(
     const ProviderScope(

@@ -1,5 +1,0 @@
-<?xml version="1.0" encoding="utf-8"?>
-<resources>
-    <string name="widget_favorites_description">Shows up to three favorite vault entries</string>
-    <string name="autofill_service_label">Vauleto Autofill</string>
-</resources>

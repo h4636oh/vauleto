@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import '../security/crypto_service.dart';
+import '../services/temp_files.dart';
 import '../services/app_settings.dart';
 
 class AppLifecycleManager extends StatefulWidget {
@@ -66,6 +67,7 @@ class _AppLifecycleManagerState extends State<AppLifecycleManager> with WidgetsB
     void doLock() {
       CryptoService.wipeInMemoryKey();
       widget.onAppBackgrounded();
+      TempFiles.wipe(olderThan: const Duration(minutes: 5));
     }
 
     if (seconds <= 0) {

@@ -97,7 +97,7 @@ class VaultDatabase {
         id TEXT PRIMARY KEY,
         root_key TEXT NOT NULL,
         encrypted_payload TEXT NOT NULL,
-        pinned_target TEXT,
+        pinned_target TEXT, -- unused: Quick Settings tile was removed
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       )
@@ -269,7 +269,6 @@ class VaultDatabase {
   static Future<void> insertEntry(VaultEntry entry) async {
     final db = await instance;
     final encryptedPayload = await CryptoService.encryptString(jsonEncode(_packageMap(entry)));
-    final pinnedJson = _encodePinnedTargets(entry);
 
     await db.transaction((txn) async {
       await txn.insert(
@@ -278,7 +277,6 @@ class VaultDatabase {
           'id': entry.id,
           'root_key': entry.rootKey,
           'encrypted_payload': encryptedPayload,
-          'pinned_target': pinnedJson,
           'created_at': entry.createdAt,
           'updated_at': entry.updatedAt,
         },
@@ -293,7 +291,6 @@ class VaultDatabase {
   static Future<void> updateEntry(VaultEntry entry) async {
     final db = await instance;
     final encryptedPayload = await CryptoService.encryptString(jsonEncode(_packageMap(entry)));
-    final pinnedJson = _encodePinnedTargets(entry);
 
     await db.transaction((txn) async {
       final changed = await txn.update(
@@ -301,7 +298,6 @@ class VaultDatabase {
         {
           'root_key': entry.rootKey,
           'encrypted_payload': encryptedPayload,
-          'pinned_target': pinnedJson,
           'updated_at': entry.updatedAt,
         },
         where: 'id = ?',
@@ -309,28 +305,6 @@ class VaultDatabase {
       );
       if (changed > 0) await _syncAttachments(txn, entry);
     });
-  }
-
-  static String? _encodePinnedTargets(VaultEntry entry) {
-    final targets = entry.pinnedTargets;
-    if (targets.isEmpty) return null;
-    return jsonEncode(targets.map((t) => t.toJson()).toList());
-  }
-
-  static List<PinnedTarget> _decodePinnedTargets(dynamic raw) {
-    if (raw == null) return const [];
-    try {
-      final decoded = jsonDecode(raw as String);
-      if (decoded is List) {
-        return decoded
-            .map((e) => PinnedTarget.fromJson(e as Map<String, dynamic>))
-            .toList();
-      }
-      if (decoded is Map<String, dynamic>) {
-        return [PinnedTarget.fromJson(decoded)];
-      }
-    } catch (_) {}
-    return const [];
   }
 
   /// Largest piece of a cell read in one query (characters; the encrypted
@@ -378,7 +352,7 @@ class VaultDatabase {
   static Future<List<VaultEntry>> getAllEntries({bool withAttachments = true}) async {
     final db = await instance;
     final maps = await db.rawQuery('''
-      SELECT id, root_key, pinned_target, created_at, updated_at,
+      SELECT id, root_key, created_at, updated_at,
              length(encrypted_payload) AS payload_length,
              CASE WHEN length(encrypted_payload) <= $_sliceChars
                   THEN encrypted_payload END AS encrypted_payload
@@ -412,7 +386,6 @@ class VaultDatabase {
         final payloadMap = decoded.containsKey('payload')
             ? decoded['payload'] as Map<String, dynamic>
             : decoded;
-        final pinnedTargets = _decodePinnedTargets(map['pinned_target']);
 
         final entry = VaultEntry.fromJson({
           'id': map['id'],
@@ -426,8 +399,6 @@ class VaultDatabase {
           if (decoded['iconName'] != null) 'iconName': decoded['iconName'],
           'isMarkdown': decoded['isMarkdown'] ?? false,
           if (decoded['cardField'] != null) 'cardField': decoded['cardField'],
-          if (pinnedTargets.isNotEmpty)
-            'pinnedTileTargets': pinnedTargets.map((t) => t.toJson()).toList(),
           'createdAt': map['created_at'],
           'updatedAt': map['updated_at'],
         });

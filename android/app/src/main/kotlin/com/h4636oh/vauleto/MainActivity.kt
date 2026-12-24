@@ -34,6 +34,7 @@ class MainActivity : FlutterFragmentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         publishAppShortcuts()
         handleIncomingIntent(intent)
+        Thread { KeyboardCredentialStore.purgeRemovedFeatureData(applicationContext) }.start()
     }
 
     override fun onResume() {
@@ -50,7 +51,7 @@ class MainActivity : FlutterFragmentActivity() {
     private fun handleIncomingIntent(intent: Intent?) {
         if (intent == null) return
 
-        // App shortcuts / widget / tile "open" extras
+        // App shortcut and reminder-notification "open" extras
         val vauletoAction = intent.getStringExtra(EXTRA_VAULETO_ACTION)
         if (!vauletoAction.isNullOrEmpty()) {
             val entryId = intent.getStringExtra(EXTRA_ENTRY_ID)
@@ -113,6 +114,7 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        KeyGuard.register(flutterEngine.dartExecutor.binaryMessenger, this)
         publishAppShortcuts()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {
@@ -121,16 +123,6 @@ class MainActivity : FlutterFragmentActivity() {
                     val text = call.argument<String>("text") ?: ""
                     val timeoutSeconds = call.argument<Int>("timeoutSeconds") ?: 30
                     copyToClipboardSensitive(label, text, timeoutSeconds)
-                    result.success(true)
-                }
-                "updatePinnedTargets" -> {
-                    val targetsJson = call.argument<String>("targetsJson") ?: "[]"
-                    SecurePinStore.savePinsJson(this, targetsJson)
-                    result.success(true)
-                }
-                "syncKeyboardCredentials" -> {
-                    val credentialsJson = call.argument<String>("credentialsJson") ?: "[]"
-                    KeyboardCredentialStore.saveCredentialsJson(this, credentialsJson)
                     result.success(true)
                 }
                 "syncReminders" -> {
@@ -145,30 +137,10 @@ class MainActivity : FlutterFragmentActivity() {
                     }
                     result.success(ReminderWorker.canNotify(this))
                 }
-                "isAutofillEnabled" -> {
-                    result.success(isAutofillEnabled())
-                }
-                "openAutofillSettings" -> {
-                    result.success(openAutofillSettings())
-                }
-                "setVaultSessionUnlocked" -> {
-                    val unlocked = call.argument<Boolean>("unlocked") ?: false
-                    SecurePinStore.setSessionUnlocked(this, unlocked)
-                    if (!unlocked && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                        AutofillAuthActivity.resetGrace()
-                    }
-                    result.success(true)
-                }
                 "getLaunchAction" -> {
                     val data = pendingLaunchAction
                     pendingLaunchAction = null
                     result.success(data)
-                }
-                "updateWidgetFavorites" -> {
-                    val favoritesJson = call.argument<String>("favoritesJson") ?: "[]"
-                    VauletoFavoritesWidget.saveFavoritesJson(this, favoritesJson)
-                    VauletoFavoritesWidget.refreshAll(this)
-                    result.success(true)
                 }
                 "getInitialSharedMedia" -> {
                     val data = sharedMediaData
@@ -238,34 +210,6 @@ class MainActivity : FlutterFragmentActivity() {
                 }
 
                 else -> result.notImplemented()
-            }
-        }
-    }
-
-    private fun isAutofillEnabled(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        val manager = getSystemService(android.view.autofill.AutofillManager::class.java) ?: return false
-        return try {
-            manager.hasEnabledAutofillServices()
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    /** Opens the system "Autofill service" picker with Vauleto preselected where supported. */
-    private fun openAutofillSettings(): Boolean {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return false
-        val direct = Intent(android.provider.Settings.ACTION_REQUEST_SET_AUTOFILL_SERVICE)
-            .setData(Uri.parse("package:$packageName"))
-        return try {
-            startActivity(direct)
-            true
-        } catch (_: Exception) {
-            try {
-                startActivity(Intent(android.provider.Settings.ACTION_SETTINGS))
-                true
-            } catch (_: Exception) {
-                false
             }
         }
     }

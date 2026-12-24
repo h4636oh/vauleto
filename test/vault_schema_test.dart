@@ -38,31 +38,25 @@ void main() {
       expect(yaml, contains('- Dad'));
     });
 
-    test('PinnedTarget resolves correct target value for Quick Settings Tile', () {
-      const entry = VaultEntry(
-        id: '101',
-        rootKey: 'Identity Documents',
-        payload: MapNode({
+    test('VaultEntry.fromJson ignores pinned targets from old data', () {
+      final entry = VaultEntry.fromJson({
+        'id': '101',
+        'rootKey': 'Identity Documents',
+        'payload': const MapNode({
           'Passport': ChildScalarNode('P987654321'),
-          'Backup Codes': ChildListNode(['CODE-A', 'CODE-B']),
-        }),
-        pinnedTileTarget: PinnedTarget(
-          path: ['Identity Documents', 'Passport'],
-        ),
-        createdAt: 1000,
-        updatedAt: 1000,
-      );
+        }).toJson(),
+        'pinnedTileTargets': [
+          {'path': ['Identity Documents', 'Passport'], 'listIndex': null},
+        ],
+        'pinnedTileTarget': {'path': ['Identity Documents', 'Passport']},
+        'createdAt': 1000,
+        'updatedAt': 1000,
+      });
 
-      final val = entry.resolvePinnedValue();
-      expect(val, equals('P987654321'));
-
-      final listEntry = entry.copyWith(
-        pinnedTileTarget: const PinnedTarget(
-          path: ['Identity Documents', 'Backup Codes'],
-          listIndex: 1,
-        ),
-      );
-      expect(listEntry.resolvePinnedValue(), equals('CODE-B'));
+      expect(entry.rootKey, equals('Identity Documents'));
+      final json = entry.toJson();
+      expect(json.containsKey('pinnedTileTargets'), isFalse);
+      expect(json.containsKey('pinnedTileTarget'), isFalse);
     });
 
     test('VaultEntry attachedImageBase64 serializes and deserializes correctly', () {

@@ -2,7 +2,6 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../database/vault_database.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
@@ -20,7 +19,7 @@ class BackupScreen extends ConsumerStatefulWidget {
 }
 
 class _BackupScreenState extends ConsumerState<BackupScreen> {
-  static const int _minPasswordLength = 8;
+  static const int _minPasswordLength = 12;
 
   final TextEditingController _exportPasswordController = TextEditingController();
   final TextEditingController _importPasswordController = TextEditingController();
@@ -38,10 +37,14 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
 
   Future<void> _exportBackup() async {
     final password = _exportPasswordController.text;
-    if (password.length < _minPasswordLength) {
+    if (_PasswordStrength.score(password, _minPasswordLength) < 2) {
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text('Master password must be at least $_minPasswordLength characters'),
+          content: Text(
+            password.length < _minPasswordLength
+                ? 'Use at least $_minPasswordLength characters'
+                : 'Too easy to guess: use more different characters',
+          ),
         ),
       );
       return;
@@ -238,11 +241,13 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                         TextField(
                           controller: _exportPasswordController,
                           obscureText: true,
+                          onChanged: (_) => setState(() {}),
                           decoration: const InputDecoration(
                             labelText: 'Backup Master Password',
                             prefixIcon: Icon(Icons.lock_outline_rounded),
                           ),
                         ),
+                        _PasswordStrength(password: _exportPasswordController.text, minLength: _minPasswordLength),
                         const SizedBox(height: 16),
                         FilledButton.icon(
                           icon: _isProcessing
@@ -281,17 +286,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
                                   icon: const Icon(Icons.share_rounded),
                                   label: const Text('Share .vault file'),
                                 ),
-                              ),
-                              const SizedBox(width: 8),
-                              IconButton(
-                                icon: const Icon(Icons.copy_rounded),
-                                tooltip: 'Copy payload',
-                                onPressed: () {
-                                  Clipboard.setData(ClipboardData(text: _exportedPayload!));
-                                  ScaffoldMessenger.of(context).showSnackBar(
-                                    const SnackBar(content: Text('Archive payload copied')),
-                                  );
-                                },
                               ),
                             ],
                           ),
@@ -363,6 +357,69 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
             ),
           ],
         ),
+      ),
+    );
+  }
+}
+
+
+/// A rough guide to how hard a backup password is to guess.
+class _PasswordStrength extends StatelessWidget {
+  final String password;
+  final int minLength;
+
+  const _PasswordStrength({required this.password, required this.minLength});
+
+  /// 0 (empty) to 4 (strong).
+  static int score(String p, int minLength) {
+    if (p.isEmpty) return 0;
+    if (p.length < minLength) return 1;
+    final kinds = [
+      RegExp(r'[a-z]'),
+      RegExp(r'[A-Z]'),
+      RegExp(r'[0-9]'),
+      RegExp(r'[^A-Za-z0-9]'),
+    ].where((r) => r.hasMatch(p)).length;
+    final unique = p.split('').toSet().length;
+    if (unique < 5) return 1; // "aaaaaaaaaaaa", "121212121212"
+    var s = 2;
+    if (kinds >= 3 || p.length >= 16) s++;
+    if (kinds >= 3 && p.length >= 16 || p.length >= 24) s++;
+    return s;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    final s = score(password, minLength);
+    if (s == 0) return const SizedBox.shrink();
+    const labels = ['', 'Too weak', 'Okay', 'Good', 'Strong'];
+    final colors = [cs.outline, cs.error, Colors.orange, Colors.lightGreen, Colors.green];
+    final hint = password.length < minLength
+        ? '${minLength - password.length} more characters needed'
+        : s < 3
+            ? 'Longer, or mix in capitals, numbers and symbols'
+            : null;
+    return Padding(
+      padding: const EdgeInsets.only(top: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          ClipRRect(
+            borderRadius: BorderRadius.circular(4),
+            child: LinearProgressIndicator(
+              value: s / 4,
+              minHeight: 6,
+              color: colors[s],
+              backgroundColor: cs.surfaceContainerHighest,
+            ),
+          ),
+          const SizedBox(height: 6),
+          Text(
+            hint == null ? labels[s] : '${labels[s]} · $hint',
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(color: colors[s]),
+          ),
+        ],
       ),
     );
   }

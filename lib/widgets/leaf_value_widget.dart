@@ -9,16 +9,12 @@ import 'motion.dart';
 class LeafValueWidget extends StatefulWidget {
   final String label;
   final String value;
-  final bool isPinned;
-  final VoidCallback? onPinTap;
   final bool compact;
 
   const LeafValueWidget({
     super.key,
     required this.label,
     required this.value,
-    this.isPinned = false,
-    this.onPinTap,
     this.compact = false,
   });
 
@@ -58,7 +54,6 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
       context: context,
       showDragHandle: true,
       builder: (ctx) {
-        final colorScheme = Theme.of(ctx).colorScheme;
         return SafeArea(
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -73,16 +68,6 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                 title: const Text('Share field'),
                 onTap: () => Navigator.pop(ctx, 'share'),
               ),
-              if (widget.onPinTap != null)
-                ListTile(
-                  leading: Icon(
-                    widget.isPinned ? Icons.push_pin : Icons.push_pin_outlined,
-                    color: widget.isPinned ? colorScheme.primary : null,
-                  ),
-                  title: Text(widget.isPinned ? 'Remove from Quick copy' : 'Add to Quick copy'),
-                  subtitle: const Text('Home strip and Quick Settings tile'),
-                  onTap: () => Navigator.pop(ctx, 'pin'),
-                ),
               const SizedBox(height: 8),
             ],
           ),
@@ -100,8 +85,6 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
             const SnackBar(content: Text('Share failed')),
           );
         }
-      case 'pin':
-        widget.onPinTap?.call();
     }
   }
 
@@ -130,10 +113,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
             color: _copied ? cs.primaryContainer.withValues(alpha: 0.55) : cs.surfaceContainerLow,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: widget.isPinned
-                  ? cs.primary.withValues(alpha: 0.6)
-                  : cs.outlineVariant.withValues(alpha: 0.35),
-              width: widget.isPinned ? 1.5 : 1.0,
+              color: cs.outlineVariant.withValues(alpha: 0.35),
             ),
           ),
           child: Row(
@@ -144,24 +124,13 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                   mainAxisSize: MainAxisSize.min,
                   children: [
                     if (_label.isNotEmpty) ...[
-                      Row(
-                        children: [
-                          if (widget.isPinned)
-                            Padding(
-                              padding: const EdgeInsets.only(right: 4),
-                              child: Icon(Icons.push_pin_rounded, size: 13, color: cs.primary),
-                            ),
-                          Expanded(
-                            child: Text(
-                              _label,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.labelMedium?.copyWith(
-                                color: cs.onSurfaceVariant,
-                                fontWeight: FontWeight.w600,
-                              ),
-                            ),
-                          ),
-                        ],
+                      Text(
+                        _label,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                          fontWeight: FontWeight.w600,
+                        ),
                       ),
                       const SizedBox(height: 3),
                     ],

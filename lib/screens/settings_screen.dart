@@ -25,8 +25,6 @@ class SettingsScreen extends ConsumerStatefulWidget {
 class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   int _lockTimeoutSeconds = 0;
   bool _loadingLock = true;
-  bool? _autofillEnabled;
-  late final AppLifecycleListener _lifecycle;
 
   static const _lockOptions = <(int, String)>[
     (0, 'Immediately'),
@@ -40,14 +38,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     super.initState();
     _loadLockTimeout();
     _loadScanScripts();
-    _refreshAutofill();
-    _lifecycle = AppLifecycleListener(onResume: _refreshAutofill);
-  }
-
-  @override
-  void dispose() {
-    _lifecycle.dispose();
-    super.dispose();
   }
 
   static const _scriptOptions = [
@@ -193,14 +183,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             subtitle: _scanScriptsLabel,
             onTap: () => _pickScanScripts(context),
           ),
-          _SettingsNavRow(
-            icon: LucideIcons.keyboard,
-            title: 'Suggestions in Gboard',
-            subtitle: _autofillEnabled == null
-                ? null
-                : (_autofillEnabled! ? 'On' : 'Off'),
-            onTap: () => _setupAutofill(context),
-          ),
 
           _groupDivider(colorScheme),
 
@@ -323,54 +305,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ),
       ),
     );
-  }
-
-  Future<void> _refreshAutofill() async {
-    final on = await NativeBridge.isAutofillEnabled();
-    if (mounted) setState(() => _autofillEnabled = on);
-  }
-
-  Future<void> _setupAutofill(BuildContext context) async {
-    final go = await showModalBottomSheet<bool>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        final t = Theme.of(ctx).textTheme;
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 0, 24, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text('Use your documents while typing',
-                    style: t.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-                const SizedBox(height: 12),
-                const _Step(n: 1, text: 'Pick “Vauleto Autofill” as the autofill service on the next screen.'),
-                const _Step(n: 2, text: 'Tap any text box in any app. Gboard shows your document fields as chips above the keys.'),
-                const _Step(n: 3, text: 'Type a few letters (e.g. “pass”, “aad”) to narrow the chips, or tap the Vauleto chip to search.'),
-                const _Step(n: 4, text: 'Confirm with fingerprint or screen lock and the value is filled in.'),
-                const SizedBox(height: 8),
-                Text(
-                  'Only field names appear in suggestions. Values stay encrypted on this phone and are released only after you confirm.',
-                  style: t.bodySmall?.copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
-                ),
-                const SizedBox(height: 16),
-                SizedBox(
-                  width: double.infinity,
-                  child: FilledButton(
-                    onPressed: () => Navigator.pop(ctx, true),
-                    child: const Text('Open autofill settings'),
-                  ),
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-    if (go != true) return;
-    await NativeBridge.openAutofillSettings();
   }
 
   String _sortLabel(VaultSortMode mode) {
@@ -540,32 +474,6 @@ class _SettingsWidgetRow extends StatelessWidget {
                 VauletoMotion.selectionHaptic();
                 onTap!();
               },
-      ),
-    );
-  }
-}
-
-class _Step extends StatelessWidget {
-  final int n;
-  final String text;
-  const _Step({required this.n, required this.text});
-
-  @override
-  Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          CircleAvatar(
-            radius: 12,
-            backgroundColor: cs.primaryContainer,
-            child: Text('$n', style: TextStyle(fontSize: 12, color: cs.onPrimaryContainer, fontWeight: FontWeight.bold)),
-          ),
-          const SizedBox(width: 12),
-          Expanded(child: Text(text)),
-        ],
       ),
     );
   }

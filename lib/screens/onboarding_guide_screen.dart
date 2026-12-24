@@ -62,14 +62,6 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
       'type': 'info',
     },
     {
-      'icon': Icons.keyboard_rounded,
-      'title': 'Fill forms from Gboard',
-      'subtitle': 'Optional · works with your normal keyboard',
-      'description':
-          'Turn on Vauleto Autofill and your document fields appear as chips above Gboard in any app. Confirm with fingerprint or screen lock to fill.',
-      'type': 'autofill_setup',
-    },
-    {
       'icon': Icons.lock_rounded,
       'title': 'Private by design',
       'subtitle': 'Encrypted · offline · your backups',
@@ -326,26 +318,6 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                                       height: 1.5,
                                     ),
                                   ),
-                                ),
-                              ),
-                            ],
-                            if (pageType == 'autofill_setup') ...[
-                              const SizedBox(height: 16),
-                              Card(
-                                color: colorScheme.primaryContainer.withValues(alpha: 0.3),
-                                elevation: 0,
-                                shape: RoundedRectangleBorder(
-                                  borderRadius: BorderRadius.circular(16),
-                                  side: BorderSide(color: colorScheme.primary.withValues(alpha: 0.4)),
-                                ),
-                                child: ListTile(
-                                  leading: Icon(Icons.touch_app_rounded, color: colorScheme.primary),
-                                  title: const Text('Turn on Gboard suggestions'),
-                                  subtitle: const Text('Pick “Vauleto Autofill” on the next screen'),
-                                  trailing: const Icon(Icons.chevron_right_rounded),
-                                  onTap: () {
-                                    NativeBridge.openAutofillSettings();
-                                  },
                                 ),
                               ),
                             ],

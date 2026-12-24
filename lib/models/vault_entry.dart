@@ -1,27 +1,5 @@
 import 'vault_node.dart';
 
-class PinnedTarget {
-  final List<String> path;
-  final int? listIndex;
-
-  const PinnedTarget({
-    required this.path,
-    this.listIndex,
-  });
-
-  Map<String, dynamic> toJson() => {
-        'path': path,
-        'listIndex': listIndex,
-      };
-
-  factory PinnedTarget.fromJson(Map<String, dynamic> json) {
-    return PinnedTarget(
-      path: (json['path'] as List<dynamic>? ?? []).map((e) => e.toString()).toList(),
-      listIndex: json['listIndex'] as int?,
-    );
-  }
-}
-
 class VaultAttachment {
   final String id;
   final String dataBase64;
@@ -61,7 +39,6 @@ class VaultEntry {
   final String rootKey;
   final VaultNode payload;
   final List<VaultAttachment> attachments;
-  final List<PinnedTarget> pinnedTileTargets;
   final List<String> tags;
   final bool isFavorite;
   final int? expiresAt;
@@ -86,8 +63,6 @@ class VaultEntry {
     required this.rootKey,
     required this.payload,
     this.attachments = const [],
-    this.pinnedTileTargets = const [],
-    PinnedTarget? pinnedTileTarget,
     this.tags = const [],
     this.isFavorite = false,
     this.expiresAt,
@@ -101,10 +76,8 @@ class VaultEntry {
     required this.createdAt,
     required this.updatedAt,
     this.attachmentsLoaded = true,
-  })  : _legacyPinnedTileTarget = pinnedTileTarget,
-        _legacyAttachedImageBase64 = attachedImageBase64;
+  }) : _legacyAttachedImageBase64 = attachedImageBase64;
 
-  final PinnedTarget? _legacyPinnedTileTarget;
   final String? _legacyAttachedImageBase64;
 
   List<VaultAttachment> get resolvedAttachments {
@@ -124,15 +97,6 @@ class VaultEntry {
   String? get attachedImageBase64 {
     final list = resolvedAttachments;
     return list.isEmpty ? null : list.first.dataBase64;
-  }
-
-  PinnedTarget? get pinnedTileTarget =>
-      pinnedTileTargets.isNotEmpty ? pinnedTileTargets.first : _legacyPinnedTileTarget;
-
-  List<PinnedTarget> get pinnedTargets {
-    if (pinnedTileTargets.isNotEmpty) return pinnedTileTargets;
-    if (_legacyPinnedTileTarget != null) return [_legacyPinnedTileTarget];
-    return const [];
   }
 
   bool get isExpired {
@@ -155,9 +119,6 @@ class VaultEntry {
     bool clearAttachments = false,
     String? attachedImageBase64,
     bool clearAttachedImage = false,
-    List<PinnedTarget>? pinnedTileTargets,
-    PinnedTarget? pinnedTileTarget,
-    bool clearPinnedTarget = false,
     List<String>? tags,
     bool? isFavorite,
     int? expiresAt,
@@ -204,8 +165,6 @@ class VaultEntry {
       rootKey: rootKey ?? this.rootKey,
       payload: payload ?? this.payload,
       attachments: nextAttachments,
-      pinnedTileTargets: clearPinnedTarget ? const [] : (pinnedTileTargets ?? this.pinnedTileTargets),
-      pinnedTileTarget: clearPinnedTarget ? null : (pinnedTileTarget ?? _legacyPinnedTileTarget),
       tags: tags ?? this.tags,
       isFavorite: isFavorite ?? this.isFavorite,
       expiresAt: clearExpiresAt ? null : (expiresAt ?? this.expiresAt),
@@ -229,8 +188,6 @@ class VaultEntry {
           'attachments': resolvedAttachments.map((e) => e.toJson()).toList(),
         // Keep legacy key for older backup importers.
         if (attachedImageBase64 != null) 'attachedImageBase64': attachedImageBase64,
-        if (pinnedTargets.isNotEmpty) 'pinnedTileTargets': pinnedTargets.map((e) => e.toJson()).toList(),
-        if (pinnedTileTarget != null) 'pinnedTileTarget': pinnedTileTarget!.toJson(),
         if (tags.isNotEmpty) 'tags': tags,
         'isFavorite': isFavorite,
         if (expiresAt != null) 'expiresAt': expiresAt,
@@ -243,16 +200,9 @@ class VaultEntry {
         'updatedAt': updatedAt,
       };
 
+  /// Older backups and records may still carry `pinnedTileTargets` /
+  /// `pinnedTileTarget` from the removed Quick Settings tile; they are ignored.
   factory VaultEntry.fromJson(Map<String, dynamic> json) {
-    List<PinnedTarget> targets = [];
-    if (json['pinnedTileTargets'] != null) {
-      targets = (json['pinnedTileTargets'] as List<dynamic>)
-          .map((e) => PinnedTarget.fromJson(e as Map<String, dynamic>))
-          .toList();
-    } else if (json['pinnedTileTarget'] != null) {
-      targets = [PinnedTarget.fromJson(json['pinnedTileTarget'] as Map<String, dynamic>)];
-    }
-
     List<VaultAttachment> attachments = [];
     if (json['attachments'] is List) {
       attachments = (json['attachments'] as List<dynamic>)
@@ -281,10 +231,6 @@ class VaultEntry {
       rootKey: json['rootKey'] as String,
       payload: VaultNode.fromJson(json['payload'] as Map<String, dynamic>),
       attachments: attachments,
-      pinnedTileTargets: targets,
-      pinnedTileTarget: json['pinnedTileTarget'] != null
-          ? PinnedTarget.fromJson(json['pinnedTileTarget'] as Map<String, dynamic>)
-          : null,
       tags: tags,
       isFavorite: json['isFavorite'] as bool? ?? false,
       expiresAt: json['expiresAt'] as int?,
@@ -298,70 +244,7 @@ class VaultEntry {
     );
   }
 
-  /// Resolves the value for a specific target
-  String? resolvePinnedValueForTarget(PinnedTarget target) {
-    if (target.path.isEmpty) return null;
-
-    final subPath = target.path.first == rootKey ? target.path.sublist(1) : target.path;
-
-    if (subPath.isEmpty) {
-      if (payload is ScalarNode) return (payload as ScalarNode).value;
-      if (payload is ListNode) {
-        final list = (payload as ListNode).items;
-        if (target.listIndex != null && target.listIndex! < list.length) {
-          return list[target.listIndex!];
-        }
-        return list.join('\n');
-      }
-      return payload.toYamlString();
-    }
-
-    if (payload is MapNode) {
-      final entries = (payload as MapNode).entries;
-      final childKey = subPath.first;
-      final child = entries[childKey];
-      if (child == null) return null;
-
-      if (child is ChildScalarNode) return child.value;
-      if (child is ChildListNode) {
-        final items = child.items;
-        if (target.listIndex != null && target.listIndex! < items.length) {
-          return items[target.listIndex!];
-        }
-        return items.join('\n');
-      }
-    }
-
-    return null;
-  }
-
-  /// Evaluates target value string for Quick Tile clipboard copy
-  String? resolvePinnedValue() {
-    final firstTarget = pinnedTargets.firstOrNull;
-    if (firstTarget == null) return null;
-    return resolvePinnedValueForTarget(firstTarget);
-  }
-
-  /// Resolves all pinned targets into label-value maps
-  List<Map<String, String>> resolveAllPinnedTargets() {
-    final List<Map<String, String>> list = [];
-    for (final target in pinnedTargets) {
-      final val = resolvePinnedValueForTarget(target);
-      if (val != null && val.isNotEmpty) {
-        final subLabel = target.path.length > 1 ? target.path.sublist(1).join(' > ') : target.path.first;
-        final indexSuffix = target.listIndex != null ? ' [${target.listIndex! + 1}]' : '';
-        final fullLabel = '$rootKey > $subLabel$indexSuffix';
-        list.add({
-          'label': fullLabel,
-          'value': val,
-          'entryId': id,
-        });
-      }
-    }
-    return list;
-  }
-
-  /// All searchable leaf fields for the Vauleto Keyboard (not just pinned).
+  /// All non-empty leaf fields as label-value maps.
   List<Map<String, String>> resolveAllSearchableFields() {
     final List<Map<String, String>> list = [];
 

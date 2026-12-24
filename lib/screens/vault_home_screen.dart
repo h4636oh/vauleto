@@ -165,15 +165,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   void _openDocument(VaultEntry entry) {
     _unfocusThen(() {
-      CredentialDetailScreen.open(
-        context,
-        entry: entry,
-        onPinTarget: (target) async {
-          await ref
-              .read(vaultProvider.notifier)
-              .togglePinQuickTile(entry, target);
-        },
-      );
+      CredentialDetailScreen.open(context, entry: entry);
     });
   }
 
@@ -615,20 +607,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     final cs = theme.colorScheme;
     final notifier = ref.read(vaultProvider.notifier);
 
-    final pins = <({VaultEntry entry, String label, String value})>[];
-    for (final e in state.entries) {
-      for (final p in e.resolveAllPinnedTargets()) {
-        final full = p['label'] ?? '';
-        final leaf = full.contains(' > ')
-            ? full.substring(full.lastIndexOf(' > ') + 3)
-            : full;
-        pins.add((
-          entry: e,
-          label: '${e.rootKey} · $leaf',
-          value: p['value'] ?? '',
-        ));
-      }
-    }
     final expiringCount = state.entries.where(needsAttention).length;
     final tags = state.allTags.toList()..sort();
 
@@ -653,28 +631,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     }
 
     return [
-      if (pins.isNotEmpty) ...[
-        _sectionHeader(context, 'Quick copy', icon: LucideIcons.zap),
-        SliverToBoxAdapter(
-          child: SizedBox(
-            height: 44,
-            child: ListView.separated(
-              scrollDirection: Axis.horizontal,
-              padding: const EdgeInsets.symmetric(horizontal: 16),
-              itemCount: pins.length,
-              separatorBuilder: (_, _) => const SizedBox(width: 8),
-              itemBuilder: (ctx, i) {
-                final p = pins[i];
-                return ActionChip(
-                  avatar: Icon(Icons.copy_rounded, size: 16, color: cs.primary),
-                  label: Text(p.label),
-                  onPressed: () => copyField(ctx, DocField(p.label, p.value)),
-                );
-              },
-            ),
-          ),
-        ),
-      ],
       SliverToBoxAdapter(
         child: SizedBox(
           height: 52,

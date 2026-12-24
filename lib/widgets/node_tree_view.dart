@@ -6,7 +6,6 @@ import 'leaf_value_widget.dart';
 class NodeTreeView extends StatelessWidget {
   final VaultEntry entry;
   final bool compact;
-  final Function(PinnedTarget target) onPinTarget;
 
   /// When set, only this many leaf fields are shown; extras collapse behind a CTA.
   final int? maxVisibleLeaves;
@@ -15,7 +14,6 @@ class NodeTreeView extends StatelessWidget {
   const NodeTreeView({
     super.key,
     required this.entry,
-    required this.onPinTarget,
     this.compact = false,
     this.maxVisibleLeaves,
     this.onShowAll,
@@ -48,13 +46,10 @@ class NodeTreeView extends StatelessWidget {
   Widget _buildNodeContent(BuildContext context, VaultNode node, List<String> path) {
     if (node is ScalarNode) {
       if (node.value.trim().isEmpty) return const SizedBox.shrink();
-      final isPinned = _isPinned(path, null);
       return LeafValueWidget(
         label: path.length > 1 ? path.last : '',
         value: node.value,
-        isPinned: isPinned,
         compact: compact,
-        onPinTap: () => onPinTarget(PinnedTarget(path: path)),
       );
     }
 
@@ -78,9 +73,7 @@ class NodeTreeView extends StatelessWidget {
               child: LeafValueWidget(
                 label: '',
                 value: e.value,
-                isPinned: _isPinned(path, e.key),
                 compact: compact,
-                onPinTap: () => onPinTarget(PinnedTarget(path: path, listIndex: e.key)),
               ),
             ),
           if (hidden > 0) _moreButton(context, hidden),
@@ -113,9 +106,7 @@ class NodeTreeView extends StatelessWidget {
               child: LeafValueWidget(
                 label: visibleLabel,
                 value: child.value,
-                isPinned: _isPinned(currentPath, null),
                 compact: compact,
-                onPinTap: () => onPinTarget(PinnedTarget(path: currentPath)),
               ),
             ),
           );
@@ -137,11 +128,7 @@ class NodeTreeView extends StatelessWidget {
                   child: LeafValueWidget(
                     label: '',
                     value: le.value,
-                    isPinned: _isPinned(currentPath, le.key),
                     compact: compact,
-                    onPinTap: () => onPinTarget(
-                      PinnedTarget(path: currentPath, listIndex: le.key),
-                    ),
                   ),
                 ),
               );
@@ -167,11 +154,7 @@ class NodeTreeView extends StatelessWidget {
                         child: LeafValueWidget(
                           label: '',
                           value: le.value,
-                          isPinned: _isPinned(currentPath, le.key),
                           compact: compact,
-                          onPinTap: () => onPinTarget(
-                            PinnedTarget(path: currentPath, listIndex: le.key),
-                          ),
                         ),
                       ),
                   ],
@@ -219,21 +202,5 @@ class NodeTreeView extends StatelessWidget {
         ),
       ),
     );
-  }
-
-  bool _isPinned(List<String> path, int? listIndex) {
-    for (final pin in entry.pinnedTargets) {
-      if (pin.path.length == path.length && pin.listIndex == listIndex) {
-        var match = true;
-        for (var i = 0; i < path.length; i++) {
-          if (pin.path[i] != path[i]) {
-            match = false;
-            break;
-          }
-        }
-        if (match) return true;
-      }
-    }
-    return false;
   }
 }

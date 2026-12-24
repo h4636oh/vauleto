@@ -20,23 +20,11 @@ import 'entry_editor_screen.dart';
 /// One document: its photos, copyable fields and files.
 class CredentialDetailScreen extends ConsumerStatefulWidget {
   final VaultEntry entry;
-  final Future<void> Function(PinnedTarget target) onPinTarget;
 
-  const CredentialDetailScreen({
-    super.key,
-    required this.entry,
-    required this.onPinTarget,
-  });
+  const CredentialDetailScreen({super.key, required this.entry});
 
-  static Future<void> open(
-    BuildContext context, {
-    required VaultEntry entry,
-    required Future<void> Function(PinnedTarget target) onPinTarget,
-  }) {
-    return VauletoMotion.push(
-      context,
-      CredentialDetailScreen(entry: entry, onPinTarget: onPinTarget),
-    );
+  static Future<void> open(BuildContext context, {required VaultEntry entry}) {
+    return VauletoMotion.push(context, CredentialDetailScreen(entry: entry));
   }
 
   @override
@@ -263,7 +251,6 @@ class _CredentialDetailScreenState
                   : NodeTreeView(
                       entry: entry,
                       compact: false,
-                      onPinTarget: widget.onPinTarget,
                     ),
             ),
             const SizedBox(height: 16),
@@ -291,7 +278,7 @@ class _CredentialDetailScreenState
           ),
           const SizedBox(height: 4),
           Text(
-            'Long-press a field to share it or add it to Quick copy.',
+            'Long-press a field to share it.',
             style: theme.textTheme.bodySmall?.copyWith(color: cs.outline),
           ),
         ],

@@ -149,6 +149,15 @@ class ReminderWorker(context: Context, params: WorkerParameters) : Worker(contex
                 .setContentIntent(pi)
                 .setAutoCancel(true)
                 .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+                // What the lock screen shows: no document names.
+                .setPublicVersion(
+                    NotificationCompat.Builder(context, CHANNEL_ID)
+                        .setSmallIcon(R.drawable.ic_vauleto_wallet)
+                        .setColor(0xFFFA6E5A.toInt())
+                        .setContentTitle("Vauleto")
+                        .setContentText("A document needs your attention")
+                        .build()
+                )
                 .build()
             NotificationManagerCompat.from(context).notify(notificationId, n)
         }

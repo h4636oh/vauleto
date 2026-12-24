@@ -3,6 +3,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/services.dart' show MethodChannel, Uint8List;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class CryptoService {
@@ -37,21 +38,47 @@ class CryptoService {
     return load;
   }
 
+  /// The database key, stored only wrapped by a Keystore key that needs the
+  /// owner's fingerprint or PIN (see KeyGuard.kt). Never stored in the clear.
+  static const String _wrappedKeyAlias = 'vauleto_db_key_wrapped_v1';
+  static const MethodChannel _guard = MethodChannel('com.h4636oh.vauleto/keyguard');
+
   static Future<SecretKey> _loadOrCreateKey() async {
-    String? base64Key = await _storage.read(key: _keyAlias);
-    if (base64Key == null) {
-      final algorithm = AesGcm.with256bits();
-      final newKey = await algorithm.newSecretKey();
-      final bytes = await newKey.extractBytes();
-      base64Key = base64.encode(bytes);
-      await _storage.write(key: _keyAlias, value: base64Key);
-      _cachedKey = newKey;
-      return newKey;
-    } else {
-      final bytes = base64.decode(base64Key);
-      _cachedKey = SecretKey(bytes);
-      return _cachedKey!;
+    final wrapped = await _storage.read(key: _wrappedKeyAlias);
+    if (wrapped != null) {
+      final bytes = await _unwrap(base64.decode(wrapped));
+      return _cachedKey = SecretKey(bytes);
     }
+
+    // First run, or a key from before wrapping: wrap it, prove the wrapped
+    // copy opens, and only then drop the unprotected one.
+    final legacy = await _storage.read(key: _keyAlias);
+    final List<int> bytes = legacy != null
+        ? base64.decode(legacy)
+        : await (await AesGcm.with256bits().newSecretKey()).extractBytes();
+    final blob = await _wrap(bytes);
+    final check = await _unwrap(blob);
+    if (!_sameBytes(check, bytes)) {
+      throw StateError('Key protection check failed; nothing was changed');
+    }
+    await _storage.write(key: _wrappedKeyAlias, value: base64.encode(blob));
+    if (legacy != null) await _storage.delete(key: _keyAlias);
+    return _cachedKey = SecretKey(bytes);
+  }
+
+  static Future<Uint8List> _wrap(List<int> key) async =>
+      (await _guard.invokeMethod<Uint8List>('wrap', {'data': Uint8List.fromList(key)}))!;
+
+  static Future<Uint8List> _unwrap(List<int> blob) async =>
+      (await _guard.invokeMethod<Uint8List>('unwrap', {'data': Uint8List.fromList(blob)}))!;
+
+  static bool _sameBytes(List<int> a, List<int> b) {
+    if (a.length != b.length) return false;
+    var diff = 0;
+    for (var i = 0; i < a.length; i++) {
+      diff |= a[i] ^ b[i];
+    }
+    return diff == 0;
   }
 
   /// Encrypts a plaintext string using AES-256-GCM.
