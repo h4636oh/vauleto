@@ -13,7 +13,9 @@ on your phone, encrypted, unless you choose to move them.
 
 - Your documents, their fields, tags, people, dates and scans. They are
   encrypted (AES-256-GCM) with a key protected by the Android Keystore that
-  needs your fingerprint or screen lock.
+  needs your fingerprint or screen lock. On Android 11 and newer it opens
+  only for Vauleto's own unlock prompt, once per unlock; on older versions,
+  within 30 seconds of unlocking.
 - Settings (theme, lock delay, scan languages, backup schedule) in the app's
   private storage.
 - For expiry reminders: a small encrypted list of document names and dates,

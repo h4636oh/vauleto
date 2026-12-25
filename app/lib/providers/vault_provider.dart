@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/vault_entry.dart';
 import '../database/vault_database.dart';
+import '../lifecycle/app_lifecycle_manager.dart';
 import '../link/link_controller.dart';
 import '../security/biometric_service.dart';
 import '../security/crypto_service.dart';
@@ -321,9 +322,14 @@ class VaultNotifier extends StateNotifier<VaultState> {
   Future<bool> authenticateAndUnlockApp() async {
     if (state.isAppUnlocked) return true;
 
-    final success = await BiometricService.authenticate(
-      reason: 'Authenticate biometrics or PIN to unlock Vauleto',
-    );
+    // Android 11+: the prompt is the one that opens the database key, bound
+    // to that single use (KeyGuard.kt). Older Android: a separate prompt,
+    // then the key opens within its time window.
+    final success = await CryptoService.keyNeedsOwnPrompt()
+        ? await AppLifecycleManager.runWithPickerIgnore(CryptoService.unlockKey)
+        : await BiometricService.authenticate(
+            reason: 'Authenticate biometrics or PIN to unlock Vauleto',
+          );
     if (success) {
       // Decrypt behind the lock screen, then reveal the finished list in one
       // transition instead of fading to a spinner.

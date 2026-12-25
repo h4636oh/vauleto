@@ -42,7 +42,8 @@ No account. No cloud. No tracking.</p>
 ## Privacy and security
 
 - Every document is encrypted with AES-256-GCM. The key is kept in the
-  Android Keystore and needs your fingerprint or screen lock.
+  Android Keystore and opens only through Vauleto's own fingerprint or
+  screen-lock prompt, once per unlock (Android 11+).
 - Nothing leaves the phone unless you share or back it up. There is no
   account, server, analytics or ads.
 - Backups use Argon2id and AES-256-GCM. Android's cloud backup is off for

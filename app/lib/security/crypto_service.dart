@@ -3,7 +3,7 @@ import 'dart:isolate';
 import 'dart:math';
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart' show visibleForTesting;
-import 'package:flutter/services.dart' show MethodChannel, Uint8List;
+import 'package:flutter/services.dart' show MethodChannel, MissingPluginException, PlatformException, Uint8List;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 class CryptoService {
@@ -40,10 +40,41 @@ class CryptoService {
 
   /// The database key, stored only wrapped by a Keystore key that needs the
   /// owner's fingerprint or PIN (see KeyGuard.kt). Never stored in the clear.
+  ///
+  /// [_wrappedKeyAlias]: wrapped by the time-window key (any unlock in the
+  /// last 30 seconds opens it). The only copy below Android 11; on 11+ just
+  /// a fallback until the per-use copy has opened once, then deleted.
+  /// [_perUseKeyAlias] (Android 11+): wrapped by a per-use key that opens
+  /// only for the one decryption Vauleto's own unlock prompt was shown for.
   static const String _wrappedKeyAlias = 'vauleto_db_key_wrapped_v1';
+  static const String _perUseKeyAlias = 'vauleto_db_key_wrapped_v2';
   static const MethodChannel _guard = MethodChannel('com.h4636oh.vauleto/keyguard');
 
+  /// Whether the database key is bound to each unlock prompt (Android 11+).
+  /// Then opening the key shows the unlock prompt itself.
+  static Future<bool> keyNeedsOwnPrompt() async {
+    try {
+      return await _guard.invokeMethod<bool>('perUse') ?? false;
+    } on MissingPluginException {
+      return false; // tests
+    }
+  }
+
+  /// Opens the database key now (showing the unlock prompt on Android 11+).
+  /// False when the person backed out of the prompt.
+  static Future<bool> unlockKey() async {
+    try {
+      await _getDatabaseMasterKey();
+      return true;
+    } on PlatformException catch (e) {
+      if (e.code == 'auth_canceled' || e.code == 'auth_failed') return false;
+      rethrow;
+    }
+  }
+
   static Future<SecretKey> _loadOrCreateKey() async {
+    if (await keyNeedsOwnPrompt()) return _loadPerUse();
+
     final wrapped = await _storage.read(key: _wrappedKeyAlias);
     if (wrapped != null) {
       final bytes = await _unwrap(base64.decode(wrapped));
@@ -65,6 +96,60 @@ class CryptoService {
     if (legacy != null) await _storage.delete(key: _keyAlias);
     return _cachedKey = SecretKey(bytes);
   }
+
+  /// Android 11+: one prompt, bound to opening the per-use copy.
+  static Future<SecretKey> _loadPerUse() async {
+    final perUse = await _storage.read(key: _perUseKeyAlias);
+    final timeWindow = await _storage.read(key: _wrappedKeyAlias);
+    if (perUse != null) {
+      try {
+        final bytes = (await _guard.invokeMethod<Uint8List>('unwrapPerUse', {
+          'data': base64.decode(perUse),
+        }))!;
+        // The per-use copy works: the time-window fallback goes for good.
+        if (timeWindow != null) {
+          await _storage.delete(key: _wrappedKeyAlias);
+          await _guard.invokeMethod<void>('dropTimeWindowKey');
+        }
+        return _cachedKey = SecretKey(bytes);
+      } on PlatformException catch (e) {
+        // Backing out is not a fault. Anything else: if the fallback copy is
+        // still there, make a new per-use copy from it below.
+        if (e.code == 'auth_canceled' || e.code == 'auth_failed' || timeWindow == null) rethrow;
+      }
+    }
+
+    // First run on Android 11+, or moving over from the time-window copy (or
+    // from an unprotected key from before wrapping): one prompt makes the
+    // per-use copy. The old copy stays as a fallback until that one opens.
+    final legacyPlain = timeWindow == null ? await _storage.read(key: _keyAlias) : null;
+    List<int>? plain = legacyPlain != null
+        ? base64.decode(legacyPlain)
+        : timeWindow == null
+        ? await (await AesGcm.with256bits().newSecretKey()).extractBytes()
+        : null;
+    Map<Object?, Object?> made;
+    try {
+      made = await _wrapPerUse(plain: plain, legacy: timeWindow);
+    } on PlatformException catch (e) {
+      if (e.code != 'legacy_needs_auth' || timeWindow == null) rethrow;
+      // This phone wants its own prompt for the old key: open it first.
+      plain = await _unwrap(base64.decode(timeWindow));
+      made = await _wrapPerUse(plain: plain, legacy: null);
+    }
+    final key = made['key']! as Uint8List;
+    final fallback = made['timeWindow'] as Uint8List?;
+    if (fallback != null) await _storage.write(key: _wrappedKeyAlias, value: base64.encode(fallback));
+    await _storage.write(key: _perUseKeyAlias, value: base64.encode(made['perUse']! as Uint8List));
+    if (legacyPlain != null) await _storage.delete(key: _keyAlias);
+    return _cachedKey = SecretKey(key);
+  }
+
+  static Future<Map<Object?, Object?>> _wrapPerUse({List<int>? plain, String? legacy}) async =>
+      (await _guard.invokeMethod<Map<Object?, Object?>>('wrapPerUse', {
+        if (plain != null) 'data': Uint8List.fromList(plain),
+        if (legacy != null) 'legacy': base64.decode(legacy),
+      }))!;
 
   static Future<Uint8List> _wrap(List<int> key) async =>
       (await _guard.invokeMethod<Uint8List>('wrap', {'data': Uint8List.fromList(key)}))!;
