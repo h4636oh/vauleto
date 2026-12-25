@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vauleto/link/link_overlay.dart';
 import 'package:vauleto/link/link_pairing.dart';
 import 'package:vauleto/link/link_server.dart';
@@ -139,6 +140,30 @@ void main() {
     expect(server.dropped, [9]);
     expect(find.text('Connected browser'), findsNothing, reason: 'the popup closes with the last browser');
     expect(_badge, findsNothing);
+  });
+
+  testWidgets('the icon can be dragged; it snaps to the nearer side and is remembered', (tester) async {
+    SharedPreferences.setMockInitialValues({});
+    final server = _SpyServer()..lockedAccess = _Access({});
+    await tester.pumpWidget(_app(server));
+    server.connections.value = [LinkConnection(9, 'id', 'Chrome on Linux', DateTime.now())];
+    await tester.pumpAndSettle();
+    final width = tester.view.physicalSize.width / tester.view.devicePixelRatio;
+    final start = tester.getTopLeft(_badge);
+
+    // Drag up and most of the way right: lands on the right edge, higher.
+    await tester.drag(_badge, Offset(width * 0.6, -200));
+    await tester.pumpAndSettle();
+    final end = tester.getTopLeft(_badge);
+    expect(end.dx, greaterThan(width - 60));
+    expect(end.dy, lessThan(start.dy - 150));
+    final saved = (await SharedPreferences.getInstance()).getString('link_badge_position_v1');
+    expect(saved, startsWith('r,'));
+
+    // The popup opens beside it (on the right).
+    await tester.tap(_badge);
+    await tester.pumpAndSettle();
+    expect(tester.getTopRight(find.text('Connected browser')).dx, greaterThan(width / 2));
   });
 
   testWidgets('several browsers: count on the icon, Disconnect all, PIN state', (tester) async {
