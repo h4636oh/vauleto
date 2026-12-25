@@ -1,20 +1,24 @@
-import 'package:lucide_icons_flutter/lucide_icons.dart';
-import '../link/link_actions.dart';
 import 'package:flutter/material.dart';
 import '../security/native_bridge.dart';
-import '../services/share_service.dart';
 import 'app_snack.dart';
+import 'field_selection.dart';
 import 'motion.dart';
 
-/// A label/value row: tap copies (icon morphs to a check), long-press for more.
+/// A label/value row: tap copies (icon morphs to a check). With a
+/// [FieldSelectionScope] above and a [selectionId], long-press selects it and
+/// starts selection mode, where taps toggle rows instead of copying.
 class LeafValueWidget extends StatefulWidget {
   final String label;
   final String value;
+
+  /// This row's id in the surrounding [FieldSelection]; null: not selectable.
+  final String? selectionId;
 
   const LeafValueWidget({
     super.key,
     required this.label,
     required this.value,
+    this.selectionId,
   });
 
   @override
@@ -48,50 +52,15 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
     if (mounted) setState(() => _copied = false);
   }
 
-  Future<void> _showFieldMenu() async {
-    await VauletoMotion.mediumHaptic();
-    if (!mounted) return;
-    final selected = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        return SafeArea(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              ListTile(
-                leading: const Icon(Icons.copy_rounded),
-                title: const Text('Copy value'),
-                onTap: () => Navigator.pop(ctx, 'copy'),
-              ),
-              ListTile(
-                leading: const Icon(Icons.share_outlined),
-                title: const Text('Share field'),
-                onTap: () => Navigator.pop(ctx, 'share'),
-              ),
-              if (canSendToComputer)
-                ListTile(
-                  leading: const Icon(LucideIcons.monitorUp),
-                  title: const Text('Send to computer'),
-                  onTap: () => Navigator.pop(ctx, 'computer'),
-                ),
-              const SizedBox(height: 8),
-            ],
-          ),
-        );
-      },
-    );
-    if (!mounted || selected == null) return;
-    switch (selected) {
-      case 'computer':
-        await sendToComputer(context, label: _label, value: widget.value);
-      case 'copy':
-        await _copy();
-      case 'share':
-        final ok = await ShareService.shareFieldText(_label, widget.value);
-        if (!ok && mounted) {
-          showAppSnack(context, 'Share failed', icon: Icons.error_outline_rounded);
-        }
+  /// Long-press: starts selection mode with this row, or toggles it.
+  void _onLongPress(FieldSelection selection) {
+    final id = widget.selectionId!;
+    if (selection.active) {
+      VauletoMotion.selectionHaptic();
+      selection.toggle(id);
+    } else {
+      VauletoMotion.mediumHaptic();
+      selection.select(id);
     }
   }
 
@@ -99,22 +68,30 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
+    final id = widget.selectionId;
+    final selection = id == null ? null : FieldSelectionScope.maybeOf(context);
+    final selecting = selection?.active ?? false;
+    final selected = selecting && selection!.isSelected(id!);
 
     return Material(
       color: Colors.transparent,
       child: InkWell(
-        onTap: _copy,
-        onLongPress: _showFieldMenu,
+        onTap: selecting
+            ? () {
+                VauletoMotion.selectionHaptic();
+                selection!.toggle(id!);
+              }
+            : _copy,
+        onLongPress: selection == null ? null : () => _onLongPress(selection),
         child: AnimatedContainer(
           duration: VauletoMotion.normal,
           curve: Curves.easeOutCubic,
           width: double.infinity,
           // A plain row inside the document's one card: no box of its own.
-          padding: const EdgeInsets.symmetric(
-            horizontal: 16,
-            vertical: 12,
-          ),
-          color: _copied
+          padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+          color: selected
+              ? cs.secondaryContainer
+              : _copied
               ? cs.primaryContainer.withValues(alpha: 0.55)
               : Colors.transparent,
           child: Row(
@@ -148,21 +125,40 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                 ),
               ),
               // Tapping the row copies; a tick fades in while copied. Its
-              // space is always kept so the text never moves.
+              // space is always kept so the text never moves. In selection
+              // mode the same slot shows whether the row is selected.
               SizedBox(
                 width: 30,
-                child: AnimatedOpacity(
-                  duration: VauletoMotion.fast,
-                  opacity: _copied ? 1 : 0,
-                  child: Align(
-                    alignment: Alignment.centerRight,
-                    child: Icon(
-                      Icons.check_rounded,
-                      color: cs.primary,
-                      size: 20,
-                    ),
-                  ),
-                ),
+                child: selecting
+                    ? Align(
+                        alignment: Alignment.centerRight,
+                        child: AnimatedSwitcher(
+                          duration: VauletoMotion.fast,
+                          child: Icon(
+                            selected
+                                ? Icons.check_circle_rounded
+                                : Icons.radio_button_unchecked_rounded,
+                            key: ValueKey(selected),
+                            color: selected ? cs.primary : cs.outline,
+                            size: 22,
+                            semanticLabel: selected
+                                ? 'Selected'
+                                : 'Not selected',
+                          ),
+                        ),
+                      )
+                    : AnimatedOpacity(
+                        duration: VauletoMotion.fast,
+                        opacity: _copied ? 1 : 0,
+                        child: Align(
+                          alignment: Alignment.centerRight,
+                          child: Icon(
+                            Icons.check_rounded,
+                            color: cs.primary,
+                            size: 20,
+                          ),
+                        ),
+                      ),
               ),
             ],
           ),

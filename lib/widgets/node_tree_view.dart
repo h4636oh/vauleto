@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
+import 'field_selection.dart';
 import 'leaf_value_widget.dart';
 
 class NodeTreeView extends StatelessWidget {
@@ -25,6 +26,58 @@ class NodeTreeView extends StatelessWidget {
       return n;
     }
     return 0;
+  }
+
+  // Selection ids of the rows, shared by [leavesOf] and the rows built.
+  static String _rootId() => 'f';
+  static String _rootItemId(int i) => 'f[$i]';
+  static String _keyId(String key) => 'f.$key';
+  static String _keyItemId(String key, int i) => 'f.$key[$i]';
+
+  static String _visible(String key) =>
+      key.replaceAll('\u200b', '').trim().isEmpty ? '' : key;
+
+  /// Every row this view shows, in screen order, labelled as copied or
+  /// shared text should call them (a list's items take the list's label).
+  static List<FieldLeaf> leavesOf(VaultEntry entry) {
+    final node = entry.payload;
+    if (node is ScalarNode) {
+      if (node.value.trim().isEmpty) return const [];
+      return [FieldLeaf(id: _rootId(), label: '', value: node.value)];
+    }
+    if (node is ListNode) {
+      return [
+        for (final e in node.items.asMap().entries)
+          if (e.value.trim().isNotEmpty)
+            FieldLeaf(id: _rootItemId(e.key), label: '', value: e.value),
+      ];
+    }
+    if (node is MapNode) {
+      final out = <FieldLeaf>[];
+      for (final e in node.entries.entries) {
+        final label = _visible(e.key);
+        final child = e.value;
+        if (child is ChildScalarNode) {
+          if (child.value.trim().isEmpty) continue;
+          out.add(
+            FieldLeaf(id: _keyId(e.key), label: label, value: child.value),
+          );
+        } else if (child is ChildListNode) {
+          for (final le in child.items.asMap().entries) {
+            if (le.value.trim().isEmpty) continue;
+            out.add(
+              FieldLeaf(
+                id: _keyItemId(e.key, le.key),
+                label: label,
+                value: le.value,
+              ),
+            );
+          }
+        }
+      }
+      return out;
+    }
+    return const [];
   }
 
   @override
@@ -72,6 +125,7 @@ class NodeTreeView extends StatelessWidget {
         LeafValueWidget(
           label: path.length > 1 ? path.last : '',
           value: node.value,
+          selectionId: _rootId(),
         ),
       ]);
     }
@@ -84,7 +138,12 @@ class NodeTreeView extends StatelessWidget {
           .toList();
       if (items.isEmpty) return const SizedBox.shrink();
       return _card(context, [
-        for (final e in items) LeafValueWidget(label: '', value: e.value),
+        for (final e in items)
+          LeafValueWidget(
+            label: '',
+            value: e.value,
+            selectionId: _rootItemId(e.key),
+          ),
       ]);
     }
 
@@ -97,9 +156,7 @@ class NodeTreeView extends StatelessWidget {
         final child = e.value;
         final currentPath = [...path, subKey];
 
-        final visibleLabel = subKey.replaceAll('\u200b', '').trim().isEmpty
-            ? ''
-            : subKey;
+        final visibleLabel = _visible(subKey);
 
         if (child is ChildScalarNode) {
           if (child.value.trim().isEmpty) continue;
@@ -107,6 +164,7 @@ class NodeTreeView extends StatelessWidget {
             LeafValueWidget(
               label: visibleLabel,
               value: child.value,
+              selectionId: _keyId(subKey),
             ),
           );
         } else if (child is ChildListNode) {
@@ -119,7 +177,11 @@ class NodeTreeView extends StatelessWidget {
           if (visibleLabel.isEmpty) {
             for (final le in listTake) {
               children.add(
-                LeafValueWidget(label: '', value: le.value),
+                LeafValueWidget(
+                  label: '',
+                  value: le.value,
+                  selectionId: _keyItemId(subKey, le.key),
+                ),
               );
             }
           } else {
@@ -143,6 +205,7 @@ class NodeTreeView extends StatelessWidget {
                       LeafValueWidget(
                         label: '',
                         value: le.value,
+                        selectionId: _keyItemId(subKey, le.key),
                       ),
                   ],
                 ),

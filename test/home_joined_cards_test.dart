@@ -169,9 +169,9 @@ void main() {
     _expectCorners(tester, 'Bank card', _small, _big);
   });
 
-  testWidgets('long-press opens the document actions', (tester) async {
+  testWidgets('the ⋮ button opens the document actions', (tester) async {
     await _pump(tester, ['Aadhaar']);
-    await tester.longPress(find.text('Aadhaar'));
+    await tester.tap(find.byTooltip('More actions'));
     await tester.pumpAndSettle();
     expect(find.text('Copy'), findsOneWidget);
     expect(find.text('Delete'), findsOneWidget);

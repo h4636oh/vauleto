@@ -230,8 +230,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SettingsTile(
                 icon: LucideIcons.scale,
                 title: 'License',
-                subtitle: 'GNU GPL v2',
-                onTap: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html'),
+                subtitle: 'GNU GPL v3 · free software',
+                onTap: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-3.0.html'),
               ),
               SettingsTile(
                 icon: LucideIcons.bug,

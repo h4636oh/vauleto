@@ -67,6 +67,67 @@ class ShareService {
     });
   }
 
+  /// Shares several documents in one share sheet: every attached file of
+  /// each (named after its document), with all their text as the message.
+  /// Files are deleted once the share sheet returns.
+  static Future<bool> shareEntries(List<VaultEntry> entries) async {
+    if (entries.isEmpty) return false;
+    if (entries.length == 1) {
+      final only = entries.single;
+      return shareEntry(
+        only,
+        includeText: true,
+        attachmentIds: {for (final a in only.resolvedAttachments) a.id},
+      );
+    }
+    final text = entries.map(entryText).join('\n\n———\n\n');
+    final subject = '${entries.length} documents';
+
+    return AppLifecycleManager.runWithShareSheet(() async {
+      Directory? dir;
+      try {
+        final files = <XFile>[];
+        final used = <String>{};
+        for (final entry in entries) {
+          final attachments = entry.resolvedAttachments;
+          if (attachments.isEmpty) continue;
+          if (dir == null) {
+            final tempDir = await TempFiles.shareDirectory();
+            dir = await Directory('${tempDir.path}/share-${DateTime.now().microsecondsSinceEpoch}').create();
+          }
+          final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
+          final base = safe.isEmpty ? 'document' : safe;
+          for (var i = 0; i < attachments.length; i++) {
+            final att = attachments[i];
+            final raw = att.dataBase64;
+            final bytes = base64Decode(raw.contains(',') ? raw.split(',').last : raw);
+            final ext = att.isPdf ? 'pdf' : 'jpg';
+            var name = attachments.length == 1 ? '$base.$ext' : '$base ${i + 1}.$ext';
+            for (var n = 2; !used.add(name); n++) {
+              name = '$base ($n)${attachments.length == 1 ? '' : ' ${i + 1}'}.$ext';
+            }
+            final file = File('${dir.path}/$name');
+            await file.writeAsBytes(bytes);
+            files.add(XFile(file.path, mimeType: att.isPdf ? 'application/pdf' : 'image/jpeg', name: name));
+          }
+        }
+        if (files.isEmpty) {
+          await Share.share(text, subject: subject);
+        } else {
+          await Share.shareXFiles(files, text: text, subject: subject);
+        }
+        return true;
+      } catch (e) {
+        debugPrint('Error sharing documents: $e');
+        return false;
+      } finally {
+        try {
+          if (dir != null && await dir.exists()) await dir.delete(recursive: true);
+        } catch (_) {}
+      }
+    });
+  }
+
   /// Shares a single field value via native share sheet.
   static Future<bool> shareFieldText(String label, String value) async {
     return AppLifecycleManager.runWithShareSheet(() async {

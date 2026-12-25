@@ -340,7 +340,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
             crossAxisAlignment: WrapCrossAlignment.center,
             children: [
               Text(
-                'Vauleto is free software under the GNU GPL v2.',
+                'Vauleto is free software under the GNU GPL v3.',
                 style: theme.textTheme.bodySmall?.copyWith(
                   color: cs.onSurfaceVariant,
                 ),
@@ -353,7 +353,7 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                   ),
                 ),
                 onPressed: () => NativeBridge.launchUrl(
-                  'https://www.gnu.org/licenses/gpl-2.0.html',
+                  'https://www.gnu.org/licenses/gpl-3.0.html',
                 ),
                 child: const Text('Read the license'),
               ),

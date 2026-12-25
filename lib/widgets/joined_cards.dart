@@ -787,18 +787,24 @@ class _JoinedTileState extends State<_JoinedTile>
             _width = box.maxWidth;
             return RawGestureDetector(
               behavior: HitTestBehavior.translucent,
-              gestures: {
-                _SwipeRecognizer:
-                    GestureRecognizerFactoryWithHandlers<_SwipeRecognizer>(
-                      () => _SwipeRecognizer(debugOwner: this),
-                      (r) => r
-                        ..slop = _slop
-                        ..dragStartBehavior = DragStartBehavior.down
-                        ..onStart = ((_) => _start())
-                        ..onUpdate = ((d) => _update(d.delta.dx))
-                        ..onEnd = ((d) => _end(d.velocity.pixelsPerSecond.dx)),
-                    ),
-              },
+              // No actions on either side (e.g. while selecting): no swipe.
+              gestures: widget.item.start.isEmpty && widget.item.end.isEmpty
+                  ? const {}
+                  : {
+                      _SwipeRecognizer:
+                          GestureRecognizerFactoryWithHandlers<
+                            _SwipeRecognizer
+                          >(
+                            () => _SwipeRecognizer(debugOwner: this),
+                            (r) => r
+                              ..slop = _slop
+                              ..dragStartBehavior = DragStartBehavior.down
+                              ..onStart = ((_) => _start())
+                              ..onUpdate = ((d) => _update(d.delta.dx))
+                              ..onEnd = ((d) =>
+                                  _end(d.velocity.pixelsPerSecond.dx)),
+                          ),
+                    },
               child: ValueListenableBuilder<bool>(
                 valueListenable: _isOpen,
                 child: tile,

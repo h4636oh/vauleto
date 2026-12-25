@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:vauleto/link/link_escrow.dart';
 import 'package:vauleto/link/link_locked_ui.dart';
 import 'package:vauleto/screens/link_locked_info_screen.dart';
+import 'package:vauleto/widgets/settings_tiles.dart';
 
 LinkEscrowInfo _info({int failures = 0, int remembered = 0, int? expiresAt, bool? weakPin = false}) => LinkEscrowInfo(
   browserId: 'b1',
@@ -205,6 +206,77 @@ void main() {
       await tester.pump();
       expect(field(tester).controller!.text, '4938271605');
       expect(field(tester).keyboardType, TextInputType.visiblePassword);
+    });
+  });
+
+  group('Setup steps 1 and 3 in connected cards', () {
+    Future<void> open(WidgetTester tester, void Function(LockedSetupChoice?) got) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Builder(
+            builder: (ctx) => TextButton(
+              onPressed: () async => got(await showUseWhileLockedSetup(ctx, browserName: 'Chrome on laptop')),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      );
+      await tester.tap(find.text('open'));
+      await tester.pumpAndSettle();
+    }
+
+    Future<void> toStep3(WidgetTester tester) async {
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byKey(const Key('locked-pin')), 'Kiwi-4938');
+      await tester.enterText(find.byKey(const Key('locked-pin-confirm')), 'Kiwi-4938');
+      await tester.tap(find.text('Next'));
+      await tester.pumpAndSettle();
+    }
+
+    testWidgets('step 1: every fact is a row in one SettingsGroup', (tester) async {
+      await open(tester, (_) {});
+      expect(find.byType(SettingsGroup), findsOneWidget);
+      final rows = find.descendant(of: find.byType(SettingsGroup), matching: find.byType(SettingsTile));
+      expect(rows, findsNWidgets(6));
+      for (final t in [
+        'Chrome on laptop can copy while Vauleto is locked',
+        'Only after typing a PIN',
+        'Anyone with that computer and the PIN can too',
+        'Your phone shows a notification each time',
+        '5 wrong PINs turn this off',
+        'Closing Vauleto from Recents stops it',
+      ]) {
+        expect(find.descendant(of: find.byType(SettingsGroup), matching: find.text(t)), findsOneWidget);
+      }
+      expect(tester.widget<SettingsTile>(rows.first).icon, isNotNull);
+    });
+
+    testWidgets('step 3: radio rows in a SettingsGroup, 7 days by default, same result', (tester) async {
+      LockedSetupChoice? got;
+      await open(tester, (c) => got = c);
+      await toStep3(tester);
+      expect(find.text('Step 3 of 3'), findsOneWidget);
+      final radios = find.descendant(of: find.byType(SettingsGroup), matching: find.byType(SettingsRadioTile));
+      expect(radios, findsNWidgets(lockedLifetimes.length));
+      final selected = [
+        for (final r in tester.widgetList<SettingsRadioTile>(radios))
+          if (r.selected) r.title,
+      ];
+      expect(selected, ['7 days']);
+      // Never: the warning appears as its own card.
+      await tester.tap(find.text('Never'));
+      await tester.pump();
+      expect(find.byType(SettingsGroup), findsNWidgets(2));
+      expect(find.descendant(of: find.byType(SettingsGroup).last, matching: find.text(lockedNeverWarning)), findsOneWidget);
+      // Back to 30 days and turn on.
+      await tester.tap(find.text('30 days'));
+      await tester.pump();
+      expect(find.byType(SettingsGroup), findsOneWidget);
+      await tester.tap(find.text('Turn on'));
+      await tester.pumpAndSettle();
+      expect(got?.pin, 'Kiwi-4938');
+      expect(got?.lifetime, const Duration(days: 30));
     });
   });
 

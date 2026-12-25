@@ -28,10 +28,9 @@ const lockedLifetimes = <(String, Duration?)>[
 /// Three steps on a full page: what it allows, a PIN (typed twice), and when
 /// it turns off. Returns null when cancelled.
 Future<LockedSetupChoice?> showUseWhileLockedSetup(BuildContext context, {required String browserName}) =>
-    Navigator.of(context).push<LockedSetupChoice>(MaterialPageRoute(
-      fullscreenDialog: true,
-      builder: (_) => _SetupPage(browserName: browserName),
-    ));
+    Navigator.of(context).push<LockedSetupChoice>(
+      MaterialPageRoute(fullscreenDialog: true, builder: (_) => _SetupPage(browserName: browserName)),
+    );
 
 class _SetupPage extends StatefulWidget {
   const _SetupPage({required this.browserName});
@@ -48,6 +47,7 @@ class _SetupPageState extends State<_SetupPage> {
   final _confirm = TextEditingController();
   final _pinFocus = FocusNode();
   int _step = 0;
+
   /// Letters and numbers (the default), or numbers only: only picks the
   /// keyboard and the hint; [linkPinProblem] accepts either kind of PIN.
   bool _letters = true;
@@ -134,7 +134,7 @@ class _SetupPageState extends State<_SetupPage> {
             ...switch (_step) {
               0 => _allows(),
               1 => _pinStep(theme),
-              _ => _expiryStep(),
+              _ => _expiryStep(cs),
             },
             if (_error != null)
               Padding(
@@ -161,7 +161,11 @@ class _SetupPageState extends State<_SetupPage> {
     );
   }
 
+  /// Step 1: what turning it on allows, as connected cards.
   List<Widget> _allows() => [
+    const SizedBox(height: 8),
+    SettingsGroup(
+      children: [
         SettingsTile(
           icon: LucideIcons.lockKeyholeOpen,
           title: '${widget.browserName} can copy while Vauleto is locked',
@@ -177,20 +181,16 @@ class _SetupPageState extends State<_SetupPage> {
           title: 'Anyone with that computer and the PIN can too',
           subtitle: 'While it is on the same Wi-Fi as this phone',
         ),
-        const SettingsTile(
-          icon: LucideIcons.bell,
-          title: 'Your phone shows a notification each time',
-        ),
+        const SettingsTile(icon: LucideIcons.bell, title: 'Your phone shows a notification each time'),
         const SettingsTile(
           icon: LucideIcons.shieldOff,
           title: '5 wrong PINs turn this off',
           subtitle: 'Counted by this phone\'s secure hardware (Android 12 and later)',
         ),
-        const SettingsTile(
-          icon: LucideIcons.x,
-          title: 'Closing Vauleto from Recents stops it',
-        ),
-      ];
+        const SettingsTile(icon: LucideIcons.x, title: 'Closing Vauleto from Recents stops it'),
+      ],
+    ),
+  ];
 
   /// Switches the keyboard; a PIN typed with letters does not fit "Numbers
   /// only", so both fields start over then.
@@ -222,13 +222,16 @@ class _SetupPageState extends State<_SetupPage> {
     final formatters = _letters ? null : [FilteringTextInputFormatter.digitsOnly];
     return [
       Padding(
-        padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'You type this PIN in the extension. It is only for ${widget.browserName}.',
-              style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Text(
+                'You type this PIN in the extension. It is only for ${widget.browserName}.',
+                style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+              ),
             ),
             const SizedBox(height: 16),
             SizedBox(
@@ -291,26 +294,39 @@ class _SetupPageState extends State<_SetupPage> {
     ];
   }
 
-  List<Widget> _expiryStep() => [
+  /// Step 3: when it turns off by itself, as radio rows in connected cards.
+  List<Widget> _expiryStep(ColorScheme cs) => [
+    const SizedBox(height: 8),
+    SettingsGroup(
+      children: [
         for (var i = 0; i < lockedLifetimes.length; i++)
-          SettingsTile(
+          SettingsRadioTile(
+            key: ValueKey('locked-lifetime-$i'),
             icon: lockedLifetimes[i].$2 == null ? LucideIcons.infinity : LucideIcons.timer,
             title: lockedLifetimes[i].$1,
             subtitle: lockedLifetimes[i].$2 == null ? 'Stays on until you turn it off here.' : null,
-            trailing: i == _lifetime ? const Icon(LucideIcons.check) : null,
+            selected: i == _lifetime,
             onTap: () => setState(() => _lifetime = i),
           ),
-        if (lockedLifetimes[_lifetime].$2 == null)
-          const SettingsTile(
-            icon: LucideIcons.triangleAlert,
+      ],
+    ),
+    if (lockedLifetimes[_lifetime].$2 == null) ...[
+      const SizedBox(height: 16),
+      SettingsGroup(
+        children: [
+          SettingsTile(
+            leading: Icon(LucideIcons.triangleAlert, size: 24, color: cs.error),
             title: 'Never expires',
             subtitle: lockedNeverWarning,
           ),
-        const SettingsFooter(
-          'You confirm with your fingerprint or phone PIN. The PIN is never stored: it opens a copy of the vault '
-          'key that only this phone\'s secure hardware can use.',
-        ),
-      ];
+        ],
+      ),
+    ],
+    const SettingsFooter(
+      'You confirm with your fingerprint or phone PIN. The PIN is never stored: it opens a copy of the vault '
+      'key that only this phone\'s secure hardware can use.',
+    ),
+  ];
 }
 
 /// The PIN hint for each keyboard (both kinds are always accepted).
@@ -364,10 +380,7 @@ class LockedAccessLog extends StatelessWidget {
           SettingsTile(
             icon: LucideIcons.history,
             title: e.what,
-            subtitle: [
-              if (showBrowser) e.browser,
-              fmt.format(DateTime.fromMillisecondsSinceEpoch(e.at)),
-            ].join(' · '),
+            subtitle: [if (showBrowser) e.browser, fmt.format(DateTime.fromMillisecondsSinceEpoch(e.at))].join(' · '),
           ),
       ],
     );

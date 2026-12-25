@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../link/link_controller.dart';
@@ -9,8 +8,11 @@ import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/document_scanner_service.dart';
+import '../services/share_service.dart';
 import '../widgets/app_snack.dart';
+import '../widgets/document_pages_header.dart';
 import '../widgets/document_widgets.dart';
+import '../widgets/export_pdf_sheet.dart';
 import '../widgets/filter_sheet.dart';
 import '../widgets/motion.dart';
 import '../widgets/person_picker.dart';
@@ -18,10 +20,12 @@ import '../widgets/settings_tiles.dart';
 import '../widgets/share_entry_sheet.dart';
 import '../widgets/joined_cards.dart';
 import '../widgets/loading_indicator.dart';
+import '../widgets/lock_screen.dart';
 import '../widgets/vauleto_app_icon.dart';
 import 'credential_detail_screen.dart';
 import 'entry_editor_screen.dart';
 import 'onboarding_guide_screen.dart';
+import 'present_mode_screen.dart';
 import 'backup_screen.dart';
 import 'settings_screen.dart';
 import '../services/app_settings.dart';
@@ -29,6 +33,12 @@ import '../services/app_settings.dart';
 /// Home: search everything, copy the numbers you need, browse documents.
 class VaultHomeScreen extends ConsumerStatefulWidget {
   const VaultHomeScreen({super.key});
+
+  /// Shares several selected documents in one share sheet (replaceable in
+  /// tests).
+  @visibleForTesting
+  static Future<bool> Function(List<VaultEntry> entries) shareDocuments =
+      ShareService.shareEntries;
 
   @override
   ConsumerState<VaultHomeScreen> createState() => _VaultHomeScreenState();
@@ -45,8 +55,16 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   /// with the filter sheet so taps there apply live.
   final ValueNotifier<bool> _expiringOnly = ValueNotifier(false);
 
-  /// FAB label collapses while scrolling down through the list.
-  bool _fabExtended = true;
+  /// Ids of the documents picked by a long-press; null when not selecting.
+  /// Picks hidden by a filter or search stay picked (they come back when the
+  /// filter is cleared) but are not counted or acted on: the bar and every
+  /// action only use the selected documents that are on screen.
+  Set<String>? _selection;
+
+  bool get _selecting => _selection != null;
+
+  /// Opening a document waits a moment for its preview; ignore extra taps.
+  bool _opening = false;
 
   /// When the last backup was made; read each time the list is shown.
   DateTime? _lastBackup;
@@ -264,7 +282,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     final result = await DocumentScannerService.processRawSharedMedia(mediaMap);
     if (!mounted) return;
     if (result == null) {
-      showAppSnack(context, 'Could not process shared file', icon: Icons.error_outline_rounded);
+      showAppSnack(
+        context,
+        'Could not process shared file',
+        icon: Icons.error_outline_rounded,
+      );
       return;
     }
 
@@ -290,8 +312,17 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 
   void _openDocument(VaultEntry entry) {
-    _unfocusThen(() {
-      CredentialDetailScreen.open(context, entry: entry);
+    if (_opening) return;
+    _opening = true;
+    _unfocusThen(() async {
+      try {
+        // The preview is decoded before the page flies in, so the flight
+        // shows it from its first frame (at most a short wait).
+        await DocumentHero.prepare(context, entry);
+        if (mounted) await CredentialDetailScreen.open(context, entry: entry);
+      } finally {
+        _opening = false;
+      }
     });
   }
 
@@ -443,6 +474,291 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     showAppSnack(context, text, icon: Icons.error_outline_rounded);
   }
 
+  // ------------------------------------------------------------- selection
+
+  /// The documents on screen right now: the browse list, or the search's
+  /// matching documents.
+  List<VaultEntry> _visibleDocs(VaultState state) {
+    final query = state.searchQuery.trim();
+    return query.isEmpty ? _browseDocs(state) : _searchHits(state, query).docs;
+  }
+
+  /// The selected documents that are on screen, in list order.
+  List<VaultEntry> _selectedDocs(VaultState state) {
+    final picked = _selection;
+    if (picked == null) return const [];
+    return _visibleDocs(state).where((e) => picked.contains(e.id)).toList();
+  }
+
+  /// Long-press: starts selecting, with this document picked.
+  void _startSelection(VaultEntry entry) {
+    VauletoMotion.mediumHaptic();
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _selection = {entry.id});
+  }
+
+  /// A tap while selecting; un-picking the last one on screen ends it.
+  void _toggleSelected(VaultEntry entry) {
+    final picked = _selection;
+    if (picked == null) return;
+    VauletoMotion.selectionHaptic();
+    setState(() {
+      if (!picked.remove(entry.id)) picked.add(entry.id);
+      if (_selectedDocs(ref.read(vaultProvider)).isEmpty) _selection = null;
+    });
+  }
+
+  void _exitSelection() {
+    if (_selection == null) return;
+    setState(() => _selection = null);
+  }
+
+  /// Select all on screen, or, when they all are, none (ending selection).
+  void _toggleSelectAll(List<VaultEntry> visible) {
+    final picked = _selection;
+    if (picked == null) return;
+    VauletoMotion.selectionHaptic();
+    setState(() {
+      if (visible.every((e) => picked.contains(e.id))) {
+        _selection = null;
+      } else {
+        picked.addAll(visible.map((e) => e.id));
+      }
+    });
+  }
+
+  /// [docs] with their attachments (they decrypt in the background after
+  /// unlock), so shares and exports include every file.
+  Future<List<VaultEntry>> _withAttachments(List<VaultEntry> docs) async {
+    if (docs.every((e) => e.attachmentsLoaded)) return docs;
+    await ref.read(vaultProvider.notifier).attachmentsReady;
+    final byId = {for (final e in ref.read(vaultProvider).entries) e.id: e};
+    return [for (final e in docs) byId[e.id] ?? e];
+  }
+
+  Future<void> _shareSelected(List<VaultEntry> docs) async {
+    if (docs.isEmpty) return;
+    _exitSelection();
+    if (docs.length == 1) {
+      // One document: the usual sheet (pick parts, mask photos).
+      final ready = await _withAttachments(docs);
+      if (mounted) await _shareDocument(ready.single);
+      return;
+    }
+    final ready = await _withAttachments(docs);
+    final ok = await VaultHomeScreen.shareDocuments(ready);
+    if (!ok && mounted) _snack('Share failed');
+  }
+
+  Future<void> _favoriteSelected(List<VaultEntry> docs) async {
+    if (docs.isEmpty) return;
+    final notifier = ref.read(vaultProvider.notifier);
+    final makeFavorite = !docs.every((e) => e.isFavorite);
+    _exitSelection();
+    var changed = 0;
+    for (final e in docs) {
+      if (e.isFavorite == makeFavorite) continue;
+      await notifier.toggleFavorite(e);
+      changed++;
+    }
+    if (!mounted || changed == 0) return;
+    final what = changed == 1 ? '1 document' : '$changed documents';
+    showAppSnack(
+      context,
+      makeFavorite
+          ? 'Added $what to favorites'
+          : 'Removed $what from favorites',
+      icon: makeFavorite ? Icons.star_rounded : Icons.star_outline_rounded,
+    );
+  }
+
+  /// One confirmation, then every selected document goes; Undo restores all.
+  Future<void> _deleteSelected(List<VaultEntry> docs) async {
+    if (docs.isEmpty) return;
+    final cs = Theme.of(context).colorScheme;
+    final title = docs.length == 1
+        ? 'Delete “${docs.single.rootKey}”?'
+        : 'Delete ${docs.length} documents?';
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(title),
+        content: const Text('You can undo this for a few seconds.'),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            style: FilledButton.styleFrom(
+              backgroundColor: cs.error,
+              foregroundColor: cs.onError,
+            ),
+            onPressed: () => Navigator.pop(ctx, true),
+            child: const Text('Delete'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true || !mounted) return;
+    _exitSelection();
+    final notifier = ref.read(vaultProvider.notifier);
+    final removed = <VaultEntry>[];
+    for (final e in docs) {
+      final gone = await notifier.deleteEntry(e.id);
+      if (gone != null) removed.add(gone);
+    }
+    if (!mounted || removed.isEmpty) return;
+    showAppSnack(
+      context,
+      removed.length == 1
+          ? 'Deleted “${removed.single.rootKey}”'
+          : 'Deleted ${removed.length} documents',
+      icon: Icons.delete_outline_rounded,
+      actionLabel: 'Undo',
+      onAction: () async {
+        for (final e in removed) {
+          await notifier.undoDelete(e);
+        }
+      },
+    );
+  }
+
+  /// The overflow's single-document actions (exactly one selected).
+  Future<void> _onSelectionMenu(String action, VaultEntry entry) async {
+    _exitSelection();
+    switch (action) {
+      case 'open':
+        _openDocument(entry);
+      case 'copy':
+        await _copyDocument(entry);
+      case 'edit':
+        _editDocument(entry);
+      case 'present':
+        await PresentModeScreen.open(context, entry);
+      case 'pdf':
+        final ready = await _withAttachments([entry]);
+        if (mounted) await ExportPdfSheet.show(context, ready.single);
+    }
+  }
+
+  /// The contextual bar shown over the top while selecting.
+  Widget _selectionBar(BuildContext context, VaultState state) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final visible = _visibleDocs(state);
+    final docs = _selectedDocs(state);
+    final allPicked =
+        visible.isNotEmpty && visible.every((e) => _selection!.contains(e.id));
+    final allFavorite = docs.isNotEmpty && docs.every((e) => e.isFavorite);
+    final single = docs.length == 1 ? docs.single : null;
+    const density = VisualDensity.compact;
+
+    PopupMenuItem<String> item(String value, IconData icon, String label) =>
+        PopupMenuItem(
+          value: value,
+          child: ListTile(
+            leading: Icon(icon),
+            title: Text(label),
+            contentPadding: EdgeInsets.zero,
+          ),
+        );
+
+    return Padding(
+      key: const ValueKey('home-selection-bar'),
+      padding: const EdgeInsets.fromLTRB(8, 6, 8, 0),
+      child: Material(
+        color: cs.secondaryContainer,
+        elevation: 3,
+        shadowColor: cs.shadow.withValues(alpha: 0.3),
+        shape: const StadiumBorder(),
+        child: SizedBox(
+          height: 56,
+          child: IconTheme.merge(
+            data: IconThemeData(color: cs.onSecondaryContainer),
+            child: Row(
+              children: [
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Done selecting',
+                  visualDensity: density,
+                  icon: const Icon(Icons.close_rounded),
+                  onPressed: _exitSelection,
+                ),
+                const SizedBox(width: 4),
+                Expanded(
+                  child: Text(
+                    '${docs.length} selected',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium?.copyWith(
+                      color: cs.onSecondaryContainer,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+                IconButton(
+                  tooltip: allPicked ? 'Deselect all' : 'Select all',
+                  visualDensity: density,
+                  icon: Icon(
+                    allPicked
+                        ? Icons.deselect_rounded
+                        : Icons.select_all_rounded,
+                  ),
+                  onPressed: visible.isEmpty
+                      ? null
+                      : () => _toggleSelectAll(visible),
+                ),
+                IconButton(
+                  tooltip: 'Share',
+                  visualDensity: density,
+                  icon: const Icon(Icons.share_rounded),
+                  onPressed: docs.isEmpty ? null : () => _shareSelected(docs),
+                ),
+                IconButton(
+                  tooltip: allFavorite
+                      ? 'Remove from favorites'
+                      : 'Add to favorites',
+                  visualDensity: density,
+                  icon: Icon(
+                    allFavorite
+                        ? Icons.star_rounded
+                        : Icons.star_outline_rounded,
+                  ),
+                  onPressed: docs.isEmpty
+                      ? null
+                      : () => _favoriteSelected(docs),
+                ),
+                IconButton(
+                  tooltip: 'Delete',
+                  visualDensity: density,
+                  icon: const Icon(Icons.delete_outline_rounded),
+                  onPressed: docs.isEmpty ? null : () => _deleteSelected(docs),
+                ),
+                if (single != null)
+                  PopupMenuButton<String>(
+                    tooltip: 'More',
+                    icon: const Icon(Icons.more_vert_rounded),
+                    onSelected: (a) => _onSelectionMenu(a, single),
+                    itemBuilder: (ctx) => [
+                      item('open', LucideIcons.fileText, 'Open'),
+                      if (primaryField(single) != null)
+                        item('copy', Icons.copy_rounded, 'Copy'),
+                      item('edit', Icons.edit_outlined, 'Edit'),
+                      item('present', LucideIcons.presentation, 'Present'),
+                      item('pdf', LucideIcons.fileDown, 'Export as PDF'),
+                    ],
+                  )
+                else
+                  const SizedBox(width: 4),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
   // ----------------------------------------------------------------- build
 
   @override
@@ -463,76 +779,112 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         _backupNudgeDismissed = false;
         _searchController.clear();
         _introduced = false;
+        _selection = null;
       }
     });
 
-    return Stack(
-      fit: StackFit.expand,
-      children: [
-        Scaffold(
-          body: SafeArea(
-            bottom: false,
-            child: GestureDetector(
-              behavior: HitTestBehavior.translucent,
-              onTap: () => FocusManager.instance.primaryFocus?.unfocus(),
-              // Unlock only completes once entries are decrypted, so this is
-              // just a fallback for an unlocked-but-still-loading vault.
-              child:
-                  state.isAppUnlocked &&
-                      state.isLoading &&
-                      state.entries.isEmpty
-                  ? const Center(child: LoadingIndicator())
-                  : _buildContent(context, state),
+    final selecting = _selecting && state.isAppUnlocked;
+    return PopScope(
+      // Back ends selecting before it leaves the app.
+      canPop: !selecting,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _exitSelection();
+      },
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          Scaffold(
+            body: SafeArea(
+              bottom: false,
+              child: Stack(
+                children: [
+                  Positioned.fill(
+                    child: GestureDetector(
+                      behavior: HitTestBehavior.translucent,
+                      onTap: () =>
+                          FocusManager.instance.primaryFocus?.unfocus(),
+                      // Unlock only completes once entries are decrypted, so
+                      // this is just a fallback for an unlocked-but-still-
+                      // loading vault.
+                      child:
+                          state.isAppUnlocked &&
+                              state.isLoading &&
+                              state.entries.isEmpty
+                          ? const Center(child: LoadingIndicator())
+                          : _buildContent(context, state),
+                    ),
+                  ),
+                  // Over the wordmark row while selecting; stays put while
+                  // the list scrolls under it.
+                  Positioned(
+                    top: 0,
+                    left: 0,
+                    right: 0,
+                    child: AnimatedSwitcher(
+                      duration: VauletoMotion.fast,
+                      switchInCurve: Curves.easeOutCubic,
+                      switchOutCurve: Curves.easeInCubic,
+                      transitionBuilder: (child, anim) => FadeTransition(
+                        opacity: anim,
+                        child: SlideTransition(
+                          position: Tween<Offset>(
+                            begin: const Offset(0, -0.3),
+                            end: Offset.zero,
+                          ).animate(anim),
+                          child: child,
+                        ),
+                      ),
+                      child: selecting
+                          ? _selectionBar(context, state)
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+                ],
+              ),
             ),
+            floatingActionButton: state.isAppUnlocked
+                ? _buildFabs(state)
+                : null,
           ),
-          floatingActionButton: state.isAppUnlocked ? _buildFabs(state) : null,
-        ),
-        AnimatedSwitcher(
-          duration: VauletoMotion.slow,
-          switchInCurve: Curves.easeOutCubic,
-          switchOutCurve: Curves.easeInCubic,
-          transitionBuilder: (child, animation) => FadeTransition(
-            opacity: animation,
-            child: ScaleTransition(
-              scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
-              child: child,
+          AnimatedSwitcher(
+            duration: VauletoMotion.slow,
+            switchInCurve: Curves.easeOutCubic,
+            switchOutCurve: Curves.easeInCubic,
+            transitionBuilder: (child, animation) => FadeTransition(
+              opacity: animation,
+              child: ScaleTransition(
+                scale: Tween<double>(begin: 0.96, end: 1).animate(animation),
+                child: child,
+              ),
             ),
+            child: state.isAppUnlocked
+                ? const SizedBox.shrink(key: ValueKey('unlocked-overlay'))
+                : KeyedSubtree(
+                    key: const ValueKey('locked-overlay'),
+                    child: _buildLockScreen(context, theme, cs),
+                  ),
           ),
-          child: state.isAppUnlocked
-              ? const SizedBox.shrink(key: ValueKey('unlocked-overlay'))
-              : KeyedSubtree(
-                  key: const ValueKey('locked-overlay'),
-                  child: _buildLockScreen(context, theme, cs),
-                ),
-        ),
-      ],
+        ],
+      ),
     );
   }
 
-  /// Add (bottom-right); collapses to an icon while scrolling down the list.
+  /// Add (bottom-right): a large round button with just a plus. It steps
+  /// aside while selecting; the Scaffold lifts it above snackbars, and the
+  /// browser-link badge sits bottom-left, clear of it.
   Widget _buildFabs(VaultState state) {
-    Widget label(IconData icon, String text) => Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon),
-        AnimatedSize(
-          duration: VauletoMotion.normal,
-          curve: Curves.easeOutCubic,
-          child: _fabExtended
-              ? Padding(
-                  padding: const EdgeInsets.only(left: 10),
-                  child: Text(text),
-                )
-              : const SizedBox.shrink(),
-        ),
-      ],
-    );
-
-    return FloatingActionButton.extended(
-      heroTag: 'home-add-fab',
-      onPressed: _showAddSheet,
-      extendedPadding: const EdgeInsets.symmetric(horizontal: 16),
-      label: label(LucideIcons.plus, 'Add'),
+    return AnimatedScale(
+      scale: _selecting ? 0 : 1,
+      duration: VauletoMotion.fast,
+      curve: Curves.easeOutCubic,
+      child: FloatingActionButton.large(
+        key: const ValueKey('home-add-fab'),
+        heroTag: 'home-add-fab',
+        tooltip: 'Add a document',
+        shape: const CircleBorder(),
+        onPressed: _selecting ? null : _showAddSheet,
+        child: const Icon(LucideIcons.plus, size: 36),
+      ),
     );
   }
 
@@ -626,37 +978,35 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     }
 
     final empty = state.entries.isEmpty && !searching;
-    // Clearance for the FAB — only when there is a list to scroll past it.
+    // Clearance for the 96 dp FAB — only when there is a list to scroll
+    // past it.
     if (!empty) {
-      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 104)));
+      slivers.add(const SliverToBoxAdapter(child: SizedBox(height: 132)));
     }
-    return NotificationListener<UserScrollNotification>(
-      onNotification: (n) {
-        final extend = n.direction != ScrollDirection.reverse;
-        if (n.direction != ScrollDirection.idle && extend != _fabExtended) {
-          setState(() => _fabExtended = extend);
-        }
-        return false;
-      },
-      child: CustomScrollView(
-        keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
-        physics: empty ? const NeverScrollableScrollPhysics() : null,
-        slivers: slivers,
-      ),
+    return CustomScrollView(
+      keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+      physics: empty ? const NeverScrollableScrollPhysics() : null,
+      slivers: slivers,
     );
   }
 
   // --------------------------------------------------------------- browse
 
-  List<Widget> _buildBrowse(BuildContext context, VaultState state) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
+  /// The browse list: the provider's filters, then the local Expiring one.
+  List<VaultEntry> _browseDocs(VaultState state) {
     var docs = state.filteredEntries;
     if (HomeFilters.expiringActive(state, _expiringOnly.value)) {
       docs = docs.where(needsAttention).toList()
         ..sort((a, b) => (a.expiresAt ?? 0).compareTo(b.expiresAt ?? 0));
     }
+    return docs;
+  }
+
+  List<Widget> _buildBrowse(BuildContext context, VaultState state) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+
+    final docs = _browseDocs(state);
     final firstShow = !_introduced && docs.isNotEmpty;
     if (docs.isNotEmpty) _introduced = true;
 
@@ -719,8 +1069,31 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   /// reusing it is the only way to get the editor's swipe behaviour without
   /// copying its physics. A personal vault holds tens of documents, and each
   /// card is a RepaintBoundary, so laying them all out is cheap.
+  ///
+  /// While selecting, cards have no swipe actions: a tap picks or un-picks.
   Widget _documentGroup(List<VaultEntry> docs, String id) {
     final cs = Theme.of(context).colorScheme;
+    final picked = _selection;
+    if (picked != null) {
+      return JoinedCardColumn(
+        key: ValueKey('$id-$_groupEpoch'),
+        color: _cardColor(cs),
+        items: [
+          for (final e in docs)
+            JoinedCardItem(
+              key: ValueKey(e.id),
+              child: _DocumentCard(
+                entry: e,
+                selecting: true,
+                selected: picked.contains(e.id),
+                onOpen: () => _toggleSelected(e),
+                onLongPress: () => _toggleSelected(e),
+                onMore: () => _showDocumentActions(e),
+              ),
+            ),
+        ],
+      );
+    }
     return JoinedCardColumn(
       key: ValueKey('$id-$_groupEpoch'),
       color: _cardColor(cs),
@@ -761,6 +1134,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
             child: _DocumentCard(
               entry: e,
               onOpen: () => _openDocument(e),
+              onLongPress: () => _startSelection(e),
               onMore: () => _showDocumentActions(e),
             ),
           ),
@@ -911,13 +1285,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   // --------------------------------------------------------------- search
 
-  List<Widget> _buildSearchResults(
-    BuildContext context,
-    VaultState state,
-    String query,
-  ) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
+  /// Field matches and matching documents for [query].
+  ({List<({VaultEntry entry, DocField field})> fields, List<VaultEntry> docs})
+  _searchHits(VaultState state, String query) {
     final q = query.toLowerCase();
 
     final fieldHits = <({VaultEntry entry, DocField field})>[];
@@ -941,6 +1311,17 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       }
       if (titleHit || anyField) docHits.add(e);
     }
+    return (fields: fieldHits, docs: docHits);
+  }
+
+  List<Widget> _buildSearchResults(
+    BuildContext context,
+    VaultState state,
+    String query,
+  ) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final (fields: fieldHits, docs: docHits) = _searchHits(state, query);
 
     if (fieldHits.isEmpty && docHits.isEmpty) {
       return [
@@ -1101,106 +1482,36 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     ThemeData theme,
     ColorScheme cs,
   ) {
-    const lockBg = Color(0xFF1C1412);
     final vault = ref.watch(vaultProvider);
-    final error = vault.errorMessage;
-    final busy = _unlockInFlight || vault.isLoading;
-    return Scaffold(
-      key: const ValueKey('locked'),
-      backgroundColor: lockBg,
-      body: Center(
-        child: Padding(
-          padding: const EdgeInsets.all(32.0),
-          child: Column(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              const FloatingPulse(child: VauletoAppIcon(size: 84)),
-              const SizedBox(height: 24),
-              StaggeredEntrance(
-                index: 0,
-                child: Text(
-                  'Vauleto is locked',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontWeight: FontWeight.bold,
-                    color: Colors.white,
-                  ),
-                ),
-              ),
-              if (error != null) ...[
-                const SizedBox(height: 16),
-                Text(
-                  error,
-                  textAlign: TextAlign.center,
-                  style: theme.textTheme.bodySmall?.copyWith(color: cs.error),
-                ),
-              ],
-              const SizedBox(height: 32),
-              StaggeredEntrance(
-                index: 1,
-                child: SizedBox(
-                  height: 52,
-                  width: double.infinity,
-                  child: AnimatedSwitcher(
-                    duration: VauletoMotion.normal,
-                    switchInCurve: Curves.easeOutCubic,
-                    switchOutCurve: Curves.easeInCubic,
-                    transitionBuilder: (child, anim) => FadeTransition(
-                      opacity: anim,
-                      child: ScaleTransition(
-                        scale: Tween<double>(begin: 0.85, end: 1).animate(anim),
-                        child: child,
-                      ),
-                    ),
-                    child: busy
-                        ? const LoadingIndicator.small(
-                            key: ValueKey('unlocking'),
-                            color: VauletoAppIcon.coral,
-                          )
-                        : SizedBox(
-                            key: const ValueKey('unlock'),
-                            width: double.infinity,
-                            height: 52,
-                            child: FilledButton.icon(
-                              icon: const Icon(Icons.fingerprint_rounded),
-                              label: const Text('Unlock'),
-                              style: FilledButton.styleFrom(
-                                backgroundColor: VauletoAppIcon.coral,
-                                foregroundColor: Colors.white,
-                                padding: const EdgeInsets.symmetric(
-                                  horizontal: 28,
-                                  vertical: 14,
-                                ),
-                              ),
-                              onPressed: () {
-                                VauletoMotion.selectionHaptic();
-                                _promptUnlock(manual: true);
-                              },
-                            ),
-                          ),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
+    return VauletoLockScreen(
+      busy: _unlockInFlight || vault.isLoading,
+      error: vault.errorMessage,
+      onUnlock: () => _promptUnlock(manual: true),
     );
   }
 }
 
 /// A document row: preview, name and its main number, inside a joined
 /// card (the group supplies the surface and the swipe actions).
-/// Tap opens; long-press or the ⋮ button shows every action; swipe right to
-/// copy/share, left to edit/delete. A person badge sits on the preview.
+/// Tap opens; long-press starts selecting; the ⋮ button shows every action;
+/// swipe right to copy/share, left to edit/delete. A person badge sits on
+/// the preview. While selecting, a tap picks it: a picked card is tinted and
+/// its ⋮ becomes a check circle.
 class _DocumentCard extends StatelessWidget {
   final VaultEntry entry;
   final VoidCallback onOpen;
+  final VoidCallback onLongPress;
   final VoidCallback onMore;
+  final bool selecting;
+  final bool selected;
 
   const _DocumentCard({
     required this.entry,
     required this.onOpen,
+    required this.onLongPress,
     required this.onMore,
+    this.selecting = false,
+    this.selected = false,
   });
 
   @override
@@ -1209,93 +1520,118 @@ class _DocumentCard extends StatelessWidget {
     final cs = theme.colorScheme;
     final primary = primaryField(entry);
 
-    return InkWell(
-      onTap: () {
-        VauletoMotion.selectionHaptic();
-        onOpen();
-      },
-      onLongPress: () {
-        VauletoMotion.mediumHaptic();
-        onMore();
-      },
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-        child: Row(
-          children: [
-            Stack(
-              clipBehavior: Clip.none,
-              children: [
-                Hero(
-                  tag: 'doc-thumb-${entry.id}',
-                  child: DocumentThumb(entry: entry),
-                ),
-                if (entry.person != null)
-                  Positioned(
-                    right: -5,
-                    bottom: -5,
-                    child: Tooltip(
-                      message: entry.person!,
-                      child: Container(
-                        padding: const EdgeInsets.all(2),
-                        decoration: BoxDecoration(
-                          // Ring in the card colour so it reads as a badge.
-                          color: _VaultHomeScreenState._cardColor(cs),
-                          shape: BoxShape.circle,
-                        ),
-                        child: PersonAvatar(name: entry.person!, size: 22),
-                      ),
-                    ),
-                  ),
-              ],
+    final trailing = selecting
+        ? Padding(
+            key: const ValueKey('check'),
+            padding: const EdgeInsets.all(10),
+            child: AnimatedSwitcher(
+              duration: VauletoMotion.fast,
+              transitionBuilder: (child, anim) =>
+                  ScaleTransition(scale: anim, child: child),
+              child: Icon(
+                selected
+                    ? Icons.check_circle_rounded
+                    : Icons.radio_button_unchecked_rounded,
+                key: ValueKey(selected),
+                size: 24,
+                color: selected ? cs.primary : cs.onSurfaceVariant,
+                semanticLabel: selected ? 'Selected' : 'Not selected',
+              ),
             ),
-            const SizedBox(width: 14),
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
+          )
+        : IconButton(
+            key: const ValueKey('more'),
+            tooltip: 'More actions',
+            visualDensity: VisualDensity.compact,
+            icon: Icon(
+              LucideIcons.ellipsisVertical,
+              size: 20,
+              color: cs.onSurfaceVariant,
+            ),
+            onPressed: onMore,
+          );
+
+    return AnimatedContainer(
+      duration: VauletoMotion.fast,
+      // Inside the joined surface, so the tint takes the card's shape.
+      color: selected ? cs.secondaryContainer : Colors.transparent,
+      child: InkWell(
+        onTap: () {
+          if (!selecting) VauletoMotion.selectionHaptic();
+          onOpen();
+        },
+        onLongPress: onLongPress,
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+          child: Row(
+            children: [
+              Stack(
+                clipBehavior: Clip.none,
                 children: [
-                  Row(
-                    children: [
-                      Flexible(
-                        child: Text(
-                          entry.rootKey,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleMedium?.copyWith(
-                            fontWeight: FontWeight.w700,
+                  DocumentHero(
+                    entry: entry,
+                    radius: DocumentHero.cardRadius,
+                    child: DocumentThumb(entry: entry),
+                  ),
+                  if (entry.person != null)
+                    Positioned(
+                      right: -5,
+                      bottom: -5,
+                      child: Tooltip(
+                        message: entry.person!,
+                        child: Container(
+                          padding: const EdgeInsets.all(2),
+                          decoration: BoxDecoration(
+                            // Ring in the card colour so it reads as a badge.
+                            color: _VaultHomeScreenState._cardColor(cs),
+                            shape: BoxShape.circle,
                           ),
+                          child: PersonAvatar(name: entry.person!, size: 22),
                         ),
                       ),
-                      if (entry.isFavorite) ...[
-                        const SizedBox(width: 4),
-                        Icon(Icons.star_rounded, size: 16, color: cs.primary),
-                      ],
-                    ],
-                  ),
-                  if (primary != null) ...[
-                    const SizedBox(height: 2),
-                    Text(
-                      primary.value,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: theme.textTheme.bodyMedium?.copyWith(
-                        color: cs.onSurfaceVariant,
-                      ),
                     ),
-                  ],
                 ],
               ),
-            ),
-            IconButton(
-              tooltip: 'More actions',
-              visualDensity: VisualDensity.compact,
-              icon: Icon(
-                LucideIcons.ellipsisVertical,
-                size: 20,
-                color: cs.onSurfaceVariant,
+              const SizedBox(width: 14),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Flexible(
+                          child: Text(
+                            entry.rootKey,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: theme.textTheme.titleMedium?.copyWith(
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                        ),
+                        if (entry.isFavorite) ...[
+                          const SizedBox(width: 4),
+                          Icon(Icons.star_rounded, size: 16, color: cs.primary),
+                        ],
+                      ],
+                    ),
+                    if (primary != null) ...[
+                      const SizedBox(height: 2),
+                      Text(
+                        primary.value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: cs.onSurfaceVariant,
+                        ),
+                      ),
+                    ],
+                  ],
+                ),
               ),
-              onPressed: onMore,
-            ),
-          ],
+              AnimatedSwitcher(duration: VauletoMotion.fast, child: trailing),
+            ],
+          ),
         ),
       ),
     );
