@@ -14,6 +14,7 @@ import 'screens/vault_home_screen.dart';
 import 'services/temp_files.dart';
 import 'theme/app_theme.dart';
 import 'theme/theme_controller.dart';
+import 'widgets/app_snack.dart';
 
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
@@ -58,16 +59,16 @@ class KeyVaultApp extends ConsumerWidget {
         _ => null,
       };
       if (message == null || !container.read(vaultProvider).isAppUnlocked) return;
-      _messengerKey.currentState?.showSnackBar(
-        SnackBar(
-          content: Text(message),
-          duration: const Duration(seconds: 8),
-          action: SnackBarAction(
-            label: 'Settings',
-            onPressed: () => _navigatorKey.currentState?.push(
-              MaterialPageRoute<void>(builder: (_) => const BackupScreen()),
-            ),
-          ),
+      final messenger = _messengerKey.currentState;
+      if (messenger == null) return;
+      showAppSnackOn(
+        messenger,
+        message,
+        icon: Icons.cloud_off_rounded,
+        duration: const Duration(seconds: 8),
+        actionLabel: 'Settings',
+        onAction: () => _navigatorKey.currentState?.push(
+          MaterialPageRoute<void>(builder: (_) => const BackupScreen()),
         ),
       );
     });

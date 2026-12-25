@@ -1,4 +1,7 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
+
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import '../models/vault_entry.dart';
 
@@ -19,8 +22,35 @@ class NativeBridge {
       });
     } on PlatformException catch (_) {
       await Clipboard.setData(ClipboardData(text: text));
+    } on MissingPluginException catch (_) {
+      await Clipboard.setData(ClipboardData(text: text));
     }
   }
+
+  static int? _sdkInt;
+
+  /// Android's API level (Build.VERSION.SDK_INT), asked once and cached; 0
+  /// off Android or when the platform side doesn't answer.
+  static Future<int> sdkInt() async {
+    final cached = debugSdkIntOverride ?? _sdkInt;
+    if (cached != null) return cached;
+    var v = 0;
+    if (!kIsWeb && Platform.isAndroid) {
+      try {
+        v = await _channel.invokeMethod<int>('sdkInt') ?? 0;
+      } on PlatformException catch (_) {
+      } on MissingPluginException catch (_) {}
+    }
+    return _sdkInt = v;
+  }
+
+  /// Tests: pretend to run on this API level (null: ask the platform).
+  @visibleForTesting
+  static int? debugSdkIntOverride;
+
+  /// Android 13+ (API 33) shows its own "Copied" confirmation for every
+  /// clipboard write, so the app doesn't add a toast of its own there.
+  static Future<bool> systemConfirmsCopy() async => await sdkInt() >= 33;
 
   /// Names and dates of documents with an expiry or reminder, for the
   /// daily notification check.
@@ -41,6 +71,8 @@ class NativeBridge {
     try {
       return await _channel.invokeMethod<bool>('requestNotificationPermission') ?? false;
     } on PlatformException catch (_) {
+      return false;
+    } on MissingPluginException catch (_) {
       return false;
     }
   }

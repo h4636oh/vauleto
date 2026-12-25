@@ -1,6 +1,8 @@
 import 'package:flutter/material.dart';
+import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/vault_entry.dart';
+import '../widgets/app_snack.dart';
 import 'link_data.dart';
 import 'link_server.dart';
 
@@ -11,14 +13,12 @@ Future<bool> sendToComputer(BuildContext context, {required String label, requir
   final names = server.connections.value.map((c) => c.name).toSet().join(', ');
   final sent = await server.pushValue(label, value);
   if (!context.mounted) return sent;
-  ScaffoldMessenger.of(context)
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(
-      content: Text(sent
-          ? 'Sent $label to $names'
-          : 'No browser connected. Open the Vauleto extension in your browser and connect first.'),
-      duration: const Duration(seconds: 3),
-    ));
+  showAppSnack(
+    context,
+    sent ? 'Sent $label to $names' : 'No browser connected. Open the Vauleto extension in your browser and connect first.',
+    icon: sent ? LucideIcons.monitorUp : LucideIcons.monitorOff,
+    duration: const Duration(seconds: 3),
+  );
   return sent;
 }
 
@@ -31,12 +31,11 @@ bool get canSendToComputer => LinkServer.instance.isConnected;
 Future<bool> sendFileToComputer(BuildContext context, VaultEntry entry, VaultAttachment attachment) async {
   final server = LinkServer.instance;
   final messenger = ScaffoldMessenger.of(context);
-  void say(String text) => messenger
-    ..hideCurrentSnackBar()
-    ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+  void say(String text, [IconData? icon]) =>
+      showAppSnackOn(messenger, text, icon: icon, duration: const Duration(seconds: 3));
 
   if (!server.isConnected) {
-    say('No browser connected. Open the Vauleto extension in your browser and connect first.');
+    say('No browser connected. Open the Vauleto extension in your browser and connect first.', LucideIcons.monitorOff);
     return false;
   }
   if (attachmentSize(attachment) > server.maxFileBytes) {
@@ -49,6 +48,9 @@ Future<bool> sendFileToComputer(BuildContext context, VaultEntry entry, VaultAtt
   final names = server.connections.value.map((c) => c.name).toSet().join(', ');
   say('Sending ${file.name}…');
   final sent = await server.pushFile(name: file.name, mime: file.mime, bytes: file.bytes);
-  say(sent ? 'Sent ${file.name} to $names' : 'Could not send ${file.name}. Is the browser still connected?');
+  say(
+    sent ? 'Sent ${file.name} to $names' : 'Could not send ${file.name}. Is the browser still connected?',
+    sent ? LucideIcons.monitorUp : LucideIcons.monitorOff,
+  );
   return sent;
 }

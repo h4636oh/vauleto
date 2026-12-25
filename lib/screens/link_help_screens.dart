@@ -5,6 +5,9 @@ import 'package:flutter/services.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../link/link_server.dart';
+import '../security/native_bridge.dart';
+import '../widgets/app_snack.dart';
+import '../widgets/motion.dart';
 import '../widgets/settings_tiles.dart';
 
 /// The three steps, as numbered rows.
@@ -118,10 +121,12 @@ class LinkTroubleScreen extends StatelessWidget {
                         icon: const Icon(LucideIcons.copy, size: 20),
                         onPressed: () async {
                           await Clipboard.setData(ClipboardData(text: a));
+                          await VauletoMotion.selectionHaptic();
                           if (!context.mounted) return;
-                          ScaffoldMessenger.of(context)
-                            ..hideCurrentSnackBar()
-                            ..showSnackBar(const SnackBar(content: Text('Address copied')));
+                          // Android 13+ confirms clipboard writes itself.
+                          final messenger = ScaffoldMessenger.of(context);
+                          if (await NativeBridge.systemConfirmsCopy()) return;
+                          showAppSnackOn(messenger, 'Address copied', icon: Icons.check_rounded);
                         },
                       ),
                     ),

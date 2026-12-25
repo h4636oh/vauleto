@@ -141,6 +141,7 @@ class MainActivity : FlutterFragmentActivity() {
                     ReminderWorker.sync(this, call.argument<String>("json") ?: "[]")
                     result.success(true)
                 }
+                "sdkInt" -> result.success(android.os.Build.VERSION.SDK_INT)
                 "requestNotificationPermission" -> {
                     if (!ReminderWorker.canNotify(this) && android.os.Build.VERSION.SDK_INT >= 33) {
                         androidx.core.app.ActivityCompat.requestPermissions(

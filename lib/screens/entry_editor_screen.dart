@@ -12,6 +12,8 @@ import '../services/field_detector.dart';
 import '../services/document_pages.dart';
 import '../services/tag_matcher.dart';
 import '../security/native_bridge.dart';
+import '../theme/app_theme.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/image_text_picker.dart';
 import '../widgets/loading_indicator.dart';
 import '../widgets/joined_cards.dart';
@@ -254,11 +256,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
     final label = _cardLabelOf(field);
     if (label == null) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(
-          const SnackBar(content: Text('Add a label and value first')),
-        );
+      showAppSnack(context, 'Add a label and value first');
       return;
     }
     VauletoMotion.selectionHaptic();
@@ -380,12 +378,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       await _processScanResult(result, replace: replace);
     } catch (e) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(
-            content: Text('Document error: $e'),
-            backgroundColor: Colors.redAccent,
-          ),
-        );
+        showAppSnack(context, 'Document error: $e', icon: Icons.error_outline_rounded);
       }
     } finally {
       if (mounted) setState(() => _isScanning = false);
@@ -433,9 +426,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
           _titleController.text = baseName;
         }
       });
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No text found. The file is attached.')),
-      );
+      showAppSnack(context, 'No text found. The file is attached.');
       return;
     }
 
@@ -552,9 +543,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
       final expiryNote = expirySet == null
           ? ''
           : '\nExpiry date set from scan: ${DateFormat('d MMM y').format(expirySet!)}';
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(SnackBar(content: Text('$added$expiryNote')));
+      showAppSnack(context, '$added$expiryNote', icon: Icons.check_circle_outline_rounded);
     }
   }
 
@@ -668,12 +657,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
 
     final payload = _buildPayload();
     if (!payload.isValidDepth) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(
-          content: Text('Too nested — keep structure within 2 levels'),
-          backgroundColor: Colors.redAccent,
-        ),
-      );
+      showAppSnack(context, 'Too nested — keep structure within 2 levels', icon: Icons.error_outline_rounded);
       return;
     }
 
@@ -841,60 +825,48 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     });
     WidgetsBinding.instance.addPostFrameCallback((_) => field.dispose());
     if (keyText.trim().isEmpty && valueText.trim().isEmpty) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            keyText.trim().isEmpty
-                ? 'Field deleted'
-                : '${keyText.trim()} deleted',
-          ),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () {
-              if (!mounted) return;
-              setState(() {
-                final blank =
-                    _fields.length == 1 &&
-                    _fields.first.key.text.isEmpty &&
-                    _fields.first.value.text.isEmpty;
-                if (blank) _fields.removeAt(0).dispose();
-                _fields.insert(
-                  index.clamp(0, _fields.length),
-                  _LabeledField(keyText: keyText, valueText: valueText),
-                );
-              });
-            },
-          ),
-        ),
-      );
+    showAppSnack(
+      context,
+      keyText.trim().isEmpty ? 'Field deleted' : '${keyText.trim()} deleted',
+      icon: Icons.delete_outline_rounded,
+      actionLabel: 'Undo',
+      onAction: () {
+        if (!mounted) return;
+        setState(() {
+          final blank =
+              _fields.length == 1 &&
+              _fields.first.key.text.isEmpty &&
+              _fields.first.value.text.isEmpty;
+          if (blank) _fields.removeAt(0).dispose();
+          _fields.insert(
+            index.clamp(0, _fields.length),
+            _LabeledField(keyText: keyText, valueText: valueText),
+          );
+        });
+      },
+    );
   }
 
   void _removeAttachment(VaultAttachment attachment) {
     final index = _attachments.indexOf(attachment);
     VauletoMotion.selectionHaptic();
     setState(() => _attachments.remove(attachment));
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(
-        SnackBar(
-          content: const Text('File removed'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () {
-              if (mounted) {
-                setState(
-                  () => _attachments.insert(
-                    index.clamp(0, _attachments.length),
-                    attachment,
-                  ),
-                );
-              }
-            },
-          ),
-        ),
-      );
+    showAppSnack(
+      context,
+      'File removed',
+      icon: Icons.delete_outline_rounded,
+      actionLabel: 'Undo',
+      onAction: () {
+        if (mounted) {
+          setState(
+            () => _attachments.insert(
+              index.clamp(0, _attachments.length),
+              attachment,
+            ),
+          );
+        }
+      },
+    );
   }
 
   /// Photos open as one page; PDFs open on their drawn pages.
@@ -914,9 +886,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     }
     if (!mounted) return;
     if (count == 0) {
-      ScaffoldMessenger.of(context)
-        ..hideCurrentSnackBar()
-        ..showSnackBar(const SnackBar(content: Text("Couldn't open this PDF")));
+      showAppSnack(context, "Couldn't open this PDF", icon: Icons.error_outline_rounded);
       return;
     }
     // Pages are drawn as they are swiped to, a few at a time.
@@ -1044,7 +1014,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                     height: 24,
                                     alignment: Alignment.center,
                                     decoration: BoxDecoration(
-                                      color: cs.inverseSurface,
+                                      color: AppTheme.snackColors(cs).background,
                                       shape: BoxShape.circle,
                                       border: Border.all(
                                         color: cs.surface,
@@ -1054,7 +1024,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                     child: Icon(
                                       Icons.edit_rounded,
                                       size: 12,
-                                      color: cs.onInverseSurface,
+                                      color: AppTheme.snackColors(cs).text,
                                     ),
                                   ),
                                 ),
@@ -1528,10 +1498,11 @@ class _AttachmentTile extends StatelessWidget {
             width: 24,
             height: 24,
             decoration: BoxDecoration(
-              color: cs.inverseSurface.withValues(alpha: 0.75),
+              // Near-opaque so the mark reads over any photo.
+              color: AppTheme.snackColors(cs).background.withValues(alpha: 0.9),
               shape: BoxShape.circle,
             ),
-            child: Icon(icon, size: 14, color: cs.onInverseSurface),
+            child: Icon(icon, size: 14, color: AppTheme.snackColors(cs).text),
           ),
         ),
       ),

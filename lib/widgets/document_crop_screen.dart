@@ -3,6 +3,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import '../services/document_scanner_service.dart';
+import 'app_snack.dart';
 import 'motion.dart';
 import 'loading_indicator.dart';
 
@@ -126,7 +127,7 @@ class _DocumentCropScreenState extends State<DocumentCropScreen> {
     } catch (e) {
       if (mounted) {
         setState(() => _saving = false);
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Could not crop: $e')));
+        showAppSnack(context, 'Could not crop: $e', icon: Icons.error_outline_rounded);
       }
       return;
     }

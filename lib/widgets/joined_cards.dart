@@ -1,16 +1,23 @@
 // Joined cards (Android 16 / Material 3 Expressive grouped lists): each item
 // its own rounded surface, 2 px apart; the first has large top corners, the
 // last large bottom corners, the ones between small corners, and a lone item
-// is fully rounded. Items swipe sideways to reveal actions. As in Compose's
-// expressive list items, shape follows state rather than drag distance: a
-// card that starts being dragged detaches, and it and its neighbours'
-// touching corners spring to fully round; when it closes they spring back.
-// Removing an item slides it out, folds the gap shut, and the new first/last
-// cards ease into their corners.
+// is fully rounded. Items swipe sideways to reveal actions.
+//
+// The swipe follows Android 16's "magnetic" notification swipe (SystemUI
+// MagneticNotificationRowManagerImpl): the card sits under the finger from
+// the first frame of the drag; its neighbours are pulled along by a fraction
+// of its offset and its and their touching corners round off with distance.
+// Past a detach threshold the card snaps free: the neighbours spring home and
+// the corners spring fully round. Dragging back under the (smaller) attach
+// threshold re-attaches it. Removing an item slides it out, folds the gap
+// shut, and the new first/last cards ease into their corners.
 import 'dart:math' as math;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/physics.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 
 import 'motion.dart';
 
@@ -115,6 +122,10 @@ class JoinedSurface extends StatelessWidget {
     return Material(
       color: color,
       clipBehavior: Clip.antiAlias,
+      // The radius is already animated by the caller (a spring, or straight
+      // from the drag). Material's own implicit shape animation (200 ms by
+      // default) would restart on every frame and drag the corners behind.
+      animationDuration: Duration.zero,
       shape: RoundedRectangleBorder(borderRadius: radius),
       child: child,
     );
@@ -152,13 +163,52 @@ const joinedPositionalThreshold = 56.0;
 /// ...unless it was flung faster than this (px/s), which decides instead.
 const joinedVelocityThreshold = 125.0;
 
+// Magnetic swipe, from AOSP SystemUI (Android 16)
+// MagneticNotificationRowManager(Impl).kt.
+
+/// Distance (dp) past which the card snaps free of its neighbours
+/// (MAGNETIC_DETACH_THRESHOLD_DP = 72).
+const joinedDetachThreshold = 72.0;
+
+/// Distance (dp) under which a detached card re-attaches
+/// (MAGNETIC_ATTACH_THRESHOLD_DP = 56).
+const joinedAttachThreshold = 56.0;
+
+/// How far the neighbours follow, as a fraction of the card's offset, first
+/// neighbour then second. SystemUI's MAGNETIC_TRANSLATION_MULTIPLIERS are
+/// (0.04, 0.12, 0.5, 0.12, 0.04) of the finger, the swiped row moving 0.5;
+/// here the card tracks the finger 1:1, so the neighbours keep the same
+/// proportion to the card: 0.12 / 0.5 and 0.04 / 0.5.
+const joinedMagnetFollow = [0.24, 0.08];
+
+/// Pre-detach corner rounding: |0.5 * offset| / detach threshold, capped
+/// at MAX_PRE_DETACH_ROUNDNESS = 0.8; neighbours' touching corners get
+/// ROUNDNESS_MULTIPLIERS' 0.9 of it. Detached, all of them are fully round.
+const _preDetachMaxRoundness = 0.8;
+const _neighbourRoundness = 0.9;
+
+/// Neighbours spring home at detach and after release
+/// (SNAP_BACK_STIFFNESS = 550, SNAP_BACK_DAMPING_RATIO = 0.6).
+final joinedSnapBackSpring = SpringDescription.withDampingRatio(
+  mass: 1,
+  stiffness: 550,
+  ratio: 0.6,
+);
+
+/// Neighbours rejoin the pull on re-attach
+/// (ATTACH_STIFFNESS = 850, ATTACH_DAMPING_RATIO = 0.95).
+final joinedAttachSpring = SpringDescription.withDampingRatio(
+  mass: 1,
+  stiffness: 850,
+  ratio: 0.95,
+);
+
+/// Horizontal travel (dp) before a swipe claims the pointer: Android's
+/// ViewConfiguration touch slop (8 dp), not Flutter's 18 px kTouchSlop, so
+/// the swipe wins before a text field's own drag/scroll recognizers do.
+const joinedSwipeSlop = 8.0;
+
 /// A vertical group of joined, swipeable cards.
-///
-/// Shape is driven by state, not by drag distance: when a card starts being
-/// dragged it becomes the group's active (detached) card, and its corners
-/// and its neighbours' touching corners spring to fully round. When it goes
-/// back to rest (or another card takes over) every corner springs back to
-/// its place in the group, starting the moment the close begins.
 class JoinedCardColumn extends StatefulWidget {
   const JoinedCardColumn({super.key, required this.items, this.color});
   final List<JoinedCardItem> items;
@@ -170,10 +220,32 @@ class JoinedCardColumn extends StatefulWidget {
   State<JoinedCardColumn> createState() => _JoinedCardColumnState();
 }
 
+/// How a change of targets reaches the cards.
+enum _Move {
+  /// The finger moved: values follow directly (or a running spring is
+  /// re-aimed), never lagging behind the drag.
+  track,
+
+  /// The card snapped free: corners spring round, neighbours spring home.
+  detach,
+
+  /// The card came back: corners and neighbours spring onto the pull.
+  attach,
+
+  /// The card was let go short, or closed: everything springs home.
+  rejoin,
+
+  /// The group changed (an item came or went): corners ease to their place.
+  layout,
+}
+
 class _JoinedCardColumnState extends State<JoinedCardColumn> {
-  /// The detached card, if any. Every tile listens, but a tile only animates
-  /// when its own target changes: the card and its two neighbours.
-  final ValueNotifier<Key?> _active = ValueNotifier(null);
+  final Map<Key, _JoinedTileState> _tiles = {};
+
+  /// The card being dragged or held open, if any, and whether it has
+  /// snapped free of its neighbours.
+  Key? _active;
+  bool _detached = false;
 
   /// Items present at first build appear without the fold-in.
   late final Set<Key> _initial = {for (final i in widget.items) i.key};
@@ -181,17 +253,112 @@ class _JoinedCardColumnState extends State<JoinedCardColumn> {
   @override
   void didUpdateWidget(JoinedCardColumn old) {
     super.didUpdateWidget(old);
-    final a = _active.value;
+    final a = _active;
     if (a != null && !widget.items.any((i) => i.key == a)) {
-      // The detached card left the group (deleted); neighbours rejoin.
-      _active.value = null;
+      // The active card left the group (deleted); neighbours rejoin. Each
+      // tile re-aims in its own didUpdateWidget.
+      _active = null;
+      _detached = false;
     }
   }
 
-  @override
-  void dispose() {
-    _active.dispose();
-    super.dispose();
+  int _indexOf(Key k) => widget.items.indexWhere((i) => i.key == k);
+
+  /// A drag started on [t]: it becomes the active card. An open card that
+  /// is grabbed again stays detached.
+  void _claim(_JoinedTileState t) {
+    if (_active != t._self) {
+      _active = t._self;
+      _detached = false;
+    }
+    _apply(_Move.track);
+  }
+
+  /// [t] is held open (or is leaving): detached.
+  void _hold(_JoinedTileState t) {
+    final was = _active == t._self && _detached;
+    _active = t._self;
+    _detached = true;
+    if (!was) _apply(_Move.detach);
+  }
+
+  /// [t] moved under the finger.
+  void _pulled(_JoinedTileState t) {
+    if (_active != t._self) return;
+    final v = t._drag.value.abs();
+    final canDetach = t._sideFor(t._drag.value).isNotEmpty;
+    if (!_detached && canDetach && v >= joinedDetachThreshold) {
+      _detached = true;
+      _apply(_Move.detach);
+      HapticFeedback.selectionClick();
+    } else if (_detached && v <= joinedAttachThreshold) {
+      _detached = false;
+      _apply(_Move.attach);
+      HapticFeedback.selectionClick();
+    } else {
+      _apply(_Move.track);
+    }
+  }
+
+  /// [t] closes (released short, tapped, or another card opened).
+  void _release(_JoinedTileState t, double velocity) {
+    if (_active != t._self) return;
+    final from = _indexOf(t._self);
+    _active = null;
+    _detached = false;
+    _apply(
+      _Move.rejoin,
+      velocityOf: (i) {
+        final d = (i - from).abs();
+        return d >= 1 && d <= joinedMagnetFollow.length
+            ? velocity * joinedMagnetFollow[d - 1]
+            : 0;
+      },
+    );
+  }
+
+  /// Pushes each card's corner and pull targets for the current state;
+  /// [only] limits it to one card.
+  void _apply(
+    _Move move, {
+    _JoinedTileState? only,
+    double Function(int index)? velocityOf,
+  }) {
+    final items = widget.items;
+    final n = items.length;
+    final a = _active == null ? -1 : _indexOf(_active!);
+    final v = a < 0 ? 0.0 : (_tiles[_active]?._drag.value ?? 0.0);
+    final self = _detached
+        ? 1.0
+        : math.min(
+            0.5 * v.abs() / joinedDetachThreshold,
+            _preDetachMaxRoundness,
+          );
+    final near = _detached ? 1.0 : self * _neighbourRoundness;
+    for (var i = 0; i < n; i++) {
+      final t = _tiles[items[i].key];
+      if (t == null || (only != null && t != only)) continue;
+      var top = i == 0 ? joinedBigRadius : joinedSmallRadius;
+      var bottom = i == n - 1 ? joinedBigRadius : joinedSmallRadius;
+      var pull = 0.0;
+      if (a >= 0) {
+        final d = i - a;
+        double round(double base, double r) =>
+            base + (joinedBigRadius - base) * r;
+        if (d == 0) {
+          top = round(top, self);
+          bottom = round(bottom, self);
+        } else if (d == 1) {
+          top = round(top, near);
+        } else if (d == -1) {
+          bottom = round(bottom, near);
+        }
+        if (!_detached && d != 0 && d.abs() <= joinedMagnetFollow.length) {
+          pull = v * joinedMagnetFollow[d.abs() - 1];
+        }
+      }
+      t._aim(top, bottom, pull, move, velocityOf?.call(i) ?? 0);
+    }
   }
 
   @override
@@ -210,9 +377,7 @@ class _JoinedCardColumnState extends State<JoinedCardColumn> {
             color: color,
             first: i == 0,
             last: i == n - 1,
-            active: _active,
-            above: i > 0 ? items[i - 1].key : null,
-            below: i < n - 1 ? items[i + 1].key : null,
+            group: this,
             foldIn: !_initial.contains(items[i].key),
           ),
       ],
@@ -227,18 +392,14 @@ class _JoinedTile extends StatefulWidget {
     required this.color,
     required this.first,
     required this.last,
-    required this.active,
-    required this.above,
-    required this.below,
+    required this.group,
     required this.foldIn,
   });
   final JoinedCardItem item;
   final Color color;
   final bool first;
   final bool last;
-  final ValueNotifier<Key?> active;
-  final Key? above;
-  final Key? below;
+  final _JoinedCardColumnState group;
   final bool foldIn;
 
   @override
@@ -250,24 +411,29 @@ class _JoinedTileState extends State<_JoinedTile>
   /// Only one card in the app stays open at a time.
   static final ValueNotifier<Object?> _open = ValueNotifier(null);
 
-  /// The card's sideways offset: set straight from the finger while
-  /// dragging, settled with [joinedOffsetSpring] after release.
+  /// The card's own sideways offset (positive toward the end side): set
+  /// straight from the finger while dragging, settled with
+  /// [joinedOffsetSpring] after release.
   late final AnimationController _drag = AnimationController.unbounded(
     vsync: this,
   );
 
-  /// Top and bottom corner radii, each driven by [joinedShapeSpring] toward
-  /// the target the current state asks for. Retargeting starts from the
-  /// current value and velocity, so a reversal never jumps.
+  /// The magnetic pull from a dragged neighbour, same sign convention.
+  late final AnimationController _magnet = AnimationController.unbounded(
+    vsync: this,
+  );
+
+  /// Top and bottom corner radii.
   late final AnimationController _top = AnimationController.unbounded(
     vsync: this,
-    value: _baseTop,
+    value: widget.first ? joinedBigRadius : joinedSmallRadius,
   );
   late final AnimationController _bottom = AnimationController.unbounded(
     vsync: this,
-    value: _baseBottom,
+    value: widget.last ? joinedBigRadius : joinedSmallRadius,
   );
   late final Listenable _shape = Listenable.merge([_top, _bottom]);
+  late final Listenable _shift = Listenable.merge([_drag, _magnet]);
 
   late final AnimationController _fold = AnimationController(
     vsync: this,
@@ -279,22 +445,36 @@ class _JoinedTileState extends State<_JoinedTile>
     curve: Curves.easeInOutCubic,
   );
 
+  /// Open far enough that a tap should close it rather than reach the card.
+  final ValueNotifier<bool> _isOpen = ValueNotifier(false);
+
+  /// Has focus inside (a field being edited): then a horizontal drag over
+  /// it belongs to the text first, as in Android.
+  final FocusNode _focus = FocusNode(
+    debugLabel: 'joined card',
+    canRequestFocus: false,
+    skipTraversal: true,
+  );
+
   double _width = 1;
+  double _dirSign = 1;
   bool _leaving = false;
+
+  /// The finger's travel since rest, before the edge resistance is applied.
+  double _raw = 0;
 
   bool get _reduced => MediaQuery.maybeDisableAnimationsOf(context) ?? false;
 
-  double get _baseTop => widget.first ? joinedBigRadius : joinedSmallRadius;
-  double get _baseBottom => widget.last ? joinedBigRadius : joinedSmallRadius;
-
   Key get _self => widget.key!;
-  bool get _detached => widget.active.value == _self;
+  _JoinedCardColumnState get _group => widget.group;
+  bool get _active => _group._active == _self;
 
   @override
   void initState() {
     super.initState();
+    _group._tiles[_self] = this;
     _open.addListener(_otherOpened);
-    widget.active.addListener(_retarget);
+    _drag.addListener(_syncOpen);
     if (widget.foldIn) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
         if (!mounted) return;
@@ -310,74 +490,108 @@ class _JoinedTileState extends State<_JoinedTile>
   @override
   void didUpdateWidget(_JoinedTile old) {
     super.didUpdateWidget(old);
-    if (!identical(old.active, widget.active)) {
-      old.active.removeListener(_retarget);
-      widget.active.addListener(_retarget);
+    if (!identical(old.group, widget.group)) {
+      if (old.group._tiles[_self] == this) old.group._tiles.remove(_self);
+      widget.group._tiles[_self] = this;
     }
     // A new first/last position or new neighbours: ease to the new shape.
-    _retarget();
+    _group._apply(_Move.layout, only: this);
   }
 
   @override
   void dispose() {
+    if (_group._tiles[_self] == this) _group._tiles.remove(_self);
     _open.removeListener(_otherOpened);
-    widget.active.removeListener(_retarget);
     if (_open.value == this) _open.value = null;
     _drag.dispose();
+    _magnet.dispose();
     _top.dispose();
     _bottom.dispose();
     _foldCurve.dispose();
     _fold.dispose();
+    _isOpen.dispose();
+    _focus.dispose();
     super.dispose();
   }
 
-  /// Points each corner's spring at what the state asks for: fully round
-  /// on the side of a detached card (this one or a neighbour), else the
-  /// card's place in the group.
-  void _retarget() {
-    final a = widget.active.value;
-    final self = a == _self;
-    final up = self || (a != null && a == widget.above);
-    final down = self || (a != null && a == widget.below);
-    _springCorner(_top, up ? joinedBigRadius : _baseTop);
-    _springCorner(_bottom, down ? joinedBigRadius : _baseBottom);
+  void _syncOpen() {
+    final open = _drag.value.abs() > 4 && !_leaving;
+    if (_isOpen.value != open) _isOpen.value = open;
   }
 
-  /// Corner targets, so an unchanged target doesn't restart its spring.
+  // Spring bookkeeping, so a running spring can be re-aimed in place.
   final Map<AnimationController, double> _targets = {};
+  final Map<AnimationController, SpringDescription> _springs = {};
 
-  void _springCorner(AnimationController c, double target) {
-    if (_targets[c] == target && (c.isAnimating || c.value == target)) return;
-    _targets[c] = target;
+  /// Starts (or re-aims) [c]'s spring toward [target], from where it is.
+  void _spring(
+    AnimationController c,
+    double target,
+    SpringDescription spring, [
+    double? velocity,
+  ]) {
     if (_reduced) {
       c.value = target;
       return;
     }
+    if (velocity == null || velocity == 0) {
+      if (!c.isAnimating && c.value == target) return;
+      if (c.isAnimating &&
+          _targets[c] == target &&
+          identical(_springs[c], spring)) {
+        return;
+      }
+    }
+    _targets[c] = target;
+    _springs[c] = spring;
     c.animateWith(
       SpringSimulation(
-        joinedShapeSpring,
+        spring,
         c.value,
         target,
-        c.velocity,
+        velocity ?? c.velocity,
         snapToEnd: true,
       ),
     );
   }
 
-  /// Detach (drag started): this card and its neighbours' touching corners
-  /// round off. Detached stays until the card goes back to rest.
-  void _detach() {
-    if (!_detached) widget.active.value = _self;
+  /// Follows [target] directly, unless a spring is already carrying [c],
+  /// in which case that spring is re-aimed (no jump, no restart lag).
+  void _follow(AnimationController c, double target) {
+    if (c.isAnimating && !_reduced) {
+      if (_targets[c] != target) {
+        _spring(c, target, _springs[c] ?? joinedShapeSpring, c.velocity);
+      }
+      return;
+    }
+    if (c.value != target) c.value = target;
   }
 
-  /// Rejoin (the close has begun): the shape springs back now, alongside
-  /// the offset settle, not after it.
-  void _rejoin() {
-    if (_detached) widget.active.value = null;
+  /// Called by the group with this card's corner and pull targets.
+  void _aim(double top, double bottom, double pull, _Move move, double v) {
+    switch (move) {
+      case _Move.track:
+        _follow(_top, top);
+        _follow(_bottom, bottom);
+        _follow(_magnet, pull);
+      case _Move.detach:
+        _spring(_top, top, joinedShapeSpring);
+        _spring(_bottom, bottom, joinedShapeSpring);
+        _spring(_magnet, pull, joinedSnapBackSpring);
+      case _Move.attach:
+        _spring(_top, top, joinedShapeSpring);
+        _spring(_bottom, bottom, joinedShapeSpring);
+        _spring(_magnet, pull, joinedAttachSpring);
+      case _Move.rejoin:
+      case _Move.layout:
+        _spring(_top, top, joinedShapeSpring);
+        _spring(_bottom, bottom, joinedShapeSpring);
+        _spring(_magnet, pull, joinedSnapBackSpring, v == 0 ? null : v);
+    }
   }
 
   void _otherOpened() {
-    if (_open.value != this && !_leaving && (_drag.value != 0 || _detached)) {
+    if (_open.value != this && !_leaving && (_drag.value != 0 || _active)) {
       _close();
     }
   }
@@ -387,6 +601,25 @@ class _JoinedTileState extends State<_JoinedTile>
 
   double _revealWidth(List<JoinedAction> side) =>
       side.length * joinedActionExtent;
+
+  /// Finger travel to card offset: 1:1 up to the actions' width, then a
+  /// little give; toward a side with no actions only a token give.
+  double _offsetFor(double raw) {
+    final side = _sideFor(raw);
+    if (side.isEmpty) return (raw * 0.15).clamp(-12.0, 12.0);
+    final w = _revealWidth(side);
+    if (raw.abs() <= w) return raw;
+    return raw.sign * (w + (raw.abs() - w) * 0.3);
+  }
+
+  /// The inverse of [_offsetFor], so a grab mid-settle continues smoothly.
+  double _rawFor(double v) {
+    final side = _sideFor(v);
+    if (side.isEmpty) return v / 0.15;
+    final w = _revealWidth(side);
+    if (v.abs() <= w) return v;
+    return v.sign * (w + (v.abs() - w) / 0.3);
+  }
 
   void _settleTo(double target, [double velocity = 0]) {
     if (_reduced) {
@@ -404,34 +637,26 @@ class _JoinedTileState extends State<_JoinedTile>
     );
   }
 
-  double _dir(BuildContext context) =>
-      Directionality.of(context) == TextDirection.rtl ? -1 : 1;
-
   void _start() {
     if (_leaving) return;
     _drag.stop();
+    _raw = _rawFor(_drag.value);
     if (_open.value != this) _open.value = this;
-    _detach();
+    _group._claim(this);
   }
 
-  /// Follows the finger 1:1 between the anchors; past them (or toward a
-  /// side with no actions) only a little give.
+  /// The offset is written straight from the finger, in the same frame as
+  /// the pointer event: nothing animates between the finger and the card.
   void _update(double delta) {
     if (_leaving) return;
-    var next = _drag.value + delta * _dir(context);
-    final side = _sideFor(next);
-    if (side.isEmpty) {
-      next = (next * 0.15).clamp(-12.0, 12.0);
-    } else {
-      final w = _revealWidth(side);
-      if (next.abs() > w) next = next.sign * (w + (next.abs() - w) * 0.3);
-    }
-    _drag.value = next;
+    _raw += delta * _dirSign;
+    _drag.value = _offsetFor(_raw);
+    _group._pulled(this);
   }
 
   void _end(double velocity) {
     if (_leaving) return;
-    velocity *= _dir(context);
+    velocity *= _dirSign;
     final v = _drag.value;
     final side = _sideFor(v);
     final bool open;
@@ -445,6 +670,7 @@ class _JoinedTileState extends State<_JoinedTile>
     }
     if (open) {
       _open.value = this;
+      _group._hold(this);
       _settleTo(v.sign * _revealWidth(side), velocity);
     } else {
       _close(velocity);
@@ -453,7 +679,7 @@ class _JoinedTileState extends State<_JoinedTile>
 
   void _close([double velocity = 0]) {
     if (_leaving) return;
-    _rejoin();
+    _group._release(this, velocity);
     _settleTo(0, velocity);
   }
 
@@ -464,8 +690,9 @@ class _JoinedTileState extends State<_JoinedTile>
       return;
     }
     if (_leaving) return;
-    _detach();
+    _group._hold(this);
     setState(() => _leaving = true);
+    _syncOpen();
     VauletoMotion.mediumHaptic();
     if (!_reduced) {
       final sign = _drag.value == 0 ? -1.0 : _drag.value.sign;
@@ -481,13 +708,18 @@ class _JoinedTileState extends State<_JoinedTile>
     a.onTap();
   }
 
+  double _slop() => _focus.hasFocus ? kTouchSlop : joinedSwipeSlop;
+
   @override
   Widget build(BuildContext context) {
-    final card = RepaintBoundary(
+    _dirSign = Directionality.of(context) == TextDirection.rtl ? -1 : 1;
+
+    // The content is built once per tile build; nothing below rebuilds it
+    // while the card moves or its corners change.
+    final surface = RepaintBoundary(
       child: AnimatedBuilder(
         animation: _shape,
-        // Only the shape rebuilds while corners move; the content is kept.
-        child: widget.item.child,
+        child: Focus(focusNode: _focus, child: widget.item.child),
         builder: (context, child) => JoinedSurface(
           radius: BorderRadius.vertical(
             top: Radius.circular(math.max(0, _top.value)),
@@ -499,6 +731,52 @@ class _JoinedTileState extends State<_JoinedTile>
       ),
     );
 
+    // While open, a tap on the card closes it instead of reaching it.
+    final card = ValueListenableBuilder<bool>(
+      valueListenable: _isOpen,
+      child: surface,
+      builder: (context, open, surface) => Stack(
+        children: [
+          surface!,
+          if (open)
+            Positioned.fill(
+              child: GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onTap: () => _close(),
+              ),
+            ),
+        ],
+      ),
+    );
+
+    final tile = Stack(
+      children: [
+        Positioned.fill(
+          child: RepaintBoundary(
+            child: AnimatedBuilder(
+              animation: _drag,
+              builder: (context, _) {
+                final v = _drag.value;
+                final side = _sideFor(v);
+                if (side.isEmpty || v == 0 || _leaving) {
+                  return const SizedBox.shrink();
+                }
+                return _actions(side, v);
+              },
+            ),
+          ),
+        ),
+        // Moved at paint time only: no build, no layout per frame.
+        RepaintBoundary(
+          child: _ShiftX(
+            listenable: _shift,
+            dx: () => (_drag.value + _magnet.value) * _dirSign,
+            child: card,
+          ),
+        ),
+      ],
+    );
+
     return SizeTransition(
       sizeFactor: _foldCurve,
       alignment: AlignmentDirectional.topCenter,
@@ -507,48 +785,29 @@ class _JoinedTileState extends State<_JoinedTile>
         child: LayoutBuilder(
           builder: (context, box) {
             _width = box.maxWidth;
-            return GestureDetector(
+            return RawGestureDetector(
               behavior: HitTestBehavior.translucent,
-              onHorizontalDragStart: (_) => _start(),
-              onHorizontalDragUpdate: (d) => _update(d.delta.dx),
-              onHorizontalDragEnd: (d) => _end(d.velocity.pixelsPerSecond.dx),
-              // Rebuilt every drag frame: just this tile's stack, not the
-              // card content (kept as [card]).
-              child: AnimatedBuilder(
-                animation: _drag,
-                child: card,
-                builder: (context, card) {
-                  final v = _drag.value;
-                  final side = _sideFor(v);
-                  final dir = _dir(context);
-                  final open = v.abs() > 4 && !_leaving;
-                  return TapRegion(
-                    // A tap anywhere else closes an open card.
-                    enabled: open,
-                    onTapOutside: (_) => _close(),
-                    child: Stack(
-                      children: [
-                        if (side.isNotEmpty && v != 0 && !_leaving)
-                          Positioned.fill(child: _actions(side, v)),
-                        Transform.translate(
-                          offset: Offset(v * dir, 0),
-                          child: card,
-                        ),
-                        // While open, a tap on the card closes it instead.
-                        if (open)
-                          Positioned.fill(
-                            child: Transform.translate(
-                              offset: Offset(v * dir, 0),
-                              child: GestureDetector(
-                                behavior: HitTestBehavior.opaque,
-                                onTap: () => _close(),
-                              ),
-                            ),
-                          ),
-                      ],
+              gestures: {
+                _SwipeRecognizer:
+                    GestureRecognizerFactoryWithHandlers<_SwipeRecognizer>(
+                      () => _SwipeRecognizer(debugOwner: this),
+                      (r) => r
+                        ..slop = _slop
+                        ..dragStartBehavior = DragStartBehavior.down
+                        ..onStart = ((_) => _start())
+                        ..onUpdate = ((d) => _update(d.delta.dx))
+                        ..onEnd = ((d) => _end(d.velocity.pixelsPerSecond.dx)),
                     ),
-                  );
-                },
+              },
+              child: ValueListenableBuilder<bool>(
+                valueListenable: _isOpen,
+                child: tile,
+                // A tap anywhere else closes an open card.
+                builder: (context, open, tile) => TapRegion(
+                  enabled: open,
+                  onTapOutside: (_) => _close(),
+                  child: tile!,
+                ),
               ),
             );
           },
@@ -595,6 +854,118 @@ class _JoinedTileState extends State<_JoinedTile>
         ],
       ),
     );
+  }
+}
+
+/// A horizontal drag that claims the pointer after [slop] of mostly
+/// horizontal travel (Android's ItemTouchHelper / SystemUI SwipeHelper
+/// rule: |dx| > slop and |dx| > |dy|), so it wins against the 18 px slop
+/// of text fields' selection drags and horizontal scrollables, while a
+/// tap (no travel) or a long press (held still) still reach the text.
+class _SwipeRecognizer extends HorizontalDragGestureRecognizer {
+  _SwipeRecognizer({super.debugOwner});
+
+  double Function() slop = () => joinedSwipeSlop;
+  Offset _travel = Offset.zero;
+
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    _travel = Offset.zero;
+    super.addAllowedPointer(event);
+  }
+
+  @override
+  void handleEvent(PointerEvent event) {
+    if (event is PointerMoveEvent) _travel += event.localDelta;
+    super.handleEvent(event);
+  }
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+    PointerDeviceKind pointerDeviceKind,
+    double? deviceTouchSlop,
+  ) {
+    final dx = _travel.dx.abs();
+    return dx > slop() && dx > _travel.dy.abs();
+  }
+}
+
+/// Paints its child shifted by [dx] (and hit-tests and reports transforms
+/// to match), repainting on [listenable] without rebuilding or relayout.
+class _ShiftX extends SingleChildRenderObjectWidget {
+  const _ShiftX({required this.listenable, required this.dx, super.child});
+  final Listenable listenable;
+  final double Function() dx;
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderShiftX(listenable, dx);
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderShiftX renderObject) {
+    renderObject
+      ..listenable = listenable
+      ..dx = dx;
+  }
+}
+
+class _RenderShiftX extends RenderProxyBox {
+  _RenderShiftX(this._listenable, this._dx);
+
+  Listenable _listenable;
+  set listenable(Listenable value) {
+    if (identical(value, _listenable)) return;
+    if (attached) {
+      _listenable.removeListener(markNeedsPaint);
+      value.addListener(markNeedsPaint);
+    }
+    _listenable = value;
+    markNeedsPaint();
+  }
+
+  double Function() _dx;
+  set dx(double Function() value) {
+    _dx = value;
+    markNeedsPaint();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _listenable.addListener(markNeedsPaint);
+  }
+
+  @override
+  void detach() {
+    _listenable.removeListener(markNeedsPaint);
+    super.detach();
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final c = child;
+    if (c != null) context.paintChild(c, offset + Offset(_dx(), 0));
+  }
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    // As Transform: the moved child is hit where it is drawn.
+    return hitTestChildren(result, position: position);
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    return result.addWithPaintOffset(
+      offset: Offset(_dx(), 0),
+      position: position,
+      hitTest: (result, position) =>
+          super.hitTestChildren(result, position: position),
+    );
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) {
+    transform.multiply(Matrix4.translationValues(_dx(), 0, 0));
   }
 }
 

@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
+import 'app_snack.dart';
 import 'motion.dart';
 
 /// A label/value row: tap copies (icon morphs to a check), long-press for more.
@@ -36,16 +37,16 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
     await VauletoMotion.selectionHaptic();
     if (!mounted) return;
     setState(() => _copied = true);
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text(
-            'Copied ${_label.isEmpty ? 'text' : _label} · clears in 30 s',
-          ),
-          duration: const Duration(seconds: 2),
-        ),
+    // Android 13+ confirms clipboard writes itself; say it only before that.
+    final messenger = ScaffoldMessenger.of(context);
+    if (!await NativeBridge.systemConfirmsCopy()) {
+      showAppSnackOn(
+        messenger,
+        'Copied ${_label.isEmpty ? 'text' : _label} · clears in 30 s',
+        icon: Icons.check_rounded,
+        duration: const Duration(seconds: 2),
       );
+    }
     await Future<void>.delayed(const Duration(milliseconds: 1400));
     if (mounted) setState(() => _copied = false);
   }
@@ -92,9 +93,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
       case 'share':
         final ok = await ShareService.shareFieldText(_label, widget.value);
         if (!ok && mounted) {
-          ScaffoldMessenger.of(
-            context,
-          ).showSnackBar(const SnackBar(content: Text('Share failed')));
+          showAppSnack(context, 'Share failed', icon: Icons.error_outline_rounded);
         }
     }
   }

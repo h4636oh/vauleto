@@ -11,6 +11,7 @@ import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/document_pages_header.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/export_pdf_sheet.dart';
@@ -63,7 +64,7 @@ class _CredentialDetailScreenState
   }
 
   void _snack(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    showAppSnack(context, text, icon: Icons.error_outline_rounded);
   }
 
   Future<void> _delete(VaultEntry entry) async {
@@ -97,17 +98,13 @@ class _CredentialDetailScreenState
     Navigator.of(context).pop();
     final removed = await notifier.deleteEntry(entry.id);
     if (removed == null) return;
-    messenger
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('Deleted “${entry.rootKey}”'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () => notifier.undoDelete(removed),
-          ),
-        ),
-      );
+    showAppSnackOn(
+      messenger,
+      'Deleted “${entry.rootKey}”',
+      icon: Icons.delete_outline_rounded,
+      actionLabel: 'Undo',
+      onAction: () => notifier.undoDelete(removed),
+    );
   }
 
   Future<void> _onMenu(_MenuAction action, VaultEntry entry) async {

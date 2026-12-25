@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../services/document_scanner_service.dart';
 import '../services/field_detector.dart';
+import '../theme/app_theme.dart';
 import 'motion.dart';
 import 'loading_indicator.dart';
 import 'joined_cards.dart';
@@ -524,6 +525,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
 
   /// [under] is the height the collapsed sheet covers at the bottom.
   Widget _pages(ThemeData theme, ColorScheme cs, double under) {
+    final snack = AppTheme.snackColors(cs);
     final count = _pageCount;
     return Stack(
       children: [
@@ -558,7 +560,8 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                     vertical: 8,
                   ),
                   decoration: BoxDecoration(
-                    color: cs.inverseSurface.withValues(alpha: 0.75),
+                    // Near-opaque so the count reads over any photo.
+                    color: snack.background.withValues(alpha: 0.9),
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Row(
@@ -572,8 +575,8 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                           height: 6,
                           decoration: BoxDecoration(
                             color: i == _page
-                                ? cs.onInverseSurface
-                                : cs.onInverseSurface.withValues(alpha: 0.4),
+                                ? snack.text
+                                : snack.text.withValues(alpha: 0.4),
                             borderRadius: BorderRadius.circular(3),
                           ),
                         ),
@@ -581,7 +584,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                       Text(
                         '${_page + 1} / $count',
                         style: theme.textTheme.labelMedium?.copyWith(
-                          color: cs.onInverseSurface,
+                          color: snack.text,
                         ),
                       ),
                     ],

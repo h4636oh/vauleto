@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:google_fonts/google_fonts.dart';
 import 'palettes.dart';
@@ -30,7 +32,61 @@ class AppTheme {
     return ColorScheme.fromSeed(seedColor: coral, brightness: brightness);
   }
 
+  /// WCAG contrast ratio between two opaque colours (1–21).
+  static double contrast(Color a, Color b) {
+    final la = a.computeLuminance(), lb = b.computeLuminance();
+    return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
+  }
+
+  /// [fg], nudged toward black or white until it reads on [bg] at [ratio].
+  static Color readableOn(Color fg, Color bg, {double ratio = 4.5}) {
+    if (contrast(fg, bg) >= ratio) return fg;
+    final toward = bg.computeLuminance() > 0.18 ? Colors.black : Colors.white;
+    for (var t = 0.1; t < 1; t += 0.1) {
+      final c = Color.lerp(fg, toward, t)!;
+      if (contrast(c, bg) >= ratio) return c;
+    }
+    return toward;
+  }
+
+  /// Snackbar colours: the inverse surface, its text and icons, and an
+  /// accent for actions, each at least 4.5:1 on the background.
+  static ({Color background, Color text, Color action}) snackColors(ColorScheme cs) {
+    final background = cs.inverseSurface;
+    return (
+      background: background,
+      text: readableOn(cs.onInverseSurface, background),
+      action: readableOn(cs.inversePrimary, background),
+    );
+  }
+
   static ThemeData build(ColorScheme colorScheme) {
+    final base = _build(colorScheme);
+    return base.copyWith(snackBarTheme: snackBarTheme(colorScheme, base.textTheme.bodyMedium));
+  }
+
+  /// Toasts: floating, inverse surface, readable text and icons, accent
+  /// action; the same in every theme (see lib/widgets/app_snack.dart).
+  static SnackBarThemeData snackBarTheme(ColorScheme colorScheme, [TextStyle? body]) {
+    final snack = snackColors(colorScheme);
+    return SnackBarThemeData(
+      behavior: SnackBarBehavior.floating,
+      backgroundColor: snack.background,
+      contentTextStyle: (body ?? const TextStyle(fontSize: 14)).copyWith(
+        color: snack.text,
+        fontWeight: FontWeight.w500,
+        height: 1.35,
+      ),
+      actionTextColor: snack.action,
+      disabledActionTextColor: snack.text.withValues(alpha: 0.38),
+      closeIconColor: snack.text,
+      elevation: 3,
+      insetPadding: const EdgeInsets.fromLTRB(16, 8, 16, 16),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+    );
+  }
+
+  static ThemeData _build(ColorScheme colorScheme) {
     return ThemeData(
       useMaterial3: true,
       colorScheme: colorScheme,
@@ -57,10 +113,6 @@ class AppTheme {
       elevatedButtonTheme: const ElevatedButtonThemeData(style: _pill),
       textButtonTheme: const TextButtonThemeData(style: ButtonStyle(shape: WidgetStatePropertyAll(StadiumBorder()))),
       segmentedButtonTheme: const SegmentedButtonThemeData(style: ButtonStyle(shape: WidgetStatePropertyAll(StadiumBorder()))),
-      snackBarTheme: SnackBarThemeData(
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-      ),
     );
   }
 

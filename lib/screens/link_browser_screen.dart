@@ -14,6 +14,7 @@ import '../providers/vault_provider.dart';
 import '../security/biometric_service.dart';
 import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/settings_tiles.dart';
 
 /// "2 h ago", "Yesterday", "3 Jan" for when a browser was last used.
@@ -94,9 +95,7 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
 
   void _snack(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+    showAppSnack(context, text);
   }
 
   Future<void> _setAsk(bool ask) async {

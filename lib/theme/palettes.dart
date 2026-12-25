@@ -81,7 +81,9 @@ class VaultPalette {
       outlineVariant: Color.lerp(highest, outline, 0.35),
       inverseSurface: text,
       onInverseSurface: background,
-      inversePrimary: _onContainer(primary),
+      // Accent on the inverse surface (snackbar actions): a light primary
+      // on the dark inverse of a light theme, a deep one in dark themes.
+      inversePrimary: _dark ? Color.lerp(primary, Colors.black, 0.45)! : Color.lerp(primary, Colors.white, 0.45)!,
       shadow: Colors.black,
       scrim: Colors.black,
       surfaceTint: Colors.transparent,

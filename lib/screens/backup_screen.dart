@@ -13,6 +13,7 @@ import '../security/crypto_service.dart';
 import '../services/app_settings.dart';
 import '../services/auto_backup.dart';
 import '../services/share_service.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/loading_indicator.dart';
 import '../widgets/settings_tiles.dart';
 
@@ -87,14 +88,12 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   Future<void> _exportBackup() async {
     final password = _exportPasswordController.text;
     if (_PasswordStrength.score(password, _minPasswordLength) < 2) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          content: Text(
-            password.length < _minPasswordLength
-                ? 'Use at least $_minPasswordLength characters'
-                : 'Too easy to guess: use more different characters',
-          ),
-        ),
+      showAppSnack(
+        context,
+        password.length < _minPasswordLength
+            ? 'Use at least $_minPasswordLength characters'
+            : 'Too easy to guess: use more different characters',
+        icon: Icons.error_outline_rounded,
       );
       return;
     }
@@ -119,11 +118,11 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         _isProcessing = false;
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Backup ready')));
+      showAppSnack(context, 'Backup ready', icon: Icons.check_circle_outline_rounded);
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Backup failed: $e')));
+      showAppSnack(context, 'Backup failed: $e', icon: Icons.error_outline_rounded);
     }
   }
 
@@ -140,7 +139,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       await AppSettings.setLastBackupAt(now);
       if (mounted) setState(() => _lastBackupAt = now);
     } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not share backup file')));
+      showAppSnack(context, 'Could not share backup file', icon: Icons.error_outline_rounded);
     }
   }
 
@@ -157,7 +156,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     }
     if (content == null || content.trim().isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not read the selected file')));
+        showAppSnack(context, 'Could not read the selected file', icon: Icons.error_outline_rounded);
       }
       return;
     }
@@ -173,9 +172,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     final payload = _pickedImportContent?.trim() ?? '';
 
     if (password.isEmpty || payload.isEmpty) {
-      ScaffoldMessenger.of(
-        context,
-      ).showSnackBar(const SnackBar(content: Text('Choose a backup file and enter its password')));
+      showAppSnack(context, 'Choose a backup file and enter its password');
       return;
     }
 
@@ -208,7 +205,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         _isProcessing = false;
         _importDone = _importTotal = null;
       });
-      messenger.showSnackBar(SnackBar(content: Text(message), backgroundColor: Colors.redAccent));
+      showAppSnackOn(messenger, message, icon: Icons.error_outline_rounded);
     }
 
     final String decryptedJson;
@@ -252,13 +249,11 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         if (result.added > 0) '${result.added} new',
         if (result.replaced > 0) '${result.replaced} replaced',
       ];
-      messenger.showSnackBar(
-        SnackBar(
-          content: Text(
-            'Restored ${result.total} document${result.total == 1 ? '' : 's'}'
-            '${parts.isEmpty ? '' : ' (${parts.join(', ')})'}',
-          ),
-        ),
+      showAppSnackOn(
+        messenger,
+        'Restored ${result.total} document${result.total == 1 ? '' : 's'}'
+        '${parts.isEmpty ? '' : ' (${parts.join(', ')})'}',
+        icon: Icons.check_circle_outline_rounded,
       );
       if (!mounted) return;
       setState(() {
@@ -507,7 +502,7 @@ class _AutoBackupSectionState extends ConsumerState<_AutoBackupSection> {
     if (mounted) setState(() => _config = c);
   }
 
-  void _snack(String text) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void _snack(String text) => showAppSnack(context, text);
 
   Future<void> _chooseFolder() async {
     try {
@@ -565,11 +560,11 @@ class _AutoBackupSectionState extends ConsumerState<_AutoBackupSection> {
     );
     switch (result.status) {
       case AutoBackupStatus.done:
-        messenger.showSnackBar(SnackBar(content: Text('Saved ${result.message}')));
+        showAppSnackOn(messenger, 'Saved ${result.message}', icon: Icons.check_circle_outline_rounded);
       case AutoBackupStatus.failed:
-        messenger.showSnackBar(SnackBar(content: Text(result.message ?? 'Automatic backup failed')));
+        showAppSnackOn(messenger, result.message ?? 'Automatic backup failed', icon: Icons.error_outline_rounded);
       case AutoBackupStatus.skipped:
-        messenger.showSnackBar(SnackBar(content: Text('Not backed up: ${result.message}')));
+        showAppSnackOn(messenger, 'Not backed up: ${result.message}', icon: Icons.error_outline_rounded);
     }
   }
 

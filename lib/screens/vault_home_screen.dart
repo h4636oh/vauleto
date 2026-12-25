@@ -1,3 +1,5 @@
+import 'dart:math' as math;
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
@@ -7,13 +9,14 @@ import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
 import '../security/native_bridge.dart';
 import '../services/document_scanner_service.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/filter_sheet.dart';
 import '../widgets/motion.dart';
 import '../widgets/person_picker.dart';
 import '../widgets/settings_tiles.dart';
 import '../widgets/share_entry_sheet.dart';
-import '../widgets/swipe_actions.dart';
+import '../widgets/joined_cards.dart';
 import '../widgets/loading_indicator.dart';
 import '../widgets/vauleto_app_icon.dart';
 import 'credential_detail_screen.dart';
@@ -71,16 +74,26 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(count == 1 ? 'Delete unreadable document?' : 'Delete $count unreadable documents?'),
+        title: Text(
+          count == 1
+              ? 'Delete unreadable document?'
+              : 'Delete $count unreadable documents?',
+        ),
         content: const Text(
           "These can't be decrypted with this phone's key, so they can't be opened or "
           'recovered here. If you have a backup that contains them, restore it instead. '
           'Deleting cannot be undone.',
         ),
         actions: [
-          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: const Text('Cancel'),
+          ),
           FilledButton(
-            style: FilledButton.styleFrom(backgroundColor: cs.error, foregroundColor: cs.onError),
+            style: FilledButton.styleFrom(
+              backgroundColor: cs.error,
+              foregroundColor: cs.onError,
+            ),
             onPressed: () => Navigator.pop(ctx, true),
             child: const Text('Delete'),
           ),
@@ -108,9 +121,14 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       );
     }
     if (!_backupDateKnown && state.isAppUnlocked) _refreshBackupDate();
-    final stale = _lastBackup == null || DateTime.now().difference(_lastBackup!) > _backupNudgeAfter;
+    final stale =
+        _lastBackup == null ||
+        DateTime.now().difference(_lastBackup!) > _backupNudgeAfter;
     Widget? backupNotice;
-    if (_backupDateKnown && stale && !_backupNudgeDismissed && state.entries.isNotEmpty) {
+    if (_backupDateKnown &&
+        stale &&
+        !_backupNudgeDismissed &&
+        state.entries.isNotEmpty) {
       backupNotice = _Notice(
         key: const ValueKey('notice-backup'),
         icon: LucideIcons.archive,
@@ -130,8 +148,13 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     ];
   }
 
-  /// Cards that already played their entrance; scrolling back never replays it.
-  final Set<String> _introduced = {};
+  /// Whether the document group already played its entrance (once per
+  /// unlock). Cards added later fold in on their own (JoinedCardColumn).
+  bool _introduced = false;
+
+  /// Bumped to rebuild the joined groups from scratch (a swipe delete that
+  /// failed after its card folded away).
+  int _groupEpoch = 0;
 
   @override
   void initState() {
@@ -147,7 +170,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   /// Brings the browser link back after each unlock, if it was switched on.
   void _resumeLink() {
-    LinkController.resumeIfEnabled(ProviderScope.containerOf(context, listen: false));
+    LinkController.resumeIfEnabled(
+      ProviderScope.containerOf(context, listen: false),
+    );
   }
 
   @override
@@ -239,9 +264,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     final result = await DocumentScannerService.processRawSharedMedia(mediaMap);
     if (!mounted) return;
     if (result == null) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not process shared file')),
-      );
+      showAppSnack(context, 'Could not process shared file', icon: Icons.error_outline_rounded);
       return;
     }
 
@@ -397,26 +420,27 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 
   Future<void> _deleteWithUndo(VaultEntry entry) async {
-    final removed = await ref
-        .read(vaultProvider.notifier)
-        .deleteEntry(entry.id);
-    if (!mounted || removed == null) return;
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(
-        SnackBar(
-          content: Text('Deleted “${entry.rootKey}”'),
-          action: SnackBarAction(
-            label: 'Undo',
-            onPressed: () =>
-                ref.read(vaultProvider.notifier).undoDelete(removed),
-          ),
-        ),
-      );
+    VaultEntry? removed;
+    try {
+      removed = await ref.read(vaultProvider.notifier).deleteEntry(entry.id);
+    } finally {
+      // A swipe-deleted card has already slid out and folded away; if the
+      // entry is still there, rebuild the groups so it comes back.
+      if (mounted && removed == null) setState(() => _groupEpoch++);
+    }
+    final deleted = removed;
+    if (!mounted || deleted == null) return;
+    showAppSnack(
+      context,
+      'Deleted “${entry.rootKey}”',
+      icon: Icons.delete_outline_rounded,
+      actionLabel: 'Undo',
+      onAction: () => ref.read(vaultProvider.notifier).undoDelete(deleted),
+    );
   }
 
   void _snack(String text) {
-    ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+    showAppSnack(context, text, icon: Icons.error_outline_rounded);
   }
 
   // ----------------------------------------------------------------- build
@@ -430,9 +454,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     ref.listen<VaultState>(vaultProvider, (prev, next) {
       final msg = next.errorMessage;
       if (msg != null && msg != prev?.errorMessage && context.mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text(msg), backgroundColor: cs.error));
+        showAppSnack(context, msg, icon: Icons.error_outline_rounded);
       }
       if (prev?.isAppUnlocked != true && next.isAppUnlocked) _resumeLink();
       if (prev?.isAppUnlocked == true && next.isAppUnlocked == false) {
@@ -440,7 +462,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         _backupDateKnown = false;
         _backupNudgeDismissed = false;
         _searchController.clear();
-        _introduced.clear();
+        _introduced = false;
       }
     });
 
@@ -489,7 +511,6 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
 
   /// Add (bottom-right); collapses to an icon while scrolling down the list.
   Widget _buildFabs(VaultState state) {
-
     Widget label(IconData icon, String text) => Row(
       mainAxisSize: MainAxisSize.min,
       children: [
@@ -636,6 +657,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       docs = docs.where(needsAttention).toList()
         ..sort((a, b) => (a.expiresAt ?? 0).compareTo(b.expiresAt ?? 0));
     }
+    final firstShow = !_introduced && docs.isNotEmpty;
+    if (docs.isNotEmpty) _introduced = true;
 
     return [
       if (state.entries.isEmpty)
@@ -674,21 +697,75 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
       else
         SliverPadding(
           padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          sliver: SliverList.builder(
-            itemCount: docs.length,
-            itemBuilder: (ctx, i) {
-              final e = docs[i];
-              final isNew = _introduced.add(e.id);
-              return Reveal(
-                key: ValueKey('r-${e.id}'),
-                animate: isNew,
-                delay: Duration(milliseconds: 45 * i.clamp(0, 6)),
-                child: _cardFor(e),
-              );
-            },
+          sliver: SliverToBoxAdapter(
+            child: Reveal(
+              key: const ValueKey('docs-reveal'),
+              animate: firstShow,
+              child: _documentGroup(docs, 'docs'),
+            ),
           ),
         ),
     ];
+  }
+
+  /// Documents as one joined group (Android 16 connected cards): 2 px
+  /// apart, big outer corners, small inner ones. Swipe right for Copy /
+  /// Share, left for Edit / Delete; a swiped card detaches from its
+  /// neighbours exactly as the editor's field cards do.
+  ///
+  /// The group is a [JoinedCardColumn], which lays out every card (it is a
+  /// Column, not a lazy sliver): the detach / rejoin of neighbours and the
+  /// fold-in of new cards live in its state, and its tiles are private, so
+  /// reusing it is the only way to get the editor's swipe behaviour without
+  /// copying its physics. A personal vault holds tens of documents, and each
+  /// card is a RepaintBoundary, so laying them all out is cheap.
+  Widget _documentGroup(List<VaultEntry> docs, String id) {
+    final cs = Theme.of(context).colorScheme;
+    return JoinedCardColumn(
+      key: ValueKey('$id-$_groupEpoch'),
+      color: _cardColor(cs),
+      items: [
+        for (final e in docs)
+          JoinedCardItem(
+            key: ValueKey(e.id),
+            start: [
+              JoinedAction(
+                icon: Icons.copy_rounded,
+                label: 'Copy',
+                onTap: () => _copyDocument(e),
+              ),
+              JoinedAction(
+                icon: Icons.share_rounded,
+                label: 'Share',
+                onTap: () => _shareDocument(e),
+              ),
+            ],
+            end: [
+              JoinedAction(
+                icon: Icons.edit_outlined,
+                label: 'Edit',
+                onTap: () => _editDocument(e),
+              ),
+              JoinedAction(
+                icon: Icons.delete_outline_rounded,
+                label: 'Delete',
+                background: Color.alphaBlend(
+                  cs.error.withValues(alpha: 0.16),
+                  cs.surfaceContainerHigh,
+                ),
+                foreground: cs.error,
+                removes: true,
+                onTap: () => _deleteWithUndo(e),
+              ),
+            ],
+            child: _DocumentCard(
+              entry: e,
+              onOpen: () => _openDocument(e),
+              onMore: () => _showDocumentActions(e),
+            ),
+          ),
+      ],
+    );
   }
 
   Future<void> _resetFilters() async {
@@ -710,7 +787,11 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   Future<void> _managePerson(String person) async {
     VauletoMotion.mediumHaptic();
     final notifier = ref.read(vaultProvider.notifier);
-    final count = ref.read(vaultProvider).entries.where((e) => e.belongsTo(person)).length;
+    final count = ref
+        .read(vaultProvider)
+        .entries
+        .where((e) => e.belongsTo(person))
+        .length;
     final docs = count == 1 ? '1 document' : '$count documents';
     final choice = await showModalBottomSheet<String>(
       context: context,
@@ -728,7 +809,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                   person,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  style: theme.textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
                 subtitle: Text(docs),
               ),
@@ -762,10 +845,18 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
           context: context,
           builder: (ctx) => AlertDialog(
             title: Text('Remove $person?'),
-            content: Text('Their $docs stay in the vault, no longer assigned to anyone.'),
+            content: Text(
+              'Their $docs stay in the vault, no longer assigned to anyone.',
+            ),
             actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
+              TextButton(
+                onPressed: () => Navigator.pop(ctx, false),
+                child: const Text('Cancel'),
+              ),
+              FilledButton(
+                onPressed: () => Navigator.pop(ctx, true),
+                child: const Text('Remove'),
+              ),
             ],
           ),
         );
@@ -790,16 +881,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     );
   }
 
-  Widget _cardFor(VaultEntry e, {Key? key}) => _DocumentCard(
-    key: key,
-    entry: e,
-    onOpen: () => _openDocument(e),
-    onMore: () => _showDocumentActions(e),
-    onEdit: () => _editDocument(e),
-    onDelete: () => _deleteWithUndo(e),
-    onCopy: () => _copyDocument(e),
-    onShare: () => _shareDocument(e),
-  );
+  /// The joined cards' fill (the editor's field cards use the same).
+  static Color _cardColor(ColorScheme cs) => cs.surfaceContainerHigh;
 
   Widget _sectionHeader(BuildContext context, String text, {IconData? icon}) {
     final theme = Theme.of(context);
@@ -887,18 +970,17 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           sliver: SliverList.builder(
-            itemCount: fieldHits.length.clamp(0, 12),
+            itemCount: math.min(fieldHits.length, 12),
             itemBuilder: (ctx, i) {
               final hit = fieldHits[i];
-              return Container(
-                margin: const EdgeInsets.only(bottom: 8),
-                decoration: _raisedCard(cs),
-                child: Material(
-                  type: MaterialType.transparency,
+              // Not swipeable, so a lazy list of rows that each take their
+              // place's shape in the joined group.
+              return Padding(
+                padding: EdgeInsets.only(top: i == 0 ? 0 : joinedGap),
+                child: JoinedSurface(
+                  radius: joinedRadius(i, math.min(fieldHits.length, 12)),
+                  color: _cardColor(cs),
                   child: ListTile(
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(20),
-                    ),
                     leading: DocumentThumb(
                       entry: hit.entry,
                       size: 40,
@@ -944,10 +1026,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         _sectionHeader(context, 'Documents', icon: LucideIcons.fileText),
         SliverPadding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
-          sliver: SliverList.builder(
-            itemCount: docHits.length,
-            itemBuilder: (ctx, i) =>
-                _cardFor(docHits[i], key: ValueKey('s-${docHits[i].id}')),
+          sliver: SliverToBoxAdapter(
+            child: _documentGroup(docHits, 'search-docs'),
           ),
         ),
       ],
@@ -1108,42 +1188,19 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   }
 }
 
-/// Fill, hairline border and soft shadow that lift a card off the background.
-BoxDecoration _raisedCard(ColorScheme cs, {double radius = 20}) =>
-    BoxDecoration(
-      color: cs.surfaceContainer,
-      borderRadius: BorderRadius.circular(radius),
-      border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.35)),
-      boxShadow: [
-        BoxShadow(
-          color: cs.shadow.withValues(alpha: 0.07),
-          blurRadius: 12,
-          offset: const Offset(0, 3),
-        ),
-      ],
-    );
-
-/// A document row: preview, name and its main number.
+/// A document row: preview, name and its main number, inside a joined
+/// card (the group supplies the surface and the swipe actions).
 /// Tap opens; long-press or the ⋮ button shows every action; swipe right to
 /// copy/share, left to edit/delete. A person badge sits on the preview.
 class _DocumentCard extends StatelessWidget {
   final VaultEntry entry;
   final VoidCallback onOpen;
   final VoidCallback onMore;
-  final VoidCallback onEdit;
-  final VoidCallback onDelete;
-  final VoidCallback onCopy;
-  final VoidCallback onShare;
 
   const _DocumentCard({
-    super.key,
     required this.entry,
     required this.onOpen,
     required this.onMore,
-    required this.onEdit,
-    required this.onDelete,
-    required this.onCopy,
-    required this.onShare,
   });
 
   @override
@@ -1152,126 +1209,98 @@ class _DocumentCard extends StatelessWidget {
     final cs = theme.colorScheme;
     final primary = primaryField(entry);
 
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 10),
-      child: SwipeActions(
-        borderRadius: BorderRadius.circular(20),
-        start: SwipeSide.reveal([
-          SwipeAction(icon: Icons.copy_rounded, label: 'Copy', onTap: onCopy),
-          SwipeAction(
-            icon: Icons.share_rounded,
-            label: 'Share',
-            onTap: onShare,
-          ),
-        ]),
-        end: SwipeSide.reveal([
-          SwipeAction(icon: Icons.edit_outlined, label: 'Edit', onTap: onEdit),
-          SwipeAction(
-            icon: Icons.delete_outline_rounded,
-            label: 'Delete',
-            background: Color.alphaBlend(
-              cs.error.withValues(alpha: 0.16),
-              cs.surfaceContainerHigh,
-            ),
-            foreground: cs.error,
-            onTap: onDelete,
-          ),
-        ]),
-        child: PressableScale(
-          borderRadius: BorderRadius.circular(20),
-          onTap: onOpen,
-          onLongPress: onMore,
-          child: Container(
-            padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
-            decoration: _raisedCard(cs),
-            child: Row(
+    return InkWell(
+      onTap: () {
+        VauletoMotion.selectionHaptic();
+        onOpen();
+      },
+      onLongPress: () {
+        VauletoMotion.mediumHaptic();
+        onMore();
+      },
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(12, 12, 4, 12),
+        child: Row(
+          children: [
+            Stack(
+              clipBehavior: Clip.none,
               children: [
-                Stack(
-                  clipBehavior: Clip.none,
-                  children: [
-                    Hero(
-                      tag: 'doc-thumb-${entry.id}',
-                      child: DocumentThumb(entry: entry),
-                    ),
-                    if (entry.person != null)
-                      Positioned(
-                        right: -5,
-                        bottom: -5,
-                        child: Tooltip(
-                          message: entry.person!,
-                          child: Container(
-                            padding: const EdgeInsets.all(2),
-                            decoration: BoxDecoration(
-                              // Ring in the card colour so it reads as a badge.
-                              color: cs.surfaceContainer,
-                              shape: BoxShape.circle,
-                            ),
-                            child: PersonAvatar(name: entry.person!, size: 22),
-                          ),
-                        ),
-                      ),
-                  ],
+                Hero(
+                  tag: 'doc-thumb-${entry.id}',
+                  child: DocumentThumb(entry: entry),
                 ),
-                const SizedBox(width: 14),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Row(
-                        children: [
-                          Flexible(
-                            child: Text(
-                              entry.rootKey,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: theme.textTheme.titleMedium?.copyWith(
-                                fontWeight: FontWeight.w700,
-                              ),
-                            ),
-                          ),
-                          if (entry.isFavorite) ...[
-                            const SizedBox(width: 4),
-                            Icon(
-                              Icons.star_rounded,
-                              size: 16,
-                              color: cs.primary,
-                            ),
-                          ],
-                        ],
+                if (entry.person != null)
+                  Positioned(
+                    right: -5,
+                    bottom: -5,
+                    child: Tooltip(
+                      message: entry.person!,
+                      child: Container(
+                        padding: const EdgeInsets.all(2),
+                        decoration: BoxDecoration(
+                          // Ring in the card colour so it reads as a badge.
+                          color: _VaultHomeScreenState._cardColor(cs),
+                          shape: BoxShape.circle,
+                        ),
+                        child: PersonAvatar(name: entry.person!, size: 22),
                       ),
-                      if (primary != null) ...[
-                        const SizedBox(height: 2),
-                        Text(
-                          primary.value,
+                    ),
+                  ),
+              ],
+            ),
+            const SizedBox(width: 14),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          entry.rootKey,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.bodyMedium?.copyWith(
-                            color: cs.onSurfaceVariant,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
+                      ),
+                      if (entry.isFavorite) ...[
+                        const SizedBox(width: 4),
+                        Icon(Icons.star_rounded, size: 16, color: cs.primary),
                       ],
                     ],
                   ),
-                ),
-                IconButton(
-                  tooltip: 'More actions',
-                  visualDensity: VisualDensity.compact,
-                  icon: Icon(
-                    LucideIcons.ellipsisVertical,
-                    size: 20,
-                    color: cs.onSurfaceVariant,
-                  ),
-                  onPressed: onMore,
-                ),
-              ],
+                  if (primary != null) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      primary.value,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
             ),
-          ),
+            IconButton(
+              tooltip: 'More actions',
+              visualDensity: VisualDensity.compact,
+              icon: Icon(
+                LucideIcons.ellipsisVertical,
+                size: 20,
+                color: cs.onSurfaceVariant,
+              ),
+              onPressed: onMore,
+            ),
+          ],
         ),
       ),
     );
   }
 }
-
 
 /// Asks for a person's new name; pops with the normalized name.
 class _PersonNameDialog extends StatefulWidget {
@@ -1300,7 +1329,8 @@ class _PersonNameDialogState extends State<_PersonNameDialog> {
       listenable: _controller,
       builder: (context, _) {
         final name = VaultEntry.normalizePerson(_controller.text);
-        final merges = name != null &&
+        final merges =
+            name != null &&
             widget.others.any((p) => p.toLowerCase() == name.toLowerCase());
         void submit() {
           if (name != null) Navigator.pop(context, name);
@@ -1319,7 +1349,10 @@ class _PersonNameDialogState extends State<_PersonNameDialog> {
             ),
           ),
           actions: [
-            TextButton(onPressed: () => Navigator.pop(context), child: const Text('Cancel')),
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: const Text('Cancel'),
+            ),
             FilledButton(
               onPressed: name == null ? null : submit,
               child: const Text('Rename'),
@@ -1389,8 +1422,12 @@ class _Notice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final cs = Theme.of(context).colorScheme;
-    final bg = tone == _NoticeTone.error ? cs.errorContainer : cs.secondaryContainer;
-    final fg = tone == _NoticeTone.error ? cs.onErrorContainer : cs.onSecondaryContainer;
+    final bg = tone == _NoticeTone.error
+        ? cs.errorContainer
+        : cs.secondaryContainer;
+    final fg = tone == _NoticeTone.error
+        ? cs.onErrorContainer
+        : cs.onSecondaryContainer;
     return Material(
       color: bg,
       borderRadius: BorderRadius.circular(16),
@@ -1401,7 +1438,12 @@ class _Notice extends StatelessWidget {
             Icon(icon, size: 20, color: fg),
             const SizedBox(width: 12),
             Expanded(
-              child: Text(text, style: Theme.of(context).textTheme.bodyMedium?.copyWith(color: fg)),
+              child: Text(
+                text,
+                style: Theme.of(
+                  context,
+                ).textTheme.bodyMedium?.copyWith(color: fg),
+              ),
             ),
             TextButton(
               onPressed: onAction,

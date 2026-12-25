@@ -1,10 +1,10 @@
 // Android-Settings-style building blocks: a short intro, a main on/off
 // switch, small primary section headers, icon rows (title + one-line
-// subtitle, chevron, switch, radio or checkbox on the right) that sit in
-// connected rounded cards when put in a [SettingsGroup], padded blocks for
-// fields and buttons, an "ⓘ" footer note, and short picker sheets. The
-// Settings screen and every page under it are built from these, so they all
-// line up.
+// subtitle, chevron or switch on the right; radio and checkbox rows lead
+// with the control) that sit in connected rounded cards when put in a
+// [SettingsGroup], padded blocks for fields and buttons, an "ⓘ" footer note,
+// and short picker sheets. The Settings screen and every page under it are
+// built from these, so they all line up.
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -12,6 +12,12 @@ import 'motion.dart';
 
 const _sideInset = 20.0;
 const _leadingWidth = 28.0;
+
+/// Width of a radio mark or checkbox at the start of a row.
+const _controlWidth = 24.0;
+
+/// Gap between the leading icon or control and the title.
+const _titleGap = 16.0;
 
 /// Page margin around a [SettingsGroup], and the side inset inside its rows.
 const _groupMargin = 16.0;
@@ -198,11 +204,29 @@ class SettingsTile extends StatelessWidget {
     this.chevron = false,
     this.destructive = false,
     this.enabled = true,
-  });
+  }) : control = false;
+
+  /// A row led by a selection control (radio mark, checkbox) instead of an
+  /// icon; the control sits at the start, the title right after it.
+  const SettingsTile._control({
+    required Widget this.leading,
+    required this.title,
+    this.subtitle,
+    this.onTap,
+    this.trailing,
+    this.enabled = true,
+  }) : icon = null,
+       chevron = false,
+       destructive = false,
+       control = true;
+
   final IconData? icon;
 
   /// Instead of [icon].
   final Widget? leading;
+
+  /// [leading] is a selection control, not an icon.
+  final bool control;
   final String title;
   final String? subtitle;
   final VoidCallback? onTap;
@@ -228,10 +252,15 @@ class SettingsTile extends StatelessWidget {
         enabled: enabled,
         contentPadding: inGroup ? const EdgeInsets.symmetric(horizontal: _groupInset) : EdgeInsets.zero,
         minVerticalPadding: inGroup ? 16 : 14,
-        leading: SizedBox(
-          width: _leadingWidth,
-          child: lead == null ? null : Align(alignment: Alignment.centerLeft, child: lead),
-        ),
+        // No icon, no leading slot: the title starts at the row's inset
+        // instead of after an empty icon-sized gap.
+        leading: lead == null
+            ? null
+            : SizedBox(
+                width: control ? _controlWidth : _leadingWidth,
+                child: Align(alignment: Alignment.centerLeft, child: lead),
+              ),
+        horizontalTitleGap: _titleGap,
         title: Text(
           title,
           style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w500, color: colour),
@@ -305,7 +334,8 @@ class SettingsFooter extends StatelessWidget {
   }
 }
 
-/// A row in a pick-one list (sheets, small pages): a radio mark on the right.
+/// A row in a pick-one list (sheets, small pages): a radio mark at the start
+/// with the title right after it (Android 16); an [icon], if any, on the right.
 class SettingsRadioTile extends StatelessWidget {
   const SettingsRadioTile({
     super.key,
@@ -327,23 +357,24 @@ class SettingsRadioTile extends StatelessWidget {
     return Semantics(
       inMutuallyExclusiveGroup: true,
       checked: selected,
-      child: SettingsTile(
-        icon: icon,
+      child: SettingsTile._control(
+        leading: Icon(
+          selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+          size: _controlWidth,
+          color: selected ? cs.primary : cs.onSurfaceVariant,
+        ),
         title: title,
         subtitle: subtitle,
         enabled: onTap != null,
         onTap: onTap,
-        trailing: Icon(
-          selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
-          color: selected ? cs.primary : cs.onSurfaceVariant,
-        ),
+        trailing: icon == null ? null : Icon(icon, size: 22, color: cs.onSurfaceVariant),
       ),
     );
   }
 }
 
-/// A row in a pick-many list: a checkbox on the right; tapping anywhere
-/// toggles it.
+/// A row in a pick-many list: a checkbox at the start with the title right
+/// after it; tapping anywhere toggles it. An [icon], if any, on the right.
 class SettingsCheckboxTile extends StatelessWidget {
   const SettingsCheckboxTile({
     super.key,
@@ -363,13 +394,23 @@ class SettingsCheckboxTile extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return SettingsTile(
-      icon: icon,
+    final cs = Theme.of(context).colorScheme;
+    return SettingsTile._control(
+      leading: Checkbox(
+        value: value,
+        onChanged: onChanged == null ? null : (v) => onChanged!(v ?? false),
+        // A 24 px box like the radio mark: the row is the tap target.
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+        visualDensity: const VisualDensity(
+          horizontal: VisualDensity.minimumDensity,
+          vertical: VisualDensity.minimumDensity,
+        ),
+      ),
       title: title,
       subtitle: subtitle,
       enabled: onChanged != null,
       onTap: onChanged == null ? null : () => onChanged!(!value),
-      trailing: Checkbox(value: value, onChanged: onChanged == null ? null : (v) => onChanged!(v ?? false)),
+      trailing: icon == null ? null : Icon(icon, size: 22, color: cs.onSurfaceVariant),
     );
   }
 }

@@ -3,6 +3,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../models/vault_entry.dart';
 import '../services/pdf_export.dart';
+import 'app_snack.dart';
 import 'document_widgets.dart';
 import 'motion.dart';
 
@@ -28,12 +29,10 @@ class ExportPdfSheet extends StatefulWidget {
       );
     }
     if (picked == null) return;
-    messenger.showSnackBar(
-      const SnackBar(content: Text('Making PDF…'), duration: Duration(seconds: 2)),
-    );
+    showAppSnackOn(messenger, 'Making PDF…', duration: const Duration(seconds: 2));
     final ok = await PdfExport.share(entry, includeText: picked.$1, attachmentIds: picked.$2);
     messenger.hideCurrentSnackBar();
-    if (!ok) messenger.showSnackBar(const SnackBar(content: Text('PDF export failed')));
+    if (!ok) showAppSnackOn(messenger, 'PDF export failed', icon: Icons.error_outline_rounded);
   }
 
   @override

@@ -4,6 +4,7 @@ import 'dart:ui' as ui;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:image/image.dart' as img;
+import '../widgets/app_snack.dart';
 
 /// A masked copy made by [MaskEditorScreen]: the JPEG to share and the
 /// boxes it was made from (normalised 0..1 to the upright image), so the
@@ -314,7 +315,7 @@ class _MaskEditorScreenState extends State<MaskEditorScreen> {
     if (!mounted) return;
     if (bytes == null) {
       setState(() => _saving = false);
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Couldn\'t mask this photo')));
+      showAppSnack(context, 'Couldn\'t mask this photo', icon: Icons.error_outline_rounded);
       return;
     }
     Navigator.pop(context, MaskResult(bytes, boxes));

@@ -5,6 +5,7 @@ import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../screens/link_screen.dart';
+import '../widgets/app_snack.dart';
 import 'link_server.dart';
 
 /// App-wide Browser link UI: a "(browser) connected" snackbar with Disconnect
@@ -241,22 +242,15 @@ ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? showLinkEventSnackBar
   if (e is LinkConnectedEvent) {
     final id = e.sessionId;
     final s = server ?? LinkServer.instance;
-    messenger.hideCurrentSnackBar();
-    return messenger.showSnackBar(
-      SnackBar(
-        content: Row(
-          children: [
-            const Icon(LucideIcons.monitorSmartphone, size: 18),
-            const SizedBox(width: 10),
-            Expanded(child: Text('${e.name} connected')),
-          ],
-        ),
-        duration: const Duration(seconds: 6),
-        // Transient even with its action (snackbars with one persist by
-        // default); the link icon offers Disconnect afterwards.
-        persist: false,
-        action: id == null ? null : SnackBarAction(label: 'Disconnect', onPressed: () => s.disconnect(id)),
-      ),
+    // Transient even with its action; the link icon offers Disconnect
+    // afterwards.
+    return showAppSnackOn(
+      messenger,
+      '${e.name} connected',
+      icon: LucideIcons.monitorSmartphone,
+      duration: const Duration(seconds: 6),
+      actionLabel: id == null ? null : 'Disconnect',
+      onAction: id == null ? null : () => s.disconnect(id),
     );
   }
   final String? text = switch (e) {
@@ -264,8 +258,7 @@ ScaffoldFeatureController<SnackBar, SnackBarClosedReason>? showLinkEventSnackBar
     _ => null,
   };
   if (text == null) return null;
-  messenger.hideCurrentSnackBar();
-  return messenger.showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 2)));
+  return showAppSnackOn(messenger, text, icon: LucideIcons.monitorUp, duration: const Duration(seconds: 2));
 }
 
 /// "Connected to (browser)" / "2 browsers connected", for screen readers.

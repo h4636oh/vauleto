@@ -11,6 +11,7 @@ import '../link/link_actions.dart';
 import '../models/vault_entry.dart';
 import '../screens/mask_editor_screen.dart';
 import '../services/share_service.dart';
+import 'app_snack.dart';
 import 'document_widgets.dart';
 import 'motion.dart';
 
@@ -30,7 +31,7 @@ class ShareEntrySheet extends StatefulWidget {
     final messenger = ScaffoldMessenger.of(context);
     if (entry.resolvedAttachments.isEmpty) {
       final ok = await ShareService.shareEntry(entry, includeText: true, attachmentIds: const {});
-      if (!ok) messenger.showSnackBar(const SnackBar(content: Text('Share failed')));
+      if (!ok) showAppSnackOn(messenger, 'Share failed', icon: Icons.error_outline_rounded);
       return;
     }
     VauletoMotion.selectionHaptic();
@@ -48,7 +49,7 @@ class ShareEntrySheet extends StatefulWidget {
     final ok = masked.isEmpty
         ? await ShareService.shareEntry(entry, includeText: picked.text, attachmentIds: picked.ids)
         : await _shareWithMasks(entry, includeText: picked.text, attachmentIds: picked.ids, masked: masked);
-    if (!ok) messenger.showSnackBar(const SnackBar(content: Text('Share failed')));
+    if (!ok) showAppSnackOn(messenger, 'Share failed', icon: Icons.error_outline_rounded);
   }
 
   /// Like [ShareService.shareEntry], but sends [masked] JPEG bytes in place

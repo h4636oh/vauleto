@@ -8,6 +8,7 @@ import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
+import 'app_snack.dart';
 import 'page_indicator.dart';
 
 /// Full-screen view of a document's pages: swipe between them, pinch to
@@ -136,15 +137,11 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
         mimeType: 'application/pdf',
       );
       if (!ok && context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('No PDF viewer found')),
-        );
+        showAppSnack(context, 'No PDF viewer found', icon: Icons.error_outline_rounded);
       }
     } catch (e) {
       if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text('Could not open PDF: $e')),
-        );
+        showAppSnack(context, 'Could not open PDF: $e', icon: Icons.error_outline_rounded);
       }
     }
   }
@@ -222,9 +219,7 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
                 final imageBase64 = await _currentData();
                 if (imageBase64 == null) {
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                      const SnackBar(content: Text('Could not share')),
-                    );
+                    showAppSnack(context, 'Could not share', icon: Icons.error_outline_rounded);
                   }
                   return;
                 }
@@ -238,9 +233,7 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
                 );
                 final ok = await ShareService.shareAttachedMedia(dummyEntry);
                 if (!ok && context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    const SnackBar(content: Text('Could not share')),
-                  );
+                  showAppSnack(context, 'Could not share', icon: Icons.error_outline_rounded);
                 }
               },
             ),

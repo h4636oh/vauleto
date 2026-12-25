@@ -9,6 +9,7 @@ import '../providers/vault_provider.dart';
 import '../security/biometric_service.dart';
 import '../security/display_control.dart';
 import '../services/document_pages.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/page_indicator.dart';
 
@@ -137,12 +138,7 @@ class _PresentModeScreenState extends ConsumerState<PresentModeScreen> with Widg
 
   void _hint() {
     _wake();
-    ScaffoldMessenger.of(context)
-      ..clearSnackBars()
-      ..showSnackBar(const SnackBar(
-        content: Text('Press and hold to exit'),
-        duration: Duration(seconds: 2),
-      ));
+    showAppSnack(context, 'Press and hold to exit', duration: const Duration(seconds: 2));
   }
 
   @override

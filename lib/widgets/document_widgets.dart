@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import '../models/vault_entry.dart';
 import '../security/native_bridge.dart';
 import '../services/document_pages.dart';
+import 'app_snack.dart';
 import 'entry_icon.dart';
 import 'motion.dart';
 
@@ -56,14 +57,15 @@ Future<void> copyField(
   await NativeBridge.copySensitiveText(label: label, text: field.value);
   await VauletoMotion.selectionHaptic();
   if (!context.mounted) return;
-  ScaffoldMessenger.of(context)
-    ..clearSnackBars()
-    ..showSnackBar(
-      SnackBar(
-        content: Text('Copied $label · clears in 30 s'),
-        duration: const Duration(seconds: 2),
-      ),
-    );
+  // Android 13+ confirms clipboard writes itself; say it only before that.
+  final messenger = ScaffoldMessenger.maybeOf(context);
+  if (messenger == null || await NativeBridge.systemConfirmsCopy()) return;
+  showAppSnackOn(
+    messenger,
+    'Copied $label · clears in 30 s',
+    icon: Icons.check_rounded,
+    duration: const Duration(seconds: 2),
+  );
 }
 
 String tagLabel(String tag) {

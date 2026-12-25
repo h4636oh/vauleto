@@ -13,6 +13,8 @@ import '../link/link_pairing.dart';
 import '../link/link_qr_scan.dart';
 import '../link/link_server.dart';
 import '../providers/vault_provider.dart';
+import '../security/native_bridge.dart';
+import '../widgets/app_snack.dart';
 import '../widgets/motion.dart';
 import '../widgets/settings_tiles.dart';
 import 'link_browser_screen.dart';
@@ -75,6 +77,8 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       _enabled = enabled;
       _loading = false;
     });
+    // Already on from before notifications were asked for: ask once now.
+    if (enabled) unawaited(NativeBridge.requestNotificationPermission());
     if (enabled && !_server.isRunning) await _start();
     if (_server.isRunning) await _server.refreshAddresses();
   }
@@ -98,6 +102,8 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       _enabled = on;
       _busy = true;
     });
+    // The "Connected to …" notification (with Stop) needs this on Android 13+.
+    if (on) unawaited(NativeBridge.requestNotificationPermission());
     try {
       await LinkController.setEnabled(_container, on);
     } catch (e) {
@@ -109,9 +115,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
 
   void _snack(String text) {
     if (!mounted) return;
-    ScaffoldMessenger.of(context)
-      ..hideCurrentSnackBar()
-      ..showSnackBar(SnackBar(content: Text(text)));
+    showAppSnack(context, text);
   }
 
   Future<void> _open(Widget page) async {

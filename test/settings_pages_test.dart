@@ -124,4 +124,60 @@ void main() {
     expect(relativeBackupDate(DateTime(2026, 5, 19), now), 'yesterday');
     expect(relativeBackupDate(DateTime(2026, 5, 10), now), '10 days ago');
   });
+
+  group('row insets', () {
+    // Page margin (16) + row inset inside the card (16).
+    const inner = 32.0;
+
+    Future<void> pumpGroup(WidgetTester tester, List<Widget> rows) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: ListView(children: [SettingsGroup(children: rows)]))));
+    }
+
+    testWidgets('a row without an icon starts its text at the group inset', (tester) async {
+      await pumpGroup(tester, [
+        SettingsTile(title: 'Plain', subtitle: 'No icon', onTap: () {}),
+        SettingsTile(icon: Icons.lock, title: 'With icon', onTap: () {}),
+      ]);
+      expect(tester.getTopLeft(find.text('Plain')).dx, inner);
+      expect(tester.getTopLeft(find.text('No icon')).dx, inner);
+      // An icon row puts the icon at the inset and the text after it.
+      expect(tester.getTopLeft(find.byIcon(Icons.lock)).dx, inner);
+      expect(tester.getTopLeft(find.text('With icon')).dx, inner + 28 + 16);
+    });
+
+    testWidgets('radio rows: the mark at the inset, the text right after it', (tester) async {
+      await pumpGroup(tester, [
+        for (final t in ['Immediately', '1 minute'])
+          SettingsRadioTile(title: t, selected: t == 'Immediately', onTap: () {}),
+      ]);
+      final mark = find.byIcon(Icons.radio_button_checked_rounded);
+      expect(tester.getTopLeft(mark).dx, inner);
+      expect(tester.getTopRight(mark).dx, inner + 24);
+      expect(tester.getTopLeft(find.text('Immediately')).dx, inner + 24 + 16);
+      expect(tester.getTopLeft(find.text('1 minute')).dx, inner + 24 + 16);
+    });
+
+    testWidgets('checkbox rows: the box at the start, the text right after it', (tester) async {
+      var on = false;
+      await pumpGroup(tester, [
+        SettingsCheckboxTile(title: 'Korean', value: on, onChanged: (v) => on = v),
+      ]);
+      final box = find.byType(Checkbox);
+      expect(tester.getTopLeft(box).dx, inner);
+      expect(tester.getSize(box).width, 24);
+      expect(tester.getTopLeft(find.text('Korean')).dx, inner + 24 + 16);
+      await tester.tap(find.text('Korean'));
+      expect(on, isTrue);
+    });
+
+    testWidgets('no settings page leaves an empty leading gap', (tester) async {
+      for (final page in const [LockSettingsScreen(), ScanLanguagesScreen(), ThemeScreen()]) {
+        await _pump(tester, page);
+        for (final tile in tester.widgetList<ListTile>(find.byType(ListTile))) {
+          final leading = tile.leading;
+          if (leading is SizedBox) expect(leading.child, isNotNull, reason: 'empty leading slot on ${page.runtimeType}');
+        }
+      }
+    });
+  });
 }
