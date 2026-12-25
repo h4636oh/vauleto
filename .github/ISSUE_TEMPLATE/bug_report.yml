@@ -1,0 +1,72 @@
+name: Bug report
+description: Something in the Vauleto app or the browser extension doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting! Please **never** attach screenshots, scans or text of real documents.
+        For a security problem, use private vulnerability reporting (Security tab) instead of a public issue.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+      placeholder: |
+        1. Open …
+        2. Tap …
+        3. …
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where?
+      options:
+        - Android app
+        - Browser extension (Vauleto Link)
+        - Both / Browser link connection
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Vauleto version
+      description: Settings, under the app icon (for example 0.1.0).
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Phone
+      description: Make and model.
+      placeholder: "Pixel 8"
+    validations:
+      required: true
+  - type: input
+    id: android
+    attributes:
+      label: Android version
+      description: Also say if it is a custom ROM, or has no Google Play services.
+      placeholder: "Android 15"
+    validations:
+      required: true
+  - type: input
+    id: browser
+    attributes:
+      label: Browser and computer (extension problems only)
+      placeholder: "Firefox 133 on Ubuntu 24.04"
+  - type: textarea
+    id: log
+    attributes:
+      label: Error log
+      description: |
+        In the app: Settings › Error log › Share log, then attach the file here (drag it into this box) or paste its contents.
+        The log is cleaned of document text before it is written, but please read it before you share it.
+        If the log is empty, say so.
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: How often it happens, whether it started after an update, screenshots of the problem made with demo data only.

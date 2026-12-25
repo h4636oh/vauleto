@@ -8,7 +8,7 @@ Implementations:
 
 - Browser: `extension/src/protocol.js` (WebCrypto + WebSocket), used by the popup
   and by the Node tests.
-- Phone: `lib/link/link_crypto.dart` and `lib/link/link_server.dart`
+- Phone: `app/lib/link/link_crypto.dart` and `app/lib/link/link_server.dart`
   (`package:cryptography`, `dart:io`).
 
 Notation: `b64u` is base64url without padding (strict alphabet; wrong lengths

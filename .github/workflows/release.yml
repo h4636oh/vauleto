@@ -1,0 +1,198 @@
+# Builds signed release artifacts and drafts a GitHub Release. See RELEASING.md.
+#
+# Trigger: push a tag vX.Y.Z whose X.Y.Z equals `version:` in app/pubspec.yaml
+# (the +N build number is ignored for the comparison). workflow_dispatch runs the
+# same build against the pubspec version (tag v<version>) from the chosen branch.
+#
+# Secrets:
+#   ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS,
+#   ANDROID_KEY_PASSWORD  - required (the build fails without them)
+#   AMO_JWT_ISSUER, AMO_JWT_SECRET - optional; without them the Firefox add-on
+#                                    is not signed (a notice is shown)
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  FLUTTER_VERSION: '3.47.6'
+  WEB_EXT_VERSION: '10.10.0'
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Read version
+        id: ver
+        run: |
+          set -euo pipefail
+          full=$(sed -n 's/^version: *\([^ ]*\).*/\1/p' app/pubspec.yaml | head -n1)
+          version=${full%%+*}
+          build=${full#*+}
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::pubspec.yaml version '$full' is not x.y.z+n"; exit 1; }
+          [[ "$build" =~ ^[0-9]+$ && "$full" == *+* ]] || { echo "::error::pubspec.yaml version '$full' has no +build number (Android versionCode)"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            tag="$GITHUB_REF_NAME"
+            if [ "$tag" != "v$version" ]; then
+              echo "::error::Tag $tag does not match pubspec.yaml version $version (expected v$version)"
+              exit 1
+            fi
+          else
+            tag="v$version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$build" >> "$GITHUB_OUTPUT"
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "Releasing $version (versionCode $build) as $tag"
+
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - name: Point Gradle at the runner JDK
+        # Use the runner's JDK and a heap that fits hosted runners
+        # (~/.gradle/gradle.properties takes precedence over the project's).
+        run: |
+          mkdir -p ~/.gradle
+          {
+            echo "org.gradle.java.home=$JAVA_HOME"
+            echo "org.gradle.jvmargs=-Xmx4G -XX:MaxMetaspaceSize=2G -XX:+HeapDumpOnOutOfMemoryError"
+          } >> ~/.gradle/gradle.properties
+
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+
+      - name: flutter pub get
+        working-directory: app
+        run: flutter pub get
+
+      - name: flutter test
+        working-directory: app
+        run: flutter test
+
+      - name: Decode keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 is not set (see RELEASING.md)"
+            exit 1
+          fi
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/vauleto-release.jks"
+          echo "VAULETO_KEYSTORE_PATH=$RUNNER_TEMP/vauleto-release.jks" >> "$GITHUB_ENV"
+
+      - name: Build APKs
+        env:
+          # Force the env-var signing path; the build fails if anything is missing.
+          ORG_GRADLE_PROJECT_vauletoSigning: env
+          VAULETO_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          VAULETO_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          VAULETO_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          out=app/build/app/outputs/flutter-apk
+          (cd app && flutter build apk --release --split-per-abi)
+          for abi in arm64-v8a armeabi-v7a x86_64; do
+            cp "$out/app-${abi}-release.apk" "release/vauleto-${VERSION}-${abi}.apk"
+          done
+          (cd app && flutter build apk --release)
+          cp "$out/app-release.apk" "release/vauleto-${VERSION}-universal.apk"
+
+      - name: Remove keystore
+        if: always()
+        run: rm -f "$RUNNER_TEMP/vauleto-release.jks"
+
+      - name: Show APK signer
+        run: |
+          set -euo pipefail
+          apksigner=$(ls -d "$ANDROID_HOME"/build-tools/*/ | sort -V | tail -n1)apksigner
+          "$apksigner" verify --print-certs "release/vauleto-${{ steps.ver.outputs.version }}-universal.apk" | grep -E 'DN|SHA-256'
+
+      - name: Build extension
+        env:
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          bash extension/build.sh
+          cp "extension/dist/vauleto-link-${VERSION}-chrome.zip" "extension/dist/vauleto-link-${VERSION}-firefox.zip" release/
+
+      - name: Check for AMO credentials
+        id: amo
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+        run: |
+          if [ -n "$AMO_JWT_ISSUER" ] && [ -n "$AMO_JWT_SECRET" ]; then
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::AMO_JWT_ISSUER/AMO_JWT_SECRET not set: skipping Firefox signing; only the unsigned Firefox zip is attached."
+          fi
+
+      - name: Sign Firefox add-on (unlisted)
+        if: steps.amo.outputs.present == 'true'
+        env:
+          AMO_JWT_ISSUER: ${{ secrets.AMO_JWT_ISSUER }}
+          AMO_JWT_SECRET: ${{ secrets.AMO_JWT_SECRET }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          # Sign exactly the files that went into the Firefox zip.
+          src="$RUNNER_TEMP/firefox-src"
+          out="$RUNNER_TEMP/web-ext-artifacts"
+          rm -rf "$src" "$out"
+          mkdir -p "$src" "$out"
+          unzip -q "release/vauleto-link-${VERSION}-firefox.zip" -d "$src"
+          npx --yes "web-ext@${WEB_EXT_VERSION}" sign \
+            --source-dir "$src" \
+            --artifacts-dir "$out" \
+            --channel unlisted \
+            --api-key "$AMO_JWT_ISSUER" \
+            --api-secret "$AMO_JWT_SECRET"
+          xpi=$(ls "$out"/*.xpi | head -n1)
+          [ -f "$xpi" ] || { echo "::error::web-ext sign produced no .xpi"; exit 1; }
+          cp "$xpi" "release/vauleto-link-${VERSION}-firefox-signed.xpi"
+
+      - name: Checksums
+        working-directory: release
+        run: |
+          set -euo pipefail
+          sha256sum -- * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create draft release
+        uses: softprops/action-gh-release@4b16ca36ffa01f3b44351ceb81325d21f48602d5 # v3.1.1
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Vauleto ${{ steps.ver.outputs.version }}
+          draft: true
+          prerelease: true
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: release/*

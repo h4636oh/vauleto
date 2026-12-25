@@ -1,0 +1,4 @@
+# Tags used by the tests. `screenshots` renders the README images
+# (test/screenshots/); it is skipped unless VAULETO_SCREENSHOTS=1.
+tags:
+  screenshots:

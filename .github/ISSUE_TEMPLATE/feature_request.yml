@@ -1,0 +1,29 @@
+name: Feature request
+description: Suggest an idea or an improvement.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What would you like to do?
+      description: The problem or situation, in your own words. For example "When I'm at the airport I need …".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: How you imagine it working. Rough is fine.
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where?
+      options:
+        - Android app
+        - Browser extension (Vauleto Link)
+        - Both
+  - type: textarea
+    id: more
+    attributes:
+      label: Anything else?
+      description: Alternatives you considered, other apps that do this well. Vauleto stays offline and account-free, so ideas that need a server are unlikely to be added.

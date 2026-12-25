@@ -1,0 +1,74 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  FLUTTER_VERSION: '3.47.6'
+  WEB_EXT_VERSION: '10.10.0'
+
+jobs:
+  flutter:
+    name: Flutter analyze + test
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: subosito/flutter-action@65e5822761c45b7f5db6a348c78e39e77e3ff2dc # v2.24.0
+        with:
+          channel: stable
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+      # test/link_e2e_test.dart and link_locked_e2e_test.dart drive the
+      # extension's protocol code with node.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - run: flutter pub get
+        working-directory: app
+      - run: flutter analyze
+        working-directory: app
+      - run: flutter test
+        working-directory: app
+
+  extension:
+    name: Extension tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: '24'
+      - name: Install zbarimg
+        run: sudo apt-get update -qq && sudo apt-get install -y -qq zbar-tools
+      # The Dart-side steps of extension/test/run_all.sh run in the flutter job.
+      - name: QR round trip
+        run: node extension/test/qr_test.mjs
+      - name: Discovery (fake network)
+        run: node extension/test/discovery_test.mjs
+      - name: web-ext lint
+        run: >
+          npx --yes "web-ext@${WEB_EXT_VERSION}" lint --source-dir extension
+          --ignore-files "test/**" "dist/**" build.sh "*.md" .gitignore
+      - name: Package build
+        run: bash extension/build.sh && ls -l extension/dist
+      # Uses the runner's preinstalled google-chrome-stable headless. Kept
+      # non-blocking until it has proven stable on hosted runners.
+      - name: Chrome load check (non-blocking)
+        continue-on-error: true
+        run: node extension/test/chrome_check.mjs </dev/null

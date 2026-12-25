@@ -131,7 +131,7 @@ extension/test/run_all.sh                          # everything below (from the 
 node test/qr_test.mjs                              # QR encoder, decoded by zbarimg
 node test/discovery_test.mjs                       # discovery race (known / mDNS / subnet timing / fallback),
                                                    # bounds, proof checks (fake network with timings)
-flutter test test/link_crypto_test.dart test/link_e2e_test.dart   # from the app root:
+flutter test test/link_crypto_test.dart test/link_e2e_test.dart   # from app/:
                                                    # crypto vectors + this module vs the real Dart server
 flutter test test/link_escrow_test.dart test/link_locked_e2e_test.dart  # "Use while locked": key escrow
                                                    # (fake Keystore) + test/locked_e2e.mjs vs the real server
@@ -186,5 +186,5 @@ VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: pho
   The clear is unconditional: the extension has no permission to read the
   clipboard, so something you copied yourself in those 30 s is cleared too.
   Clipboard history tools may keep copies. The version is `version:` in the
-  repo's pubspec.yaml; `build.sh` stamps it into manifest.json.
+  app/pubspec.yaml; `build.sh` stamps it into manifest.json.
 - See `PROTOCOL.md` for security properties and limits.

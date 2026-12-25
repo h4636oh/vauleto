@@ -4,14 +4,14 @@
 # manifest serves both browsers); only the file name differs. Tests, docs and
 # this script are left out.
 #
-# The version has one source: `version:` in the repo's pubspec.yaml (the app's
+# The version has one source: `version:` in app/pubspec.yaml (the app's
 # version, without the +build number). It is stamped into the packaged
 # manifest.json, and into extension/manifest.json too when that has fallen
 # behind (so the unpacked extension shows the same version).
 set -euo pipefail
 cd "$(dirname "$0")"
-version=$(sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' ../pubspec.yaml | head -n1)
-[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no x.y.z version: in ../pubspec.yaml" >&2; exit 1; }
+version=$(sed -n 's/^version: *\([0-9][0-9.]*\).*/\1/p' ../app/pubspec.yaml | head -n1)
+[[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "no x.y.z version: in ../app/pubspec.yaml" >&2; exit 1; }
 current=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' manifest.json | head -n1)
 if [ "$current" != "$version" ]; then
   sed -i "0,/^\( *\"version\": *\"\)[^\"]*\"/s//\1${version}\"/" manifest.json
