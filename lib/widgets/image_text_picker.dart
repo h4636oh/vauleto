@@ -7,6 +7,7 @@ import '../services/document_scanner_service.dart';
 import '../services/field_detector.dart';
 import 'motion.dart';
 import 'loading_indicator.dart';
+import 'swipe_actions.dart';
 
 /// One picked field. Lines are referenced by index: into `ocrLines` on
 /// photo pages, into `extractedLines` for PDFs.
@@ -160,6 +161,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
   @override
   void dispose() {
     _pager.dispose();
+    _sheet.dispose();
     for (final p in _picks) {
       p.dispose();
     }
@@ -385,6 +387,58 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     return owner.$2 ? _Role.label : _Role.value;
   }
 
+  // The fields sheet's resting heights, as shares of the body.
+  static const _collapsed = 0.22;
+  static const _half = 0.55;
+  static const _full = 0.92;
+
+  final _sheet = DraggableScrollableController();
+
+  /// Opens low when there is nothing to edit yet, so the page shows.
+  late final double _initialSize = _picks.isEmpty ? _collapsed : _half;
+
+  /// The sheet height to go back to when a pick ends.
+  double? _restore;
+  bool _wasAiming = false;
+  bool _keyboard = false;
+
+  Future<void> _sizeSheet(double to) async {
+    if (!mounted || !_sheet.isAttached) return;
+    await _sheet.animateTo(
+      to,
+      duration: VauletoMotion.normal,
+      curve: Curves.easeOutCubic,
+    );
+  }
+
+  /// Picking needs the page: the sheet drops to its smallest while a pick
+  /// runs and goes back to where it was afterwards.
+  void _onAimingChanged(bool aiming) {
+    if (!mounted || !_sheet.isAttached) return;
+    if (aiming) {
+      _restore ??= _sheet.size;
+      _sizeSheet(_collapsed);
+    } else {
+      final to = _restore;
+      _restore = null;
+      if (to != null) _sizeSheet(to);
+    }
+  }
+
+  /// Typing needs the room: the sheet opens fully and brings the focused
+  /// field into view.
+  Future<void> _onKeyboardUp() async {
+    await _sizeSheet(_full);
+    final ctx = FocusManager.instance.primaryFocus?.context;
+    if (ctx != null && ctx.mounted) {
+      await Scrollable.ensureVisible(
+        ctx,
+        alignment: 0.3,
+        duration: VauletoMotion.fast,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -392,15 +446,30 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     final n = _picks.where((p) => p.value.text.trim().isNotEmpty).length;
     final aiming = _target != null;
 
+    if (aiming != _wasAiming) {
+      _wasAiming = aiming;
+      WidgetsBinding.instance.addPostFrameCallback(
+        (_) => _onAimingChanged(aiming),
+      );
+    }
+    final keyboard = MediaQuery.viewInsetsOf(context).bottom > 0;
+    if (keyboard != _keyboard) {
+      _keyboard = keyboard;
+      if (keyboard) {
+        WidgetsBinding.instance.addPostFrameCallback((_) => _onKeyboardUp());
+      }
+    }
+
     return PopScope(
       canPop: !aiming,
       onPopInvokedWithResult: (didPop, _) {
         if (!didPop) _stopAiming();
       },
       child: Scaffold(
+        backgroundColor: cs.surfaceContainerLowest,
         appBar: AppBar(
           // While picking, the only way out is ending the pick: the X on
-          // the left, Done in the bar below, back, or the same button again.
+          // the left, Done in the sheet, back, or the same button again.
           leading: aiming
               ? IconButton(
                   tooltip: 'Stop picking',
@@ -432,35 +501,35 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                   ),
                 ],
         ),
-        body: Column(
-          children: [
-            Expanded(
-              flex: _imageFlex(context),
-              child: _imageMode ? _pages(theme, cs) : _lineList(cs),
-            ),
-            _picksPanel(theme, cs),
-          ],
+        // The page fills the screen; the fields sit over it in a sheet that
+        // is dragged up for editing and down for looking at the page.
+        body: LayoutBuilder(
+          builder: (context, box) {
+            final under = box.maxHeight * _collapsed;
+            return Stack(
+              children: [
+                Positioned.fill(
+                  child: _imageMode
+                      ? _pages(theme, cs, under)
+                      : _lineList(cs, under),
+                ),
+                _fieldsSheet(theme, cs),
+              ],
+            );
+          },
         ),
       ),
     );
   }
 
-  /// The page's share of the height, out of 10. Editing gets most of the
-  /// room; picking (tapping the page) gets a bigger page; with the keyboard
-  /// up the page shrinks to a strip.
-  int _imageFlex(BuildContext context) {
-    if (MediaQuery.viewInsetsOf(context).bottom > 0) return 2;
-    if (_target != null) return 6;
-    return 4;
-  }
-
-  Widget _pages(ThemeData theme, ColorScheme cs) {
+  /// [under] is the height the collapsed sheet covers at the bottom.
+  Widget _pages(ThemeData theme, ColorScheme cs, double under) {
     final count = _pageCount;
-    return Container(
-      color: cs.surfaceContainerLowest,
-      child: Stack(
-        children: [
-          PageView.builder(
+    return Stack(
+      children: [
+        Padding(
+          padding: EdgeInsets.only(bottom: under),
+          child: PageView.builder(
             controller: _pager,
             physics: _zoomed ? const NeverScrollableScrollPhysics() : null,
             itemCount: count,
@@ -475,53 +544,53 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
               child: _imageView(i),
             ),
           ),
-          if (count > 1)
-            Positioned(
-              left: 0,
-              right: 0,
-              bottom: 16,
-              child: IgnorePointer(
-                child: Center(
-                  child: Container(
-                    padding: const EdgeInsets.symmetric(
-                      horizontal: 12,
-                      vertical: 8,
-                    ),
-                    decoration: BoxDecoration(
-                      color: cs.inverseSurface.withValues(alpha: 0.75),
-                      borderRadius: BorderRadius.circular(20),
-                    ),
-                    child: Row(
-                      mainAxisSize: MainAxisSize.min,
-                      children: [
-                        for (var i = 0; i < count; i++)
-                          AnimatedContainer(
-                            duration: VauletoMotion.fast,
-                            margin: const EdgeInsets.symmetric(horizontal: 3),
-                            width: i == _page ? 16 : 6,
-                            height: 6,
-                            decoration: BoxDecoration(
-                              color: i == _page
-                                  ? cs.onInverseSurface
-                                  : cs.onInverseSurface.withValues(alpha: 0.4),
-                              borderRadius: BorderRadius.circular(3),
-                            ),
-                          ),
-                        const SizedBox(width: 8),
-                        Text(
-                          '${_page + 1} / $count',
-                          style: theme.textTheme.labelMedium?.copyWith(
-                            color: cs.onInverseSurface,
+        ),
+        if (count > 1)
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: under + 12,
+            child: IgnorePointer(
+              child: Center(
+                child: Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 8,
+                  ),
+                  decoration: BoxDecoration(
+                    color: cs.inverseSurface.withValues(alpha: 0.75),
+                    borderRadius: BorderRadius.circular(20),
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      for (var i = 0; i < count; i++)
+                        AnimatedContainer(
+                          duration: VauletoMotion.fast,
+                          margin: const EdgeInsets.symmetric(horizontal: 3),
+                          width: i == _page ? 16 : 6,
+                          height: 6,
+                          decoration: BoxDecoration(
+                            color: i == _page
+                                ? cs.onInverseSurface
+                                : cs.onInverseSurface.withValues(alpha: 0.4),
+                            borderRadius: BorderRadius.circular(3),
                           ),
                         ),
-                      ],
-                    ),
+                      const SizedBox(width: 8),
+                      Text(
+                        '${_page + 1} / $count',
+                        style: theme.textTheme.labelMedium?.copyWith(
+                          color: cs.onInverseSurface,
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
             ),
-        ],
-      ),
+          ),
+      ],
     );
   }
 
@@ -572,10 +641,11 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     );
   }
 
-  Widget _lineList(ColorScheme cs) {
+  /// [under] is the height the collapsed sheet covers at the bottom.
+  Widget _lineList(ColorScheme cs, double under) {
     final lines = widget.source.extractedLines;
     return ListView.builder(
-      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+      padding: EdgeInsets.fromLTRB(16, 8, 16, under + 8),
       itemCount: lines.length,
       itemBuilder: (_, i) {
         final role = _roleOf(i);
@@ -624,71 +694,134 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     );
   }
 
-  Widget _picksPanel(ThemeData theme, ColorScheme cs) {
+  /// The picked fields, in a sheet over the page: a handle and a header,
+  /// then the fields as connected cards. While picking it shows what to
+  /// tap and only the field being filled; everything else is out of reach.
+  Widget _fieldsSheet(ThemeData theme, ColorScheme cs) {
     final target = _target;
-    final Widget body;
-    if (target != null) {
-      // Picking: only the field being filled, under a bar that says what
-      // to do and how to stop. Everything else is out of reach.
-      body = Column(
-        children: [
-          _modeBar(theme, cs),
-          Expanded(
-            child: SingleChildScrollView(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 16),
-              child: _fieldCard(theme, cs, target, picking: true),
-            ),
-          ),
-        ],
-      );
-    } else if (_picks.isEmpty) {
-      body = Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Text(
-            _imageMode
-                ? 'Tap text on the page to add it as a field.'
-                : 'Tap a line to add it as a field.',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(
-              color: cs.onSurfaceVariant,
-            ),
-          ),
-        ),
-      );
-    } else {
-      body = ListView.separated(
-        padding: const EdgeInsets.fromLTRB(16, 16, 16, 16),
-        itemCount: _picks.length,
-        separatorBuilder: (_, _) => Padding(
-          padding: const EdgeInsets.symmetric(vertical: 14),
-          child: Divider(
-            height: 1,
-            color: cs.outlineVariant.withValues(alpha: 0.6),
-          ),
-        ),
-        itemBuilder: (_, i) => _fieldCard(theme, cs, _picks[i]),
-      );
-    }
-    return Expanded(
-      flex: 10 - _imageFlex(context),
-      child: Container(
+    final sheetColor = cs.surfaceContainerLow;
+    final bottom = MediaQuery.paddingOf(context).bottom + 16;
+    return DraggableScrollableSheet(
+      key: const ValueKey('fields-sheet'),
+      controller: _sheet,
+      initialChildSize: _initialSize,
+      minChildSize: _collapsed,
+      maxChildSize: _full,
+      snap: true,
+      snapSizes: const [_half],
+      builder: (context, scroll) => Material(
+        color: sheetColor,
+        elevation: 2,
+        shadowColor: cs.shadow,
         clipBehavior: Clip.antiAlias,
-        decoration: BoxDecoration(
-          color: cs.surfaceContainer,
-          borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+        shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
         ),
-        child: SafeArea(
-          top: false,
-          child: AnimatedSwitcher(
-            duration: VauletoMotion.fast,
-            child: KeyedSubtree(
-              key: ValueKey(target == null ? 'list' : 'pick-${_aim.name}'),
-              child: body,
+        child: CustomScrollView(
+          controller: scroll,
+          slivers: [
+            PinnedHeaderSliver(
+              child: ColoredBox(
+                color: sheetColor,
+                child: _sheetHeader(theme, cs),
+              ),
             ),
-          ),
+            if (target != null)
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
+                sliver: SliverToBoxAdapter(
+                  child: _fieldCard(theme, cs, target, picking: true),
+                ),
+              )
+            else
+              SliverPadding(
+                padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
+                sliver: SliverList.builder(
+                  itemCount: _picks.length,
+                  itemBuilder: (_, i) => Padding(
+                    key: ObjectKey(_picks[i]),
+                    padding: EdgeInsets.only(top: i == 0 ? 0 : 2),
+                    child: _fieldCard(
+                      theme,
+                      cs,
+                      _picks[i],
+                      first: i == 0,
+                      last: i == _picks.length - 1,
+                    ),
+                  ),
+                ),
+              ),
+          ],
         ),
       ),
+    );
+  }
+
+  /// Drag handle, then either the pick's instructions or the field count.
+  Widget _sheetHeader(ThemeData theme, ColorScheme cs) {
+    final count = _picks.length;
+    return Column(
+      key: const ValueKey('sheet-header'),
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: Container(
+            margin: const EdgeInsets.only(top: 12, bottom: 10),
+            width: 32,
+            height: 4,
+            decoration: BoxDecoration(
+              color: cs.onSurfaceVariant.withValues(alpha: 0.4),
+              borderRadius: BorderRadius.circular(2),
+            ),
+          ),
+        ),
+        AnimatedSwitcher(
+          duration: VauletoMotion.fast,
+          child: _target != null
+              ? Padding(
+                  key: ValueKey('pick-${_aim.name}'),
+                  padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+                  child: _modeBar(theme, cs),
+                )
+              : Padding(
+                  key: const ValueKey('list'),
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                  child: ListenableBuilder(
+                    listenable: _sheet,
+                    builder: (context, _) {
+                      final size = _sheet.isAttached
+                          ? _sheet.size
+                          : _initialSize;
+                      final low = size < _half - 0.02;
+                      return Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            count == 0
+                                ? 'No fields yet'
+                                : '$count ${count == 1 ? 'field' : 'fields'}'
+                                      '${low ? ' · drag up' : ''}',
+                            style: theme.textTheme.titleLarge?.copyWith(
+                              fontWeight: FontWeight.bold,
+                            ),
+                          ),
+                          const SizedBox(height: 2),
+                          Text(
+                            _imageMode
+                                ? 'Tap text on the page to add it as a field.'
+                                : 'Tap a line to add it as a field.',
+                            style: theme.textTheme.bodyMedium?.copyWith(
+                              color: cs.onSurfaceVariant,
+                            ),
+                          ),
+                        ],
+                      );
+                    },
+                  ),
+                ),
+        ),
+      ],
     );
   }
 
@@ -696,8 +829,11 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
   Widget _modeBar(ThemeData theme, ColorScheme cs) {
     final label = _aim == _Aim.label;
     return Container(
-      color: cs.primaryContainer,
-      padding: const EdgeInsets.fromLTRB(16, 10, 12, 10),
+      decoration: BoxDecoration(
+        color: cs.primaryContainer,
+        borderRadius: BorderRadius.circular(24),
+      ),
+      padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
       child: Row(
         children: [
           Icon(
@@ -728,26 +864,34 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     );
   }
 
-  /// One field: its name and value, then the two ways to fill them from
-  /// the page, and remove in the corner. [picking] shows it read-only while
-  /// a pick is under way.
+  /// One field as one card, like the editor's: the name small on top, the
+  /// value under it, then the two ways to fill them from the page and
+  /// remove. Swiping it left also offers remove, as in the editor. [first]
+  /// and [last] round it as part of a connected group. [picking] shows it
+  /// read-only while a pick is under way.
   Widget _fieldCard(
     ThemeData theme,
     ColorScheme cs,
     _Pick p, {
     bool picking = false,
+    bool first = true,
+    bool last = true,
   }) {
-    InputDecoration deco(String label) => InputDecoration(
-      labelText: label,
+    const bare = InputDecoration(
+      filled: false,
       isDense: true,
-      filled: true,
-      fillColor: cs.surfaceContainerHighest,
-      contentPadding: const EdgeInsets.fromLTRB(12, 10, 12, 10),
-      border: OutlineInputBorder(
-        borderRadius: BorderRadius.circular(12),
-        borderSide: BorderSide.none,
-      ),
+      border: InputBorder.none,
+      enabledBorder: InputBorder.none,
+      focusedBorder: InputBorder.none,
+      contentPadding: EdgeInsets.symmetric(vertical: 4),
     );
+    final radius = BorderRadius.vertical(
+      top: Radius.circular(first ? 24 : 4),
+      bottom: Radius.circular(last ? 24 : 4),
+    );
+    final cardColor = theme.brightness == Brightness.dark
+        ? cs.surfaceContainerHighest
+        : cs.surfaceContainerHigh;
 
     Widget action(_Aim aim, IconData icon, String text) {
       final on = picking && _aim == aim;
@@ -766,47 +910,67 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
       );
     }
 
-    // No box around a field: it sits straight on the panel, split from
-    // the next by a line, so there is only one layer.
-    return Column(
-      key: ObjectKey(p),
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        TextField(
-          controller: p.label,
-          readOnly: picking,
-          decoration: deco('Name'),
-        ),
-        const SizedBox(height: 8),
-        TextField(
-          controller: p.value,
-          readOnly: picking,
-          minLines: 1,
-          maxLines: 4,
-          decoration: deco('Value'),
-          onChanged: (_) => setState(() {}),
-        ),
-        const SizedBox(height: 10),
-        Row(
-          children: [
-            action(_Aim.label, LucideIcons.tag, 'Pick name'),
-            const SizedBox(width: 8),
-            action(_Aim.value, LucideIcons.listPlus, 'Add lines'),
-          ],
-        ),
-        if (!picking) ...[
-          const SizedBox(height: 8),
-          OutlinedButton.icon(
-            onPressed: () => _remove(p),
-            style: OutlinedButton.styleFrom(
-              foregroundColor: cs.error,
-              side: BorderSide(color: cs.error.withValues(alpha: 0.5)),
-            ),
-            icon: const Icon(LucideIcons.trash2, size: 16),
-            label: const Text('Remove field'),
+    final card = Container(
+      padding: const EdgeInsets.fromLTRB(16, 10, 10, 12),
+      decoration: BoxDecoration(color: cardColor, borderRadius: radius),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          TextField(
+            key: const ValueKey('field-name'),
+            controller: p.label,
+            readOnly: picking,
+            textCapitalization: TextCapitalization.sentences,
+            style: theme.textTheme.labelLarge?.copyWith(color: cs.primary),
+            decoration: bare.copyWith(hintText: 'Name'),
+          ),
+          TextField(
+            key: const ValueKey('field-value'),
+            controller: p.value,
+            readOnly: picking,
+            minLines: 1,
+            maxLines: 4,
+            style: theme.textTheme.bodyLarge,
+            decoration: bare.copyWith(hintText: 'Value'),
+            onChanged: (_) => setState(() {}),
+          ),
+          const SizedBox(height: 10),
+          Row(
+            children: [
+              action(_Aim.label, LucideIcons.tag, 'Pick name'),
+              const SizedBox(width: 8),
+              action(_Aim.value, LucideIcons.listPlus, 'Add lines'),
+              if (!picking) ...[
+                const SizedBox(width: 4),
+                IconButton(
+                  tooltip: 'Remove field',
+                  onPressed: () => _remove(p),
+                  color: cs.error,
+                  icon: const Icon(LucideIcons.trash2, size: 20),
+                ),
+              ],
+            ],
           ),
         ],
-      ],
+      ),
+    );
+    if (picking) return card;
+    return SwipeActions(
+      key: ObjectKey(p),
+      borderRadius: radius,
+      end: SwipeSide.reveal([
+        SwipeAction(
+          icon: Icons.delete_outline_rounded,
+          label: 'Remove',
+          background: Color.alphaBlend(
+            cs.error.withValues(alpha: 0.16),
+            cardColor,
+          ),
+          foreground: cs.error,
+          onTap: () => _remove(p),
+        ),
+      ]),
+      child: card,
     );
   }
 }

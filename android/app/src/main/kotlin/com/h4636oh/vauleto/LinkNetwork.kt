@@ -41,6 +41,14 @@ object LinkNetwork {
                 }
             }
         }
+        LinkService.onDisconnectRequested = {
+            main.post {
+                try {
+                    channel.invokeMethod("disconnectRequested", null)
+                } catch (_: Exception) {
+                }
+            }
+        }
         channel.setMethodCallHandler { call, result ->
             when (call.method) {
                 "acquireMulticastLock" -> {
@@ -63,6 +71,10 @@ object LinkNetwork {
                 "startService" -> {
                     val n = call.argument<Int>("browsers") ?: 1
                     result.success(LinkService.start(app, n))
+                }
+                "updateService" -> {
+                    LinkService.update(app, call.argument<List<String>>("connected") ?: emptyList())
+                    result.success(true)
                 }
                 "stopService" -> {
                     LinkService.stop(app)

@@ -18,6 +18,10 @@ Future<void> _pump(WidgetTester tester, Widget home) async {
 
 void main() {
   testWidgets('Settings: grouped sections with current values', (tester) async {
+    // A phone-sized screen, tall enough for the header plus the first groups.
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
     await _pump(tester, const SettingsScreen());
     for (final h in ['Appearance', 'Security', 'Scanning', 'Your data']) {
       expect(find.widgetWithText(SettingsSectionHeader, h), findsOneWidget);
@@ -26,6 +30,25 @@ void main() {
     expect(find.text('Never backed up'), findsOneWidget);
     expect(find.text('Off'), findsOneWidget);
     expect(find.byType(SettingsGroup), findsWidgets);
+
+    // Name and version sit under the app icon; no About row, no footer.
+    final name = tester.widget<Text>(find.text('Vauleto'));
+    expect(name.style?.fontFamily, vauletoWordmarkFont);
+    expect(find.text('Version $appVersion'), findsOneWidget);
+    expect(find.widgetWithText(SettingsTile, 'About'), findsNothing);
+    expect(find.byType(SettingsFooter), findsNothing);
+    expect(find.textContaining('Your documents stay on this phone'), findsNothing);
+    await tester.scrollUntilVisible(
+      find.text('License'),
+      200,
+      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
+    );
+    expect(find.text('Guide'), findsOneWidget);
+    await tester.scrollUntilVisible(
+      find.text('Lock after leaving'),
+      -200,
+      scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
+    );
 
     await tester.tap(find.text('Lock after leaving'));
     await tester.pumpAndSettle();

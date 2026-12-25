@@ -29,24 +29,70 @@ Future<void> _open(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
+double _sheetSize(WidgetTester tester) =>
+    tester.widget<DraggableScrollableSheet>(find.byType(DraggableScrollableSheet)).controller!.size;
+
+/// Drags the fields sheet up to full height.
+Future<void> _expand(WidgetTester tester) async {
+  await tester.drag(find.byKey(const ValueKey('sheet-header')), const Offset(0, -700));
+  await tester.pumpAndSettle();
+  expect(_sheetSize(tester), closeTo(0.92, 0.01));
+}
+
+TextField _field(WidgetTester tester, String key) =>
+    tester.widget<TextField>(find.byKey(ValueKey(key)).last);
+
 void main() {
-  testWidgets('a field card has name, value, Pick name, Add lines and remove', (tester) async {
+  testWidgets('opens collapsed over the page with a header', (tester) async {
     await _open(tester);
+    expect(_sheetSize(tester), closeTo(0.22, 0.01));
+    expect(find.text('No fields yet'), findsOneWidget);
+    expect(find.text('Tap a line to add it as a field.'), findsOneWidget);
+
     await tester.tap(find.text('12 Lake Road'));
     await tester.pumpAndSettle();
-
-    expect(find.text('Pick name'), findsOneWidget);
-    expect(find.text('Add lines'), findsOneWidget);
-    expect(find.text('Remove field'), findsOneWidget);
-    expect(find.text('Add 1'), findsOneWidget);
+    expect(find.text('1 field · drag up'), findsOneWidget);
+    await _expand(tester);
+    expect(find.text('1 field'), findsOneWidget);
   });
 
-  testWidgets('Add lines locks everything else and Done ends it', (tester) async {
+  testWidgets('a field is one card: name, value, Pick name, Add lines and remove', (tester) async {
     await _open(tester);
     await tester.tap(find.text('12 Lake Road'));
     await tester.pumpAndSettle();
+    await _expand(tester);
+
+    final card = find.ancestor(of: find.byKey(const ValueKey('field-value')), matching: find.byType(Container)).first;
+    for (final w in [
+      find.byKey(const ValueKey('field-name')),
+      find.byKey(const ValueKey('field-value')),
+      find.text('Pick name'),
+      find.text('Add lines'),
+      find.byTooltip('Remove field'),
+    ]) {
+      expect(find.descendant(of: card, matching: w), findsOneWidget);
+    }
+    // One card, not separately filled boxes.
+    expect(_field(tester, 'field-value').decoration!.filled, isFalse);
+    expect(_field(tester, 'field-value').controller!.text, '12 Lake Road');
+    expect(find.text('Add 1'), findsOneWidget);
+
+    await tester.tap(find.byTooltip('Remove field'));
+    await tester.pumpAndSettle();
+    expect(find.text('No fields yet'), findsOneWidget);
+  });
+
+  testWidgets('Add lines collapses the sheet, locks everything else, Done restores', (tester) async {
+    await _open(tester);
+    await tester.tap(find.text('12 Lake Road'));
+    await tester.pumpAndSettle();
+    await _expand(tester);
     await tester.tap(find.text('Add lines'));
     await tester.pumpAndSettle();
+
+    // The sheet drops to show the page, with what to do on top.
+    expect(_sheetSize(tester), closeTo(0.22, 0.01));
+    expect(find.byKey(const ValueKey('pick-done')), findsOneWidget);
 
     // Only the pick is on offer: no Skip/Add, Pick name and remove are off.
     expect(find.text('Skip'), findsNothing);
@@ -56,37 +102,40 @@ void main() {
       find.ancestor(of: find.text('Pick name'), matching: find.byWidgetPredicate((w) => w is ButtonStyleButton)),
     );
     expect(pickName.onPressed, isNull);
-    expect(find.text('Remove field'), findsNothing);
+    expect(find.byTooltip('Remove field'), findsNothing);
 
     // Lines tapped now join the value.
     await tester.tap(find.text('Pune 411001').first);
     await tester.pumpAndSettle();
-    final value = tester.widget<TextField>(find.widgetWithText(TextField, 'Value'));
-    expect(value.controller!.text, '12 Lake Road, Pune 411001');
+    expect(_field(tester, 'field-value').controller!.text, '12 Lake Road, Pune 411001');
 
     await tester.tap(find.byKey(const ValueKey('pick-done')));
     await tester.pumpAndSettle();
     expect(find.text('Skip'), findsOneWidget);
     expect(find.text('Add 1'), findsOneWidget);
+    expect(_sheetSize(tester), closeTo(0.92, 0.01));
   });
 
   testWidgets('Pick name takes one tapped line and ends by itself; X also ends', (tester) async {
     await _open(tester);
     await tester.tap(find.text('Asha Rao'));
     await tester.pumpAndSettle();
+    await _expand(tester);
 
     await tester.tap(find.text('Pick name'));
     await tester.pumpAndSettle();
+    expect(_sheetSize(tester), closeTo(0.22, 0.01));
     await tester.tap(find.text('Name').first);
     await tester.pumpAndSettle();
     expect(find.text('Skip'), findsOneWidget);
-    final name = tester.widget<TextField>(find.widgetWithText(TextField, 'Name').last);
-    expect(name.controller!.text, 'Name');
+    expect(_sheetSize(tester), closeTo(0.92, 0.01));
+    expect(_field(tester, 'field-name').controller!.text, 'Name');
 
     await tester.tap(find.text('Pick name'));
     await tester.pumpAndSettle();
     await tester.tap(find.byTooltip('Stop picking'));
     await tester.pumpAndSettle();
     expect(find.text('Skip'), findsOneWidget);
+    expect(_sheetSize(tester), closeTo(0.92, 0.01));
   });
 }

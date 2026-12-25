@@ -38,14 +38,31 @@ class LinkController {
       unawaited(_syncService());
     });
     server.info.addListener(() => unawaited(_syncService()));
+    server.connections.addListener(() => unawaited(_syncConnected()));
     try {
       _channel.setMethodCallHandler((call) async {
         // The notification's Stop, or Vauleto closed from Recents.
         if (call.method == 'stopRequested') await stop();
+        // The notification's Disconnect: drop every browser, keep the link on.
+        if (call.method == 'disconnectRequested') {
+          for (final c in LinkServer.instance.connections.value) {
+            LinkServer.instance.disconnect(c.sessionId);
+          }
+        }
         return null;
       });
     } catch (_) {
       // No platform (unit tests).
+    }
+  }
+
+  /// Puts the connected browsers' names in the ongoing notification.
+  static Future<void> _syncConnected() async {
+    final names = [for (final c in LinkServer.instance.connections.value) c.name];
+    try {
+      await _channel.invokeMethod('updateService', {'connected': names});
+    } catch (_) {
+      // Not on Android.
     }
   }
 

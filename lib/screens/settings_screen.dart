@@ -14,7 +14,12 @@ import 'backup_screen.dart';
 import 'link_screen.dart';
 import 'theme_screen.dart';
 
-const _version = '1.0.0';
+/// App version shown under the name. Keep in step with `version:` in
+/// pubspec.yaml (no package_info dependency just for this).
+const appVersion = '1.0.0';
+
+/// Font family of the "Vauleto" wordmark (bundled Google Sans Flex, OFL).
+const vauletoWordmarkFont = 'VauletoWordmark';
 
 /// Settings, laid out like Android's settings: grouped sections under small
 /// headers, and icon rows with the current value underneath. Rows that open a
@@ -174,6 +179,21 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         children: [
           const SizedBox(height: 20),
           const Center(child: VauletoAppIcon(size: 72)),
+          const SizedBox(height: 12),
+          Text(
+            'Vauleto',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.headlineSmall?.copyWith(
+              fontFamily: vauletoWordmarkFont,
+              fontWeight: FontWeight.w500,
+            ),
+          ),
+          const SizedBox(height: 2),
+          Text(
+            'Version $appVersion',
+            textAlign: TextAlign.center,
+            style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+          ),
           const SizedBox(height: 8),
 
           const SettingsSectionHeader('Appearance'),
@@ -253,12 +273,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 subtitle: 'GNU GPL v2',
                 onTap: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html'),
               ),
-              SettingsTile(
-                icon: LucideIcons.info,
-                title: 'About',
-                subtitle: 'Version $_version',
-                onTap: () => _showAbout(context, theme, muted),
-              ),
             ],
           ),
 
@@ -291,37 +305,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               ),
             ],
           ),
-
-          const SettingsFooter('Vauleto $_version · Your documents stay on this phone.'),
         ],
-      ),
-    );
-  }
-
-  void _showAbout(BuildContext context, ThemeData theme, Color muted) {
-    showModalBottomSheet(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(24, 0, 24, 24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const VauletoAppIcon(size: 56),
-              const SizedBox(height: 16),
-              Text('Vauleto', style: theme.textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
-              const SizedBox(height: 6),
-              Text(
-                'Private, offline document organizer\nDeepanshu Choudhary',
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyMedium?.copyWith(color: muted),
-              ),
-              const SizedBox(height: 8),
-              Text('Version $_version', style: theme.textTheme.bodySmall?.copyWith(color: muted)),
-            ],
-          ),
-        ),
       ),
     );
   }

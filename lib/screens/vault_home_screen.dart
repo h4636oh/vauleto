@@ -613,7 +613,8 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
                 child: Text(
                   'Vauleto',
                   style: theme.textTheme.headlineSmall?.copyWith(
-                    fontWeight: FontWeight.w800,
+                    fontFamily: vauletoWordmarkFont,
+                    fontWeight: FontWeight.w500,
                   ),
                 ),
               ),

@@ -14,7 +14,7 @@ import '../services/tag_matcher.dart';
 import '../security/native_bridge.dart';
 import '../widgets/image_text_picker.dart';
 import '../widgets/loading_indicator.dart';
-import '../widgets/swipe_actions.dart';
+import '../widgets/joined_cards.dart';
 import '../widgets/entry_icon.dart';
 import '../widgets/icon_colour_picker.dart';
 import '../widgets/media_viewer_dialog.dart';
@@ -1193,51 +1193,55 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                           )
                         : Column(
                             children: [
-                              for (final field in _fields)
-                                Padding(
-                                  key: ObjectKey(field),
-                                  padding: const EdgeInsets.only(bottom: 8),
-                                  child: SwipeActions(
-                                    key: ObjectKey(field),
-                                    borderRadius: BorderRadius.circular(16),
-                                    start: SwipeSide.reveal([
-                                      _isCardField(field)
-                                          ? SwipeAction(
-                                              icon: LucideIcons.pinOff,
-                                              label: 'Auto',
-                                              background:
-                                                  cs.surfaceContainerHighest,
-                                              foreground: cs.onSurfaceVariant,
-                                              onTap: () =>
-                                                  _toggleCardField(field),
-                                            )
-                                          : SwipeAction(
-                                              icon: LucideIcons.pin,
-                                              label: 'On card',
-                                              background: cs.primaryContainer,
-                                              foreground: cs.onPrimaryContainer,
-                                              onTap: () =>
-                                                  _toggleCardField(field),
-                                            ),
-                                    ]),
-                                    end: SwipeSide.reveal([
-                                      SwipeAction(
-                                        icon: Icons.delete_outline_rounded,
-                                        label: 'Delete',
-                                        background: Color.alphaBlend(
-                                          cs.error.withValues(alpha: 0.16),
-                                          cs.surfaceContainerHigh,
+                              // Joined cards: a swiped card rounds off
+                              // and its neighbours part around it.
+                              JoinedCardColumn(
+                                items: [
+                                  for (final field in _fields)
+                                    JoinedCardItem(
+                                      key: ObjectKey(field),
+                                      start: [
+                                        _isCardField(field)
+                                            ? JoinedAction(
+                                                icon: LucideIcons.pinOff,
+                                                label: 'Auto',
+                                                background:
+                                                    cs.surfaceContainerHighest,
+                                                foreground: cs.onSurfaceVariant,
+                                                onTap: () =>
+                                                    _toggleCardField(field),
+                                              )
+                                            : JoinedAction(
+                                                icon: LucideIcons.pin,
+                                                label: 'On card',
+                                                background: cs.primaryContainer,
+                                                foreground:
+                                                    cs.onPrimaryContainer,
+                                                onTap: () =>
+                                                    _toggleCardField(field),
+                                              ),
+                                      ],
+                                      end: [
+                                        JoinedAction(
+                                          icon: Icons.delete_outline_rounded,
+                                          label: 'Delete',
+                                          background: Color.alphaBlend(
+                                            cs.error.withValues(alpha: 0.16),
+                                            cs.surfaceContainerHigh,
+                                          ),
+                                          foreground: cs.error,
+                                          removes: true,
+                                          onTap: () => _removeField(field),
                                         ),
-                                        foreground: cs.error,
-                                        onTap: () => _removeField(field),
+                                      ],
+                                      child: _FieldCard(
+                                        field: field,
+                                        cardField: _cardField,
                                       ),
-                                    ]),
-                                    child: _FieldCard(
-                                      field: field,
-                                      cardField: _cardField,
                                     ),
-                                  ),
-                                ),
+                                ],
+                              ),
+                              const SizedBox(height: 12),
                               SizedBox(
                                 width: double.infinity,
                                 child: FilledButton.tonalIcon(
@@ -1414,12 +1418,9 @@ class _FieldCard extends StatelessWidget {
           child: child,
         ),
       ),
-      child: Container(
+      // The surface and its corners come from the joined group.
+      child: Padding(
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 10),
-        decoration: BoxDecoration(
-          color: cs.surfaceContainerHigh,
-          borderRadius: BorderRadius.circular(16),
-        ),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [

@@ -43,7 +43,13 @@ class LinkService : Service() {
             shutdown()
             return START_NOT_STICKY
         }
+        if (intent?.action == ACTION_DISCONNECT) {
+            // Drops the connected browsers; Browser link itself stays on.
+            onDisconnectRequested?.invoke()
+            return START_NOT_STICKY
+        }
         val browsers = intent?.getIntExtra(EXTRA_BROWSERS, 1) ?: 1
+        lastBrowsers = browsers
         val n = buildNotification(this, browsers)
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
@@ -97,6 +103,23 @@ class LinkService : Service() {
         private const val NOTE_ID = 47123
         private const val ACTION_STOP = "com.h4636oh.vauleto.action.LINK_STOP"
         private const val EXTRA_BROWSERS = "browsers"
+        private const val ACTION_DISCONNECT = "com.h4636oh.vauleto.action.LINK_DISCONNECT"
+
+        /** Browsers connected right now, by name, shown in the notification. */
+        @Volatile var connected: List<String> = emptyList()
+        @Volatile private var lastBrowsers = 0
+        var onDisconnectRequested: (() -> Unit)? = null
+
+        /** Rewrites the ongoing notification (who is connected) without restarting the service. */
+        fun update(context: Context, names: List<String>) {
+            connected = names
+            if (!running) return
+            try {
+                NotificationManagerCompat.from(context).notify(NOTE_ID, buildNotification(context, lastBrowsers))
+            } catch (_: SecurityException) {
+                // Notifications not allowed: the service keeps running silently.
+            }
+        }
 
         /** Set by LinkNetwork: tells Dart to stop the server (Stop tapped, app closed). */
         @Volatile
@@ -241,26 +264,42 @@ class LinkService : Service() {
                 },
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
             )
+            val names = connected
             val who = if (browsers == 1) "1 browser" else "$browsers browsers"
-            val (short, long) = if (browsers > 0) {
-                "$who can use your documents with a PIN" to
-                    "$who can use your documents with a PIN, even while Vauleto is locked. " +
+            val title: String
+            val short: String
+            val long: String
+            if (names.isNotEmpty()) {
+                title = if (names.size == 1) "Connected to ${names[0]}" else "Connected to ${names.size} browsers"
+                short = if (names.size == 1) "It can copy your fields and scans" else names.joinToString(", ")
+                long = "${names.joinToString(", ")} can copy your fields and scans. " +
+                    "Tap Disconnect to drop ${if (names.size == 1) "it" else "them"}, or Stop to turn Browser link off."
+            } else if (browsers > 0) {
+                title = "Vauleto Link is on"
+                short = "$who can use your documents with a PIN"
+                long = "$who can use your documents with a PIN, even while Vauleto is locked. " +
                     "Tap Stop, or close Vauleto from Recents, to stop this until you next unlock."
             } else {
-                "Paired browsers can connect while Vauleto is unlocked" to
-                    "Paired browsers can connect while Vauleto is unlocked. It stops when Vauleto locks; " +
+                title = "Vauleto Link is on"
+                short = "Paired browsers can connect while Vauleto is unlocked"
+                long = "Paired browsers can connect while Vauleto is unlocked. It stops when Vauleto locks; " +
                     "tap Stop to stop it now."
             }
+            val disconnect = PendingIntent.getService(
+                context, 1, Intent(context, LinkService::class.java).setAction(ACTION_DISCONNECT),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
             return NotificationCompat.Builder(context, CHANNEL_ID)
                 .setSmallIcon(R.drawable.ic_vauleto_wallet)
                 .setColor(0xFFFA6E5A.toInt())
-                .setContentTitle("Vauleto Link is on")
+                .setContentTitle(title)
                 .setContentText(short)
                 .setStyle(NotificationCompat.BigTextStyle().bigText(long))
                 .setOngoing(true)
                 .setOnlyAlertOnce(true)
                 .setShowWhen(false)
                 .setContentIntent(open)
+                .apply { if (names.isNotEmpty()) addAction(0, "Disconnect", disconnect) }
                 .addAction(0, "Stop", stop)
                 .setCategory(NotificationCompat.CATEGORY_SERVICE)
                 .setVisibility(NotificationCompat.VISIBILITY_PUBLIC) // says nothing about documents
