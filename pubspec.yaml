@@ -83,8 +83,9 @@ flutter:
   #    google/fonts ofl/outfit Outfit[wght].ttf at the weights the app uses.
   #  - Fira Code (FiraCode-OFL.txt): field values. Weight 500 instance of
   #    google/fonts ofl/firacode FiraCode[wght].ttf.
-  #  - Mouse Memoirs by Astigmatic (MouseMemoirs-OFL.txt): only the
-  #    "Vauleto" wordmark.
+  # The "Vauleto" wordmark is not a font: it is vector artwork (outlines of
+  # the word in Zing Script Rust by Fontfabric) in
+  # lib/widgets/vauleto_wordmark.dart. The font file itself is not shipped.
   fonts:
     - family: Outfit
       fonts:
@@ -102,6 +103,3 @@ flutter:
       fonts:
         - asset: assets/fonts/FiraCode-Medium.ttf
           weight: 500
-    - family: VauletoWordmark
-      fonts:
-        - asset: assets/fonts/MouseMemoirs-Regular.ttf

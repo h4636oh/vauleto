@@ -29,6 +29,7 @@ import 'present_mode_screen.dart';
 import 'backup_screen.dart';
 import 'settings_screen.dart';
 import '../services/app_settings.dart';
+import '../widgets/vauleto_wordmark.dart';
 
 /// Home: search everything, copy the numbers you need, browse documents.
 class VaultHomeScreen extends ConsumerStatefulWidget {
@@ -921,12 +922,9 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
               const VauletoAppIcon(size: 30),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  'Vauleto',
-                  style: theme.textTheme.headlineMedium?.copyWith(
-                    fontFamily: vauletoWordmarkFont,
-                    fontWeight: FontWeight.w400,
-                  ),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: VauletoWordmark(height: 24, color: theme.colorScheme.onSurface),
                 ),
               ),
               _filterButton(state, cs),

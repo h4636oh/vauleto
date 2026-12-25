@@ -1,8 +1,8 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:vauleto/screens/settings_screen.dart' show vauletoWordmarkFont;
 import 'package:vauleto/widgets/lock_screen.dart';
 import 'package:vauleto/widgets/vauleto_app_icon.dart';
+import 'package:vauleto/widgets/vauleto_wordmark.dart';
 
 void main() {
   Future<void> pump(
@@ -29,8 +29,8 @@ void main() {
   testWidgets('shows the mark, wordmark, "Locked" and a large tonal unlock button', (tester) async {
     await pump(tester, onUnlock: () {});
     expect(find.byType(VauletoAppIcon), findsOneWidget);
-    final word = tester.widget<Text>(find.text('Vauleto'));
-    expect(word.style?.fontFamily, vauletoWordmarkFont);
+    expect(find.byType(VauletoWordmark), findsOneWidget);
+    expect(find.bySemanticsLabel('Vauleto'), findsWidgets);
     expect(find.text('Locked'), findsOneWidget);
     expect(find.text('Unlock'), findsOneWidget);
     final button = find.byKey(const ValueKey('lock-unlock-button'));

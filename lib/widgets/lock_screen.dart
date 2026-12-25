@@ -6,9 +6,9 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
-import '../screens/settings_screen.dart' show vauletoWordmarkFont;
 import 'motion.dart';
 import 'vauleto_app_icon.dart';
+import 'vauleto_wordmark.dart';
 
 class VauletoLockScreen extends StatelessWidget {
   const VauletoLockScreen({super.key, required this.onUnlock, this.busy = false, this.error});
@@ -61,15 +61,7 @@ class VauletoLockScreen extends StatelessWidget {
                         const SizedBox(height: 16),
                         enter(
                           1,
-                          Text(
-                            'Vauleto',
-                            textAlign: TextAlign.center,
-                            style: theme.textTheme.displaySmall?.copyWith(
-                              fontFamily: vauletoWordmarkFont,
-                              fontWeight: FontWeight.w400,
-                              color: cs.onSurface,
-                            ),
-                          ),
+                          VauletoWordmark(height: 36, color: cs.onSurface),
                         ),
                         const SizedBox(height: 8),
                         enter(

@@ -13,6 +13,7 @@ import 'package:vauleto/screens/settings_screen.dart';
 import 'package:vauleto/screens/theme_screen.dart';
 import 'package:vauleto/services/app_settings.dart';
 import 'package:vauleto/widgets/settings_tiles.dart';
+import 'package:vauleto/widgets/vauleto_wordmark.dart';
 
 Future<void> _pump(WidgetTester tester, Widget home) async {
   SharedPreferences.setMockInitialValues({});
@@ -49,8 +50,7 @@ void main() {
     expect(find.byType(SettingsGroup), findsWidgets);
 
     // Name and version sit under the app icon; no About row, no footer.
-    final name = tester.widget<Text>(find.text('Vauleto'));
-    expect(name.style?.fontFamily, vauletoWordmarkFont);
+    expect(find.byType(VauletoWordmark), findsOneWidget);
     expect(find.text('Version $version'), findsOneWidget);
     expect(await tester.runAsync(appVersion), version);
     expect(find.widgetWithText(SettingsTile, 'About'), findsNothing);

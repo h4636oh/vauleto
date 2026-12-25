@@ -18,6 +18,7 @@ import 'link_screen.dart';
 import 'lock_settings_screen.dart';
 import 'scan_languages_screen.dart';
 import 'theme_screen.dart';
+import '../widgets/vauleto_wordmark.dart';
 
 /// The installed app's version name (e.g. "0.1.0"), read from the platform.
 /// Flutter's build sets Android's versionName from `version:` in pubspec.yaml,
@@ -31,8 +32,6 @@ Future<String> appVersion() async {
   }
 }
 
-/// Font family of the "Vauleto" wordmark (bundled Mouse Memoirs, OFL).
-const vauletoWordmarkFont = 'VauletoWordmark';
 
 /// Settings, laid out like Android's settings: grouped sections under small
 /// headers, and icon rows with the current value underneath. Rows that open a
@@ -134,14 +133,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           const SizedBox(height: 20),
           const Center(child: VauletoAppIcon(size: 72)),
           const SizedBox(height: 12),
-          Text(
-            'Vauleto',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.headlineMedium?.copyWith(
-              fontFamily: vauletoWordmarkFont,
-              fontWeight: FontWeight.w400,
-            ),
-          ),
+          Center(child: VauletoWordmark(height: 30, color: theme.colorScheme.onSurface)),
           const SizedBox(height: 2),
           FutureBuilder<String>(
             future: _version,
