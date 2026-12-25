@@ -45,6 +45,12 @@ jobs:
           build=${full#*+}
           [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::pubspec.yaml version '$full' is not x.y.z+n"; exit 1; }
           [[ "$build" =~ ^[0-9]+$ && "$full" == *+* ]] || { echo "::error::pubspec.yaml version '$full' has no +build number (Android versionCode)"; exit 1; }
+          # 0.1.0 shipped split APKs with versionCodes up to 4001 (x86_64).
+          # Every later APK must be higher, or those phones refuse the update.
+          if [ "$version" != "0.1.0" ] && [ "$build" -le 4001 ]; then
+            echo "::error::Build number $build must be above 4001 (the highest versionCode 0.1.0 shipped); use e.g. ${version}+4002"
+            exit 1
+          fi
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             tag="$GITHUB_REF_NAME"
             if [ "$tag" != "v$version" ]; then
@@ -117,9 +123,17 @@ jobs:
           set -euo pipefail
           mkdir -p release
           out=app/build/app/outputs/flutter-apk
-          (cd app && flutter build apk --release --split-per-abi)
-          for abi in arm64-v8a armeabi-v7a x86_64; do
-            cp "$out/app-${abi}-release.apk" "release/vauleto-${VERSION}-${abi}.apk"
+          # One build per ABI with --target-platform, not --split-per-abi:
+          # split-per-abi adds 1000/2000/4000 per ABI to the versionCode,
+          # while the universal APK gets none, so a phone could never move
+          # from one APK to another. This way every APK has the same
+          # versionCode (the pubspec build number) and any of them updates
+          # any other. vauletoAbi (build.gradle.kts) drops the other ABIs'
+          # plugin libraries, which --target-platform alone keeps.
+          for pair in arm64-v8a:android-arm64 armeabi-v7a:android-arm x86_64:android-x64; do
+            abi=${pair%%:*}
+            (cd app && flutter build apk --release --target-platform "${pair#*:}" --android-project-arg="vauletoAbi=${abi}")
+            cp "$out/app-release.apk" "release/vauleto-${VERSION}-${abi}.apk"
           done
           (cd app && flutter build apk --release)
           cp "$out/app-release.apk" "release/vauleto-${VERSION}-universal.apk"

@@ -65,6 +65,17 @@ android {
         targetSdk = flutter.targetSdkVersion
         versionCode = flutter.versionCode
         versionName = flutter.versionName
+
+        // Release workflow: one APK per ABI, all with the same versionCode
+        // (--split-per-abi would add a different offset per ABI). Flutter's
+        // --target-platform only limits Flutter's own code, so also keep
+        // just this ABI's plugin libraries: -PvauletoAbi=arm64-v8a.
+        (project.findProperty("vauletoAbi") as String?)?.let { abi ->
+            ndk {
+                abiFilters.clear()
+                abiFilters += abi
+            }
+        }
     }
 
     signingConfigs {
