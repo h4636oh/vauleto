@@ -124,13 +124,20 @@ class CryptoService {
   /// Decrypts many payloads on a background isolate so the UI keeps
   /// animating while large attachments are opened. A failed item is null.
   /// Each result is also JSON-decoded there, which is the other slow part.
-  static Future<List<Map<String, dynamic>?>> decryptManyJson(List<String> encryptedJsons) async {
+  ///
+  /// [keyBytes]: decrypt with this key instead of the unlocked vault's. Only
+  /// Browser link "Use while locked" passes it (the database key it opened
+  /// with a browser's PIN, lib/link/link_escrow.dart); it never touches the
+  /// app's own cached key, so the app itself stays locked.
+  static Future<List<Map<String, dynamic>?>> decryptManyJson(
+    List<String> encryptedJsons, {
+    List<int>? keyBytes,
+  }) async {
     if (encryptedJsons.isEmpty) return const [];
-    final key = await _getDatabaseMasterKey();
-    final keyBytes = await key.extractBytes();
+    keyBytes ??= await (await _getDatabaseMasterKey()).extractBytes();
     return Isolate.run(() async {
       final algorithm = AesGcm.with256bits();
-      final k = SecretKey(keyBytes);
+      final k = SecretKey(keyBytes!);
       final out = <Map<String, dynamic>?>[];
       for (final json in encryptedJsons) {
         try {
@@ -216,6 +223,16 @@ class CryptoService {
 
     final clearBytes = await algorithm.decrypt(secretBox, secretKey: key);
     return utf8.decode(clearBytes);
+  }
+
+  /// Browser link "Use while locked" (lib/link/link_escrow.dart) only: the
+  /// database key, freshly unwrapped by KeyGuard, which needs the owner's
+  /// fingerprint or PIN within the last 30 s (it prompts otherwise). Used
+  /// once to make a browser's PIN-protected copy; the caller wipes it.
+  static Future<Uint8List> keyBytesForLinkEscrow() async {
+    final wrapped = await _storage.read(key: _wrappedKeyAlias);
+    if (wrapped == null) throw StateError('The vault key is not set up yet');
+    return _unwrap(base64.decode(wrapped));
   }
 
   /// Clears in-memory keys from volatile memory.

@@ -268,3 +268,8 @@ class LinkPairingCode {
     }
   }
 }
+
+/// "Use while locked" (PROTOCOL.md section 9): ties the unlock message to
+/// this handshake. HMAC-SHA256(macExt, "vauleto-link unlock v1" || T).
+Future<Uint8List> unlockBinding(LinkSessionKeys k, List<int> transcript) =>
+    hmacSha256(k.macExt, _concat([utf8.encode('vauleto-link unlock v1'), transcript]));

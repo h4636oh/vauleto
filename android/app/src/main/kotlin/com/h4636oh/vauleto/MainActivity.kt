@@ -39,6 +39,9 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun onDestroy() {
         LinkNetwork.release()
+        // The link server lives in this activity's Flutter engine, which ends
+        // with it: "Use while locked" cannot go on (see LinkService).
+        if (!isChangingConfigurations) LinkService.stop(applicationContext)
         super.onDestroy()
     }
 
@@ -123,6 +126,7 @@ class MainActivity : FlutterFragmentActivity() {
         DisplayControl.register(flutterEngine.dartExecutor.binaryMessenger, this)
         BackupFolder.register(flutterEngine.dartExecutor.binaryMessenger, this)
         LinkNetwork.register(flutterEngine.dartExecutor.binaryMessenger, this)
+        LinkEscrowStore.register(flutterEngine.dartExecutor.binaryMessenger, this)
         publishAppShortcuts()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

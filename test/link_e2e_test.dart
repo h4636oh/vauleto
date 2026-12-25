@@ -9,13 +9,25 @@ import 'package:cryptography/cryptography.dart' show Sha256;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vauleto/link/link_crypto.dart';
 import 'package:vauleto/link/link_data.dart';
+import 'package:vauleto/link/link_escrow.dart';
 import 'package:vauleto/link/link_pairing.dart';
 import 'package:vauleto/link/link_server.dart';
 
+import 'link_fake_keystore.dart';
 import 'link_fixtures.dart';
 
+/// Lets the driven script lock and unlock the vault (LOCK / UNLOCK) and turn
+/// on "Use while locked" (`ENABLE id pin`).
+class _Vault {
+  _Vault(this.source, this.escrow, this.host, this.port);
+  final StaticLinkDataSource source;
+  final LinkEscrow escrow;
+  final InternetAddress host;
+  final int port;
+}
+
 /// Runs `node <args>` and answers its stdio line protocol (see e2e.mjs).
-Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<String> args) async {
+Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<String> args, {_Vault? vault}) async {
   final proc = await Process.start('node', args);
   final out = StringBuffer();
   final stderrDone = proc.stderr.transform(utf8.decoder).forEach(out.write);
@@ -39,6 +51,19 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
     } else if (line == 'WAITPUSH') {
       final pushed = await server.pushValue('OTP', '424242');
       proc.stdin.writeln(pushed ? 'PUSHED' : 'NOT_CONNECTED');
+    } else if (vault != null && line == 'LOCK') {
+      vault.source.isAvailable = false;
+      await server.vaultLocked();
+      proc.stdin.writeln('LOCKED ${server.isRunning ? 1 : 0}');
+    } else if (vault != null && line == 'UNLOCK') {
+      vault.source.isAvailable = true;
+      if (!server.isRunning) await server.start(vault.source, port: vault.port, bindAddress: vault.host);
+      proc.stdin.writeln('UNLOCKED');
+    } else if (vault != null && line.startsWith('ENABLE ')) {
+      final p = line.split(' ');
+      await vault.escrow.enable(
+          browserId: p[1], browserName: 'Chrome', pin: p[2], dbKey: Uint8List.fromList(List.filled(32, 7)));
+      proc.stdin.writeln('ENABLED');
     } else if (line == 'WAITPUSHFILE') {
       final pushed = await server.pushFile(name: 'Pushed.jpg', mime: 'image/jpeg', bytes: samplePhotoJpeg);
       proc.stdin.writeln(pushed ? 'PUSHED' : 'NOT_CONNECTED');
@@ -122,6 +147,13 @@ void main() {
 
   // Opt-in (needs Chrome): the real popup in headless Chrome against the server.
   test('extension popup in headless Chrome against the real LinkServer', () async {
+    final escrow = LinkEscrow(
+      platform: FakeEscrowPlatform(FakeKeystore()),
+      kdf: const EscrowKdf(memoryKiB: 1024, iterations: 1),
+      log: LinkAccessLog.memory(),
+      notify: (_, _) async {},
+      sourceFor: (_) => StaticLinkDataSource(sampleEntries()),
+    );
     final store = MemoryPairingStore();
     var asked = 0;
     final server = LinkServer(store: store)
@@ -133,15 +165,21 @@ void main() {
     // VAULETO_LINK_HOST=<this machine's LAN IPv4> exercises a real LAN address
     // (browser local-network rules) instead of loopback.
     final host = Platform.environment['VAULETO_LINK_HOST'] ?? '127.0.0.1';
-    final info = await server.start(StaticLinkDataSource(sampleEntries()),
-        port: 0, bindAddress: InternetAddress(host));
+    server.lockedAccess = escrow;
+    escrow.browsers.addListener(() => server.lockedAccessChanged());
+    final source = StaticLinkDataSource(sampleEntries());
+    final info = await server.start(source, port: 0, bindAddress: InternetAddress(host));
     final sent = <LinkValueSentEvent>[];
     final sub = server.events.listen((e) => e is LinkValueSentEvent ? sent.add(e) : null);
-    final (code, out) = await _drive(server, store, ['extension/test/chrome_check.mjs', '$host:${info.port}']);
+    final (code, out) = await _drive(server, store, ['extension/test/chrome_check.mjs', '$host:${info.port}'],
+        vault: _Vault(source, escrow, InternetAddress(host), info.port));
     expect(code, 0, reason: out);
     expect(out, contains('CHROME PASS'));
     expect(sent.map((e) => e.label), containsAll(['Number', 'Passport scan.pdf']));
-    expect(asked, 1, reason: 'only after "Ask before connecting" was turned on');
+    // Only after "Ask before connecting" was turned on: once, and once more
+    // on the reconnect after the phone unlocked again. While locked, the
+    // PIN takes the place of Allow.
+    expect(asked, 2, reason: 'only after "Ask before connecting" was turned on');
     final pdfHash = _hex((await Sha256().hash(samplePdf)).bytes);
     final photoHash = _hex((await Sha256().hash(samplePhotoJpeg)).bytes);
     expect(out, contains('FILE Passport_scan.pdf ${samplePdf.length} $pdfHash'));

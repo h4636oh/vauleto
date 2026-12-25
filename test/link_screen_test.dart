@@ -3,6 +3,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:vauleto/link/link_locked_ui.dart';
 import 'package:vauleto/screens/link_screen.dart';
 
 Future<void> _open(WidgetTester tester, Map<String, String> secure) async {
@@ -84,5 +85,50 @@ void main() {
     expect(find.text('You tap Allow each time'), findsOneWidget);
     final stored = await tester.runAsync(() => const FlutterSecureStorage().read(key: 'vauleto_link_pairings_v1'));
     expect(stored, contains('"ask":true'));
+  });
+
+  testWidgets('"Use while locked" per browser: off by default, explained', (tester) async {
+    await _open(tester, {'vauleto_link_enabled_v1': '1', ..._paired});
+    expect(find.text('Use while locked'), findsOneWidget);
+    expect(find.text('Off · copy only while Vauleto is unlocked'), findsOneWidget);
+    expect(find.text('Access while locked'), findsNothing); // nothing on, nothing logged
+  });
+
+  testWidgets('"Use while locked" setup: warning, PIN rules, confirmation, expiry', (tester) async {
+    LockedSetupChoice? got;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(
+        builder: (ctx) => TextButton(
+          onPressed: () async => got = await showUseWhileLockedSetup(ctx, browserName: 'Chrome on laptop'),
+          child: const Text('open'),
+        ),
+      ),
+    ));
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Chrome on laptop will be able to copy your documents'), findsOneWidget);
+    expect(find.textContaining('5 wrong PINs turn this off'), findsOneWidget);
+    for (final l in ['1 day', '7 days', '30 days', 'Never']) {
+      expect(find.text(l), findsOneWidget);
+    }
+    await tester.enterText(find.byKey(const Key('locked-pin')), '123456');
+    await tester.pump();
+    expect(find.text('Too easy to guess'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('locked-pin')), '493817');
+    await tester.enterText(find.byKey(const Key('locked-pin-confirm')), '493818');
+    await tester.ensureVisible(find.text('Turn on'));
+    await tester.tap(find.text('Turn on'));
+    await tester.pump();
+    expect(find.text('The two PINs differ'), findsOneWidget);
+    await tester.enterText(find.byKey(const Key('locked-pin-confirm')), '493817');
+    await tester.ensureVisible(find.text('Never'));
+    await tester.tap(find.text('Never'));
+    await tester.pump();
+    expect(find.text('Stays on until you turn it off here.'), findsOneWidget);
+    await tester.ensureVisible(find.text('Turn on'));
+    await tester.tap(find.text('Turn on'));
+    await tester.pumpAndSettle();
+    expect(got?.pin, '493817');
+    expect(got?.lifetime, isNull);
   });
 }

@@ -198,7 +198,9 @@ final List<GuideStep> guideSteps = [
     _link,
     'Copy to your computer',
     'Open the extension to copy fields and scans straight into a website. It reconnects by itself while Vauleto '
-        'is unlocked; your phone shows when it does, with *Disconnect*.',
+        'is unlocked; your phone shows when it does, with *Disconnect*. To use it while Vauleto is locked, turn on '
+        '*Use while locked* for that browser and choose a PIN: you type it in the extension, and your phone '
+        'shows each use.',
     () => const MockBrowserLink(),
   ),
 

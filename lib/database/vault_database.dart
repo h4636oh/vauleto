@@ -501,7 +501,10 @@ class VaultDatabase {
   /// With [withAttachments] false the attachments are not read at all: the
   /// entries come back with `attachmentsLoaded == false` and empty
   /// attachment lists (fill them in from [getAllAttachments]).
-  static Future<VaultReadResult> readAllEntries({bool withAttachments = true}) async {
+  ///
+  /// [keyBytes]: decrypt with this key instead of the unlocked vault's
+  /// (Browser link "Use while locked", see [CryptoService.decryptManyJson]).
+  static Future<VaultReadResult> readAllEntries({bool withAttachments = true, List<int>? keyBytes}) async {
     final db = await instance;
     final maps = await db.rawQuery('''
       SELECT id, root_key, created_at, updated_at,
@@ -526,8 +529,8 @@ class VaultDatabase {
             ),
       );
     }
-    final decrypted = await CryptoService.decryptManyJson(payloads);
-    final attachments = withAttachments ? await getAllAttachments() : null;
+    final decrypted = await CryptoService.decryptManyJson(payloads, keyBytes: keyBytes);
+    final attachments = withAttachments ? await getAllAttachments(keyBytes: keyBytes) : null;
 
     final List<VaultEntry> entries = [];
     final unreadable = <String>[];
@@ -574,14 +577,14 @@ class VaultDatabase {
 
   /// Decrypts every attachment (on a background isolate), grouped by record
   /// id and in saved order. Records without attachments are absent.
-  static Future<Map<String, List<VaultAttachment>>> getAllAttachments() =>
-      _readAttachments(null);
+  static Future<Map<String, List<VaultAttachment>>> getAllAttachments({List<int>? keyBytes}) =>
+      _readAttachments(null, keyBytes: keyBytes);
 
   /// Decrypts one record's attachments, in saved order.
-  static Future<List<VaultAttachment>> getAttachments(String recordId) async =>
-      (await _readAttachments(recordId))[recordId] ?? const [];
+  static Future<List<VaultAttachment>> getAttachments(String recordId, {List<int>? keyBytes}) async =>
+      (await _readAttachments(recordId, keyBytes: keyBytes))[recordId] ?? const [];
 
-  static Future<Map<String, List<VaultAttachment>>> _readAttachments(String? recordId) async {
+  static Future<Map<String, List<VaultAttachment>>> _readAttachments(String? recordId, {List<int>? keyBytes}) async {
     final db = await instance;
     final rows = await db.rawQuery('''
       SELECT record_id, id,
@@ -607,7 +610,7 @@ class VaultDatabase {
             ),
       );
     }
-    final decrypted = await CryptoService.decryptManyJson(blobs);
+    final decrypted = await CryptoService.decryptManyJson(blobs, keyBytes: keyBytes);
 
     final out = <String, List<VaultAttachment>>{};
     for (var i = 0; i < rows.length; i++) {

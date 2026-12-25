@@ -7,18 +7,24 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../link/link_controller.dart';
+import '../link/link_escrow.dart';
+import '../link/link_locked_ui.dart';
 import '../link/link_overlay.dart';
 import '../link/link_pairing.dart';
 import '../link/link_qr_scan.dart';
 import '../link/link_server.dart';
 import '../providers/vault_provider.dart';
+import '../security/biometric_service.dart';
+import '../security/crypto_service.dart';
+import '../security/native_bridge.dart';
 
 /// Settings › Browser link: switch the phone↔browser link on or off, pair
 /// and remove browsers. The extension finds the phone by itself; the address
 /// is only shown under "Having trouble?". Pairing is only offered while the
 /// link is on. Scanning a browser's code pairs it at once (the scan is the
 /// approval); paired browsers then connect by themselves, each with an
-/// optional "Ask before connecting".
+/// optional "Ask before connecting" and an opt-in "Use while locked" (a PIN
+/// typed in the extension; lib/link/link_escrow.dart).
 class LinkScreen extends ConsumerStatefulWidget {
   const LinkScreen({super.key});
 
@@ -32,7 +38,9 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
   bool _loading = true;
   bool _busy = false;
   List<PairedBrowser> _paired = const [];
+  List<LinkAccessEntry> _log = const [];
   StreamSubscription<LinkEvent>? _events;
+  LinkEscrow get _escrow => LinkController.escrow;
 
   @override
   void initState() {
@@ -40,15 +48,29 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
     _events = _server.events.listen((e) {
       if (!mounted) return;
       if (e is LinkConnectedEvent || e is LinkDisconnectedEvent) _loadPaired();
+      if (e is LinkConnectedEvent || e is LinkValueSentEvent) _loadLog();
       if (!LinkOverlay.isMounted) showLinkEventSnackBar(context, e);
     });
+    _escrow.browsers.addListener(_onEscrow);
     _load();
   }
 
   @override
   void dispose() {
     _events?.cancel();
+    _escrow.browsers.removeListener(_onEscrow);
     super.dispose();
+  }
+
+  void _onEscrow() {
+    if (!mounted) return;
+    setState(() {});
+    _loadLog();
+  }
+
+  Future<void> _loadLog() async {
+    final log = await _escrow.log.all();
+    if (mounted) setState(() => _log = log);
   }
 
   ProviderContainer get _container => ProviderScope.containerOf(context, listen: false);
@@ -56,6 +78,8 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
   Future<void> _load() async {
     final enabled = await SecurePairingStore.isEnabled();
     await _loadPaired();
+    await _escrow.load(paired: {for (final b in _paired) b.id});
+    await _loadLog();
     if (!mounted) return;
     setState(() {
       _enabled = enabled;
@@ -148,8 +172,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       case PairingScanFound(:final code):
         // Scanning the code is the approval: no extra dialog, and the
         // browser's first connection goes through without an Allow tap.
-        await _server.store.add(PairedBrowser.fromCode(code));
-        _server.pairingsChanged();
+        await LinkController.pairBrowser(PairedBrowser.fromCode(code));
         await _loadPaired();
         _snack('Paired with ${code.name}. It connects in a moment.');
     }
@@ -166,7 +189,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       context: context,
       builder: (ctx) => AlertDialog(
         title: Text('Remove ${b.name}?'),
-        content: const Text('It will no longer be able to connect. To use it again, pair it again.'),
+        content: const Text('It will no longer be able to connect (also not while locked). To use it again, pair it again.'),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Remove')),
@@ -174,12 +197,107 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       ),
     );
     if (ok != true) return;
-    await _server.store.remove(b.id);
-    _server.pairingsChanged();
-    for (final c in _server.connections.value) {
-      if (c.browserId == b.id) _server.disconnect(c.sessionId);
-    }
+    await LinkController.removeBrowser(b);
     await _loadPaired();
+  }
+
+  // ------------------------------------------------- use while locked --
+
+  Future<void> _lockedTapped(PairedBrowser b) async {
+    final info = _escrow.browsers.value[b.id];
+    if (info == null) return _enableLocked(b);
+    final action = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(title: Text('Use while locked · ${b.name}'), subtitle: Text(lockedSubtitle(info))),
+            ListTile(
+              leading: const Icon(LucideIcons.keyRound),
+              title: const Text('New PIN or expiry'),
+              onTap: () => Navigator.pop(ctx, 'change'),
+            ),
+            if (info.remembered > 0)
+              ListTile(
+                leading: const Icon(LucideIcons.eraser),
+                title: const Text('Forget on the browser'),
+                subtitle: const Text('The extension asks for the PIN again'),
+                onTap: () => Navigator.pop(ctx, 'forget'),
+              ),
+            ListTile(
+              leading: Icon(LucideIcons.lockKeyhole, color: Theme.of(ctx).colorScheme.error),
+              title: const Text('Turn off'),
+              subtitle: const Text('Only while Vauleto is unlocked again'),
+              onTap: () => Navigator.pop(ctx, 'off'),
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+    if (!mounted) return;
+    switch (action) {
+      case 'change':
+        await _enableLocked(b);
+      case 'forget':
+        await _escrow.forgetRemembered(b.id);
+        _snack('${b.name} will ask for the PIN again');
+      case 'off':
+        await _escrow.disable(b.id, browserName: b.name);
+        _snack('${b.name} now works only while Vauleto is unlocked');
+    }
+  }
+
+  Future<void> _enableLocked(PairedBrowser b) async {
+    if (!ref.read(vaultProvider).isAppUnlocked) {
+      _snack('Unlock Vauleto first');
+      return;
+    }
+    final choice = await showUseWhileLockedSetup(context, browserName: b.name);
+    if (choice == null || !mounted) return;
+    // Proves the owner is here (someone holding an unlocked phone is not
+    // enough), and KeyGuard then releases the vault key for the copy.
+    final ok = await BiometricService.authenticate(reason: 'Let ${b.name} use Vauleto while it is locked');
+    if (!ok || !mounted) return;
+    setState(() => _busy = true);
+    try {
+      final key = await CryptoService.keyBytesForLinkEscrow();
+      final level = await _escrow.enable(
+        browserId: b.id,
+        browserName: b.name,
+        pin: choice.pin,
+        dbKey: key,
+        lifetime: choice.lifetime,
+      );
+      unawaited(NativeBridge.requestNotificationPermission());
+      _snack(level == 'software'
+          ? 'On for ${b.name}. Warning: this phone has no secure hardware for the key.'
+          : 'On for ${b.name}. Type the PIN in the extension when Vauleto is locked.');
+    } catch (e) {
+      _snack('Could not turn it on: $e');
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _disableAllLocked() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: const Text('Stop all access while locked?'),
+        content: const Text('Every browser then works only while Vauleto is unlocked. To use one while locked '
+            'again, turn it on again with a new PIN.'),
+        actions: [
+          TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
+          FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Stop')),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    await _escrow.disableAll();
+    _snack('Browsers now work only while Vauleto is unlocked');
   }
 
   @override
@@ -208,7 +326,8 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              'Stays on your Wi-Fi and is encrypted. Works only while Vauleto is unlocked and Browser link is on. '
+              'Stays on your Wi-Fi and is encrypted. Works only while Vauleto is unlocked and Browser link is on '
+              '(or with a PIN, for browsers you allow to use it while locked). '
               'Only browsers you paired can connect, and you see when one does.',
               style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
@@ -283,6 +402,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
           ),
         ),
         ..._pairedSection(cs),
+        if (_escrow.browsers.value.isNotEmpty || _log.isNotEmpty) ..._lockedSection(theme),
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
           child: Align(
@@ -369,7 +489,42 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
             value: b.ask,
             onChanged: (v) => _setAsk(b, v),
           ),
+          ListTile(
+            contentPadding: const EdgeInsets.only(left: 72, right: 16),
+            dense: true,
+            title: const Text('Use while locked'),
+            subtitle: Text(lockedSubtitle(_escrow.browsers.value[b.id])),
+            trailing: Icon(
+              _escrow.browsers.value.containsKey(b.id) ? LucideIcons.lockKeyholeOpen : LucideIcons.chevronRight,
+              size: 18,
+            ),
+            onTap: _busy ? null : () => _lockedTapped(b),
+          ),
         ],
+      ];
+
+  List<Widget> _lockedSection(ThemeData theme) => [
+        Theme(
+          data: theme.copyWith(dividerColor: Colors.transparent),
+          child: ExpansionTile(
+            leading: const Icon(LucideIcons.history),
+            title: const Text('Access while locked'),
+            subtitle: Text(_log.isEmpty ? 'Nothing yet' : 'Last ${_log.length}'),
+            children: [LockedAccessLog(entries: _log)],
+          ),
+        ),
+        if (_escrow.browsers.value.isNotEmpty)
+          Padding(
+            padding: const EdgeInsets.fromLTRB(16, 0, 16, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: TextButton.icon(
+                onPressed: _disableAllLocked,
+                icon: Icon(LucideIcons.shieldOff, size: 18, color: theme.colorScheme.error),
+                label: Text('Stop all access while locked', style: TextStyle(color: theme.colorScheme.error)),
+              ),
+            ),
+          ),
       ];
 
   static const _howItWorks = [

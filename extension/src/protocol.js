@@ -117,6 +117,9 @@ export async function hmacSha256(key, data) {
 
 export const confirmExt = (keys, transcript) => hmacSha256(keys.macExt, concat(te.encode('ext'), transcript));
 export const confirmPhone = (keys, transcript) => hmacSha256(keys.macPhone, concat(te.encode('phone'), transcript));
+/** "Use while locked" (PROTOCOL.md section 9): ties the unlock message to this handshake. */
+export const unlockBinding = (keys, transcript) =>
+  hmacSha256(keys.macExt, concat(te.encode('vauleto-link unlock v1'), transcript));
 
 /**
  * AES-256-GCM framing with one key per direction. Frame = 8-byte big-endian
@@ -753,6 +756,12 @@ function parseText(item) {
  * @param {object} o.pairing record from createPairing
  * @param {string} [o.tag] discovery tag; defaults to the pairing's (tests override it)
  * @param {(s:string, why?:string)=>void} [o.onStatus] 'connecting' | 'awaiting_approval' | 'waiting' (with the phone's reason)
+ *   | 'pin' (the phone is locked and asks for this browser's PIN) | 'checking_pin' | 'checking_ticket'
+ * @param {(i:{left?:number,code?:string,wait?:number})=>Promise<{pin:string,remember?:number}|null>} [o.onPin]
+ *   asked for the PIN when the phone is locked and this browser has "Use while locked" (section 9);
+ *   resolve null to give up. `code` says why it is asked again: wrong_pin, try_later, bad_ticket.
+ * @param {Uint8Array} [o.ticket] a remembered ticket, tried before asking for the PIN
+ * @param {()=>void} [o.onTicketRejected] the phone did not accept [o.ticket] (forget it)
  * @param {(m:{label:string,value:string})=>void} [o.onPush]
  * @param {(f:{name:string,kind:string,mime:string,bytes:Uint8Array})=>void} [o.onPushFile]
  * @param {(p:{name:string,size:number,received:number})=>void} [o.onPushProgress]
@@ -825,7 +834,9 @@ export async function connect(o) {
     // has "Ask before connecting" on; older phones omit `why`) or a reason a
     // later phone adds (reported as-is, so new reasons need no new version).
     let msg = await readEncrypted(10000);
-    if (msg.type === 'pending') {
+    if (msg.type === 'pending' && msg.why === 'pin' && (o.onPin || o.ticket)) {
+      msg = await unlockWithPin(ws, cipher, readEncrypted, await unlockBinding(keys, transcript), msg, o, status);
+    } else if (msg.type === 'pending') {
       const why = typeof msg.why === 'string' ? msg.why : 'approval';
       status(why === 'approval' ? 'awaiting_approval' : 'waiting', why);
       msg = await readEncrypted(o.approvalTimeoutMs || 90000);
@@ -837,11 +848,57 @@ export async function connect(o) {
   }
 }
 
+/**
+ * The phone is locked and this browser has "Use while locked": prove the PIN
+ * (or a remembered ticket) inside the encrypted channel, bound to this
+ * handshake. Resolves the phone's `ready`; throws LinkError on a final
+ * refusal (pin_locked, expired, not_enabled, timeout) or 'cancelled'.
+ */
+async function unlockWithPin(ws, cipher, readEncrypted, bindBytes, pending, o, status) {
+  const bind = b64uEncode(bindBytes);
+  let ticket = o.ticket instanceof Uint8Array && o.ticket.length === 32 ? o.ticket : null;
+  let info = { left: typeof pending.left === 'number' ? pending.left : undefined };
+  for (;;) {
+    let body;
+    if (ticket) {
+      status('checking_ticket');
+      body = { type: 'unlock', bind, ticket: b64uEncode(ticket) };
+      ticket = null;
+    } else {
+      if (!o.onPin) throw new LinkError('pin_required', 'The phone is locked');
+      status('pin');
+      const answer = await o.onPin(info);
+      if (!answer || typeof answer.pin !== 'string' || !answer.pin) throw new LinkError('cancelled', 'cancelled');
+      status('checking_pin');
+      body = { type: 'unlock', bind, pin: answer.pin, remember: Number.isInteger(answer.remember) ? answer.remember : 0 };
+    }
+    ws.send(await cipher.seal(body));
+    // Argon2id on the phone takes a few seconds.
+    const reply = await readEncrypted(90000);
+    if (reply.type === 'ready') return reply;
+    if (reply.type !== 'pinError') throw new LinkError('protocol', 'unexpected message');
+    if (reply.code === 'bad_ticket') o.onTicketRejected?.();
+    info = {
+      code: typeof reply.code === 'string' ? reply.code : 'wrong_pin',
+      left: typeof reply.left === 'number' ? reply.left : undefined,
+      wait: typeof reply.wait === 'number' ? reply.wait : 0,
+    };
+  }
+}
+
 export class LinkSession {
   constructor(ws, inbox, cipher, ready, o) {
     this.ws = ws;
     this.cipher = cipher;
     this.phoneName = typeof ready.phone === 'string' ? ready.phone : 'Phone';
+    /** Connected with the PIN while the phone is locked (section 9). */
+    this.locked = ready.locked === true;
+    /** A new remembered ticket the phone issued (store it as the user chose), or null. */
+    this.ticket = typeof ready.ticket === 'string' ? b64uDecode(ready.ticket, 32) : null;
+    this.ticketExpires = Number.isSafeInteger(ready.ticketExpires) ? ready.ticketExpires : null;
+    this.accessExpires = Number.isSafeInteger(ready.accessExpires) ? ready.accessExpires : null;
+    /** Why the phone ended the session ('locked', 'idle', 'revoked', …), if it said. */
+    this.endReason = null;
     this.onPush = o.onPush || (() => {});
     this.onPushFile = o.onPushFile || (() => {});
     this.onPushProgress = o.onPushProgress || (() => {});
@@ -858,7 +915,11 @@ export class LinkSession {
     inbox.waiters.length = 0;
     inbox.detached = true;
     ws.addEventListener('message', (ev) => this._enqueue(ev.data));
-    ws.addEventListener('close', (ev) => this._shutdown(new LinkError('closed', `connection closed (${ev.code})`)));
+    // After the frames already queued (the phone's last word comes first).
+    ws.addEventListener('close', (ev) => {
+      this._chain = this._chain.then(() => this._shutdown(
+        new LinkError(this.endReason || 'closed', `connection closed (${ev.code})`)));
+    });
   }
 
   // Decrypt strictly in arrival order (counters must match).
@@ -871,6 +932,16 @@ export class LinkSession {
     const bytes = toBytes(data);
     if (!bytes || bytes.length > MAX_INBOUND) throw new LinkError('protocol', 'unexpected frame');
     const msg = await this.cipher.open(bytes);
+    // The vault locked on the phone (it closes next; reconnect after unlock).
+    if (msg.type === 'locked') {
+      this.endReason = 'locked';
+      return;
+    }
+    // Session-level end: idle, revoked, ….
+    if (msg.type === 'error' && msg.rid === undefined) {
+      this.endReason = String(msg.code || 'closed');
+      return;
+    }
     if (msg.type === 'push') {
       if (typeof msg.label === 'string' && typeof msg.value === 'string') this.onPush({ label: msg.label, value: msg.value });
       return;

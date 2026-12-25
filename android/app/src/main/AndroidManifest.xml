@@ -60,6 +60,13 @@
             android:name="com.google.mlkit.vision.DEPENDENCIES"
             android:value="ocr_devanagari,ocr_chinese,ocr_japanese,ocr_korean" />
 
+        <!-- Browser link "Use while locked": keeps the link server running after
+             Vauleto locks, with an ongoing notification (LinkService.kt). -->
+        <service
+            android:name=".LinkService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -75,6 +82,12 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Browser link: receive the paired computer's mDNS questions (lib/link/link_mdns.dart). Normal permission, granted at install. -->
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <!-- Browser link: foreground service while the link runs (keeps the process out of the
+         cached-app freezer and Doze network blocking; "Use while locked" serves after lock). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
+    <!-- Keeps the CPU awake only while such a browser is connected (bounded timeout). -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />

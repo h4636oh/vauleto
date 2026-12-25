@@ -289,11 +289,55 @@ async function drive(evaluate, waitFor, qrText) {
   await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
   ok('connected after Allow');
 
+  step = 'phone locks';
+  const ask = async (cmd) => { console.log(cmd); return nextLine(); };
+  assert((await ask('LOCK')) === 'LOCKED 0', 'vault locked on the phone (no Use while locked)');
+  await waitFor('document.getElementById("status").innerText === "Phone locked"', 10000);
+  assert((await evaluate('document.querySelector("main").innerText')).includes('Unlock Vauleto on your phone'),
+    'popup says the phone is locked (not a generic disconnect)');
+  await snap('6-phone-locked');
+  await sleep(1500);
+  assert((await ask('UNLOCK')) === 'UNLOCKED', 'vault unlocked on the phone');
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  ok('popup reconnected by itself after the phone unlocked');
+
+  step = 'use while locked';
+  assert((await ask(`ENABLE ${extPub} 493817`)) === 'ENABLED', 'Use while locked on for this browser');
+  assert((await ask('LOCK')) === 'LOCKED 1', 'vault locked, server keeps serving this browser');
+  await waitFor('!!document.querySelector(".pin-input")', 15000);
+  ok('popup shows the PIN pad when the phone is locked');
+  await snap('7-pin-pad');
+  const typePin = (pin) => evaluate(`(() => { for (const c of ${JSON.stringify(pin)}) [...document.querySelectorAll('.keypad .key')]
+    .find(b => b.textContent === c).click(); })()`);
+  await typePin('111112');
+  assert(await evaluate('document.querySelector(".pin-input").value') === '111112', 'keypad types into the PIN field');
+  await evaluate('document.querySelector(".pin-form button[type=submit]").click()');
+  await waitFor('!!document.querySelector(".pin-form .error:not([hidden])")', 15000);
+  const wrong = await evaluate('document.querySelector(".pin-form .error").textContent');
+  assert(wrong === 'Wrong PIN. 4 tries left.', `wrong PIN shown: "${wrong}"`);
+  assert(await evaluate('document.querySelector(".pin-form button[type=submit]").disabled'), 'Unlock waits out the delay');
+  await snap('8-wrong-pin');
+  await evaluate('document.querySelector(".pin-input").value = "493817"');
+  await evaluate('document.querySelector("select.remember").value = "day"');
+  await waitFor('!document.querySelector(".pin-form button[type=submit]").disabled', 10000);
+  await evaluate('document.querySelector(".pin-form button[type=submit]").click()');
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  assert((await evaluate('document.getElementById("status").innerText')).includes('is locked'), 'connected while the phone is locked');
+  const t = await evaluate('chrome.storage.local.get("ticket").then(r => r.ticket)');
+  assert(t && typeof t.iv === 'string' && typeof t.data === 'string' && t.exp > Date.now(), 'remembered ticket stored encrypted, with expiry');
+  const keyInfo = await evaluate(`new Promise(res => { const r = indexedDB.open('vauleto', 1); r.onsuccess = () => {
+    const g = r.result.transaction('keys').objectStore('keys').get('ticket'); g.onsuccess = () => res({ extractable: g.result.extractable, alg: g.result.algorithm.name }); }; })`);
+  assert(keyInfo.extractable === false && keyInfo.alg === 'AES-GCM', 'ticket key is a non-extractable AES-GCM key in IndexedDB');
+  await reloadPopup();
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  ok('reopened popup used the remembered ticket: no PIN asked');
+
   const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
-  assert(!leaked.includes('P1234567') && !leaked.includes('424242') && leaked.length < 2000, 'no values or file bytes in extension storage');
+  assert(!leaked.includes('P1234567') && !leaked.includes('424242') && !leaked.includes('493817') && leaked.length < 2000,
+    'no values, file bytes or PIN in extension storage');
 }
 
-const timer = setTimeout(() => { console.log(`CHROME FAIL timeout at step ${step}`); cleanup(1); }, 90000);
+const timer = setTimeout(() => { console.log(`CHROME FAIL timeout at step ${step}`); cleanup(1); }, 150000);
 function cleanup(code) {
   clearTimeout(timer);
   try { chrome.kill('SIGKILL'); } catch { /* ignore */ }

@@ -25,6 +25,7 @@ let query = '';
 const expanded = new Set();
 let keepAlive = null;
 let closingOnPurpose = false;
+let rememberChoice = 'none'; // what the user picked on the PIN pad (see REMEMBER)
 
 // ------------------------------------------------------------ helpers ----
 
@@ -68,6 +69,97 @@ async function load() {
 
 async function save(patch) {
   if (storage) await storage.set(patch);
+}
+
+// ----------------------------------------------- remembered PIN (tickets) ----
+// "Use while locked" (PROTOCOL.md section 9). The PIN is never stored. If the
+// user asks to be remembered, the phone issues a random ticket that counts as
+// the PIN until it expires (or is revoked on the phone). "Until I close the
+// browser" keeps it in storage.session (memory only). Longer choices keep it
+// in storage.local, encrypted with a non-extractable AES-GCM key that lives
+// in this extension's IndexedDB: page scripts and other extensions cannot
+// read it, and script in this page can use it but never export it. Someone
+// who copies the whole browser profile (or malware running as you) can still
+// use it until it expires; the phone shows every use.
+
+const REMEMBER = {
+  none: { label: 'Don’t remember', seconds: 0 },
+  session: { label: 'Until I close the browser', seconds: 86400 },
+  day: { label: '1 day', seconds: 86400 },
+  week: { label: '7 days', seconds: 7 * 86400 },
+  expiry: { label: 'Until access ends on the phone', seconds: -1 },
+};
+
+function idb() {
+  return new Promise((resolve, reject) => {
+    const r = indexedDB.open('vauleto', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('keys');
+    r.onsuccess = () => resolve(r.result);
+    r.onerror = () => reject(r.error);
+  });
+}
+
+async function idbDo(mode, fn) {
+  const db = await idb();
+  try {
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('keys', mode);
+      const req = fn(tx.objectStore('keys'));
+      tx.oncomplete = () => resolve(req?.result);
+      tx.onerror = () => reject(tx.error);
+    });
+  } finally {
+    db.close();
+  }
+}
+
+async function ticketKey(create) {
+  let key = await idbDo('readonly', (st) => st.get('ticket')).catch(() => null);
+  if (!key && create) {
+    key = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+    await idbDo('readwrite', (st) => st.put(key, 'ticket'));
+  }
+  return key || null;
+}
+
+const sessionStore = ext?.storage?.session;
+const b64 = (u8) => btoa(String.fromCharCode(...u8));
+const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+
+async function storeTicket(ticket, expires, choice) {
+  await forgetTicket();
+  if (!ticket || choice === 'none') return;
+  const exp = Number.isSafeInteger(expires) ? expires : null;
+  if (choice === 'session') {
+    if (sessionStore) await sessionStore.set({ ticket: { t: b64(ticket), exp } });
+    return;
+  }
+  const key = await ticketKey(true);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, ticket));
+  await save({ ticket: { iv: b64(iv), data: b64(data), exp } });
+}
+
+async function loadTicket() {
+  try {
+    const now = Date.now();
+    const s = sessionStore ? (await sessionStore.get('ticket')).ticket : null;
+    if (s && (s.exp === null || s.exp > now)) return unb64(s.t);
+    const l = storage ? (await storage.get('ticket')).ticket : null;
+    if (!l || (l.exp !== null && l.exp <= now)) return null;
+    const key = await ticketKey(false);
+    if (!key) return null;
+    return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(l.iv) }, key, unb64(l.data)));
+  } catch {
+    return null;
+  }
+}
+
+async function forgetTicket() {
+  try {
+    if (sessionStore) await sessionStore.remove('ticket');
+    if (storage) await storage.remove('ticket');
+  } catch { /* ignore */ }
 }
 
 // ---------------------------------------------------------- clipboard ----
@@ -206,6 +298,8 @@ const ICONS = {
   refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
   logOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
+  lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+  delete: '<path d="M10 5a2 2 0 0 0-1.344.519l-6.328 5.74a1 1 0 0 0 0 1.481l6.328 5.741A2 2 0 0 0 10 19h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z"/><path d="m12 9 6 6"/><path d="m18 9-6 6"/>',
 };
 const svgParser = new DOMParser();
 
@@ -324,6 +418,8 @@ async function unpair() {
   disconnect();
   pairing = null;
   known = [];
+  await forgetTicket();
+  await idbDo('readwrite', (st) => st.delete('ticket')).catch(() => {});
   if (storage) await storage.remove(['pairing', 'addresses', 'lastAddress']);
   showWelcome();
 }
@@ -454,6 +550,98 @@ function showSearching() {
   startSearch();
 }
 
+/** The vault locked on the phone: wait for it, reconnect by itself. */
+function showPhoneLocked() {
+  setStatus('Phone locked');
+  standardMenu();
+  show(h('div', { class: 'card center' },
+    h('div', { class: 'locked-badge', 'aria-hidden': 'true' }, icon('lock')),
+    h('h1', {}, 'Phone locked'),
+    h('p', { class: 'muted' }, 'Unlock Vauleto on your phone. This reconnects by itself.'),
+    searchingRow(),
+    h('button', { class: 'secondary wide', type: 'button', onclick: () => { stopSearch(); showOffline(); } }, 'Cancel')),
+  troubleHelp());
+  const t = document.getElementById('search-text');
+  if (t) t.textContent = 'Waiting for your phone…';
+  startSearch();
+}
+
+/**
+ * PIN pad for "Use while locked". Resolves {pin, remember} or null (cancel).
+ * [info]: {code?: 'wrong_pin'|'try_later'|'bad_ticket'|…, left?, wait?}.
+ */
+function askPin(info = {}) {
+  return new Promise((resolve) => {
+    setStatus('Phone locked');
+    standardMenu();
+    let done = false;
+    const finish = (v) => {
+      if (done) return;
+      done = true;
+      clearInterval(timer);
+      resolve(v);
+    };
+    const input = h('input', {
+      type: 'password', class: 'pin-input', 'aria-label': 'PIN', autocomplete: 'off', spellcheck: 'false',
+      inputmode: 'numeric', maxlength: '64', placeholder: 'PIN',
+    });
+    const left = typeof info.left === 'number' ? info.left : null;
+    const msgs = {
+      wrong_pin: `Wrong PIN.${left !== null ? ` ${left} ${left === 1 ? 'try' : 'tries'} left.` : ''}`,
+      try_later: 'Too many tries. Wait a moment.',
+      bad_ticket: 'Enter your PIN again.',
+      bad_request: 'Enter your PIN.',
+    };
+    const err = h('p', { class: 'error', role: 'alert', hidden: !info.code }, msgs[info.code] || '');
+    const select = h('select', { class: 'remember', 'aria-label': 'Remember on this browser' },
+      Object.entries(REMEMBER).map(([k, v]) => {
+        const o = h('option', { value: k }, v.label);
+        if (k === rememberChoice) o.selected = true;
+        return o;
+      }));
+    const go = h('button', { class: 'primary wide', type: 'submit' }, 'Unlock');
+    let until = Date.now() + (info.wait || 0);
+    const tick = () => {
+      const s = Math.ceil((until - Date.now()) / 1000);
+      go.disabled = s > 0;
+      go.textContent = s > 0 ? `Wait ${s} s` : 'Unlock';
+    };
+    const timer = setInterval(tick, 250);
+    tick();
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'].map((k) => k === ''
+      ? h('span', {})
+      : h('button', {
+        type: 'button', class: 'key', 'aria-label': k === 'del' ? 'Delete' : k,
+        onclick: () => {
+          input.value = k === 'del' ? input.value.slice(0, -1) : (input.value + k).slice(0, 64);
+          input.focus();
+        },
+      }, k === 'del' ? icon('delete') : k));
+    const form = h('form', { class: 'pin-form' },
+      input, err,
+      h('div', { class: 'keypad' }, keys),
+      h('label', { class: 'remember-row' }, h('span', { class: 'muted small' }, 'Remember on this browser'), select),
+      go,
+      h('button', { class: 'link center-link', type: 'button', onclick: () => finish(null) }, 'Cancel'));
+    form.addEventListener('submit', (e) => {
+      e.preventDefault();
+      if (go.disabled) return;
+      if (!input.value) { input.focus(); return; }
+      rememberChoice = select.value in REMEMBER ? select.value : 'none';
+      save({ rememberChoice });
+      finish({ pin: input.value, remember: REMEMBER[rememberChoice].seconds });
+    });
+    show(h('div', { class: 'card center' },
+      h('div', { class: 'locked-badge', 'aria-hidden': 'true' }, icon('lock')),
+      h('h1', {}, 'Phone locked'),
+      h('p', { class: 'muted' }, 'Enter the PIN you chose for this browser in Vauleto › Browser link.'),
+      form),
+    h('p', { class: 'note', style: 'margin-top:12px' }, icon('shield', 'sm'),
+      h('span', {}, 'The PIN goes to your phone encrypted and is never stored. Your phone shows every use.')));
+    input.focus();
+  });
+}
+
 function showOffline(error) {
   setStatus('Not connected');
   standardMenu();
@@ -518,6 +706,12 @@ const ERRORS = {
   phone_auth_failed: () => 'That phone does not hold this pairing. Unpair (menu) and pair again.',
   bad_confirm: () => 'The phone rejected this browser’s keys. Unpair (menu) and pair again.',
   denied: () => 'The connection was denied on the phone.',
+  cancelled: () => 'Cancelled. Unlock Vauleto on your phone, or connect again to enter the PIN.',
+  pin_locked: () => 'Too many wrong PINs: access while locked was turned off on your phone. Unlock Vauleto to turn it on again.',
+  expired: () => 'Access while locked has ended. Turn it on again in Vauleto › Browser link.',
+  not_enabled: () => 'Access while locked is off for this browser. Unlock Vauleto on your phone.',
+  revoked: () => 'Access while locked was turned off on your phone.',
+  idle: () => 'Closed after 5 minutes without use while your phone is locked.',
   version: () => 'Update Vauleto on the phone and this extension.',
   address: () => 'Enter the address shown on your phone, e.g. 192.168.1.23:47123',
   closed: () => 'The phone closed the connection.',
@@ -539,11 +733,22 @@ async function startConnect(input, { fromSearch = false } = {}) {
   const seq = ++connectSeq;
   showConnecting(pairing.state === 'paired' ? 'Connecting…' : 'Found your phone. Connecting…');
   closingOnPurpose = false;
+  const ticket = await loadTicket();
   try {
     const s = await connect({
       url: target.url,
       pairing,
+      ticket,
+      onTicketRejected: () => { forgetTicket(); },
+      onPin: async (info) => {
+        if (seq !== connectSeq) return null;
+        return askPin(info);
+      },
       onStatus: (st) => {
+        if (st === 'checking_pin' || st === 'checking_ticket') {
+          showConnecting(st === 'checking_pin' ? 'Checking the PIN on your phone…' : 'Phone locked. Connecting…');
+          return;
+        }
         const p = document.getElementById('connect-text');
         if (p && st === 'awaiting_approval') p.textContent = 'Tap “Allow” on your phone.';
         else if (p && st === 'waiting') p.textContent = 'Waiting for your phone…';
@@ -551,15 +756,20 @@ async function startConnect(input, { fromSearch = false } = {}) {
       onPush: onPush,
       onPushFile: onPushFile,
       onPushProgress: (p) => renderIncoming(p),
-      onClose: () => {
+      onClose: (e) => {
         if (session !== s) return;
         session = null;
         stopKeepAlive();
-        if (!closingOnPurpose) showOffline('Disconnected from the phone.');
+        if (closingOnPurpose) return;
+        // The vault locked on the phone: wait for it and reconnect (with the
+        // PIN, if this browser may use it while locked).
+        if (e?.code === 'locked') { showPhoneLocked(); return; }
+        showOffline(ERRORS[e?.code]?.() || 'Disconnected from the phone.');
       },
     });
     if (seq !== connectSeq) { s.close(); return; } // cancelled meanwhile
     session = s;
+    if (s.ticket) await storeTicket(s.ticket, s.ticketExpires, rememberChoice);
     // Remember addresses, not mDNS names (those are looked up afresh anyway).
     if (!/\.local:\d+$/i.test(target.address)) {
       known = [target.address, ...known.filter((a) => a !== target.address)].slice(0, 4);
@@ -572,6 +782,8 @@ async function startConnect(input, { fromSearch = false } = {}) {
   } catch (e) {
     if (seq !== connectSeq) return;
     const code = e instanceof LinkError ? e.code : 'error';
+    if (code === 'locked') { showPhoneLocked(); return; }
+    if (code === 'pin_locked' || code === 'expired' || code === 'not_enabled') await forgetTicket();
     // Found but the connection did not work out (phone just locked, network
     // hiccup): keep looking quietly.
     if (fromSearch && (code === 'unreachable' || code === 'timeout' || code === 'closed')) {
@@ -616,10 +828,11 @@ async function refreshDocs() {
   try {
     docs = await session.list();
   } catch (e) {
-    showOffline(e.code === 'locked' ? 'Vauleto is locked on the phone.' : 'Could not load documents.');
+    if (e.code === 'locked') { disconnect(); showPhoneLocked(); return; }
+    showOffline('Could not load documents.');
     return;
   }
-  setStatus(`Connected to ${session.phoneName}`, true);
+  setStatus(session.locked ? `Connected · ${session.phoneName} is locked` : `Connected to ${session.phoneName}`, true);
   standardMenu();
   showDocs();
 }
@@ -715,6 +928,10 @@ async function main() {
   }
   const saved = await load();
   pairing = saved.pairing || null;
+  if (storage) {
+    const r = (await storage.get('rememberChoice')).rememberChoice;
+    if (r in REMEMBER) rememberChoice = r;
+  }
   known = Array.isArray(saved.addresses) ? saved.addresses.filter((a) => typeof a === 'string').slice(0, 4)
     : saved.lastAddress ? [saved.lastAddress] : [];
   if (!pairing) showWelcome();

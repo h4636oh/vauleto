@@ -233,3 +233,29 @@ li.file[data-busy] .file-action { opacity: .5; pointer-events: none; }
   font-size: 13.5px; box-shadow: 0 6px 20px var(--shadow);
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
+
+/* ---- phone locked: "Use while locked" PIN pad */
+.locked-badge {
+  width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; margin: 6px auto 8px;
+  background: var(--primary-container); color: var(--on-primary-container);
+}
+.locked-badge .icon { width: 24px; height: 24px; }
+.pin-form { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.pin-input {
+  width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 16px; border: 2px solid transparent;
+  background: var(--field); outline: none; text-align: center; font-size: 22px; letter-spacing: .3em;
+}
+.pin-form .error { margin: 0; }
+.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.keypad .key {
+  min-height: 44px; border-radius: 999px; border: 0; cursor: pointer; font-size: 18px; font-weight: 500;
+  background: var(--card-high); color: var(--text); display: grid; place-items: center;
+}
+.keypad .key:hover { background: var(--field); }
+.keypad .key .icon { width: 20px; height: 20px; }
+.remember-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
+select.remember {
+  min-height: 36px; border-radius: 12px; border: 0; padding: 0 8px; background: var(--field); color: var(--text);
+  font: inherit; font-size: 13px; max-width: 190px;
+}
+.center-link { align-self: center; padding: 4px 8px; }

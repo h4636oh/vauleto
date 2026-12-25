@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import '../models/vault_entry.dart';
 import '../database/vault_database.dart';
-import '../link/link_server.dart';
+import '../link/link_controller.dart';
 import '../security/biometric_service.dart';
 import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
@@ -347,8 +347,11 @@ class VaultNotifier extends StateNotifier<VaultState> {
   /// Bumped on every lock, so an unlock still loading can tell it was undone.
   int _lockCount = 0;
 
-  Future<void> lockVault() async {
-    unawaited(LinkServer.instance.stop());
+  /// [stopBrowserAccess]: also delete every browser's "Use while locked"
+  /// copy. Without it, the link stops unless a browser has that feature on
+  /// (then it goes on serving that browser with its PIN; LinkController).
+  Future<void> lockVault({bool stopBrowserAccess = false}) async {
+    unawaited(LinkController.onVaultLocked(stopBrowserAccess: stopBrowserAccess));
     _lockCount++;
     _attachmentCache.clear();
     _attachmentCacheComplete = false;

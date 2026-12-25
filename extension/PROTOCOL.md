@@ -39,8 +39,10 @@ proves itself by knowing `S` and the `extLong` private key.
 
 ## 2. Transport and discovery
 
-The phone runs a WebSocket server (`dart:io`) only while the vault is unlocked
-and the user has switched Browser link on. It binds all IPv4 interfaces on
+The phone runs a WebSocket server (`dart:io`) only while the user has
+switched Browser link on and the vault is unlocked — or, while it is locked,
+for browsers the user allowed to "Use while locked" (section 9; to every
+other browser a locked phone stays silent). It binds all IPv4 interfaces on
 port 47123 (or 47124..47127, else any free port). Nobody types an address:
 the extension finds the phone itself. Browsers cannot send UDP, see their
 own LAN address (WebRTC hides it behind random `.local` names in both Chrome
@@ -199,6 +201,8 @@ ext -> phone  {"t":"confirm","c":b64u(confirmExt)}
   within 60 s counts as Deny, which sends `{"type":"error","code":"denied"}`
   and closes. The browser may send nothing before `ready`; anything it sends
   earlier closes the connection.
+- `pending.why` `"pin"`: the vault is locked and this browser may use it
+  with its PIN (section 9). This replaces the Allow prompt.
 - `pending.why` names what the phone waits for. Extensions show "Tap Allow"
   for `approval` (or a missing `why`, as older phones send) and a generic
   "Waiting for your phone…" for any other value, and wait up to 90 s for
@@ -234,6 +238,8 @@ Requests carry an integer `rid`; replies echo it.
 | ext → phone | `{"type":"getFile","rid":5,"id":"<doc id>","file":"<file id>"}` | file header + chunks (below) |
 | phone → ext | `{"type":"push","label":"…","value":"…"}` | none |
 | phone → ext | `{"type":"pushFile",…header without rid…}` + chunks | none |
+| phone → ext | `{"type":"locked"}` | none: the vault locked; the phone closes next (section 9) |
+| ext → phone | `{"type":"unlock",…}` (only after `pending` why `pin`) | `ready` or `pinError` (section 9) |
 | either | `{"type":"error","rid":n,"code":"…"}` | |
 
 `Doc = {"id","title","person"?,"tags":[…],"primary"?: path,"fields":[{"path","label"}],
@@ -278,12 +284,18 @@ protocol version stays 1 and `features` announces support.
 
 Error codes: `unknown_browser`, `bad_confirm`, `denied`, `version`,
 `protocol`, `timeout` (handshake; `unknown_browser` only after a tag/key mismatch); `not_found`, `bad_request`,
-`rate_limited`, `locked`, `unsupported`, `too_large`, `busy` (requests). The browser adds
-`unreachable`, `phone_auth_failed`, `closed`, `replay`, `address`.
+`rate_limited`, `locked`, `unsupported`, `too_large`, `busy` (requests); `pin_locked`,
+`expired`, `not_enabled` (unlock, final), `idle`, `revoked` (locked-mode session end,
+sent without `rid`). The browser adds `unreachable`, `phone_auth_failed`, `closed`,
+`replay`, `address`, `cancelled`, `locked` (the `locked` notice).
 
 Limits: 30 requests burst then 2/s; `get` 10 burst then one per 3 s (per
-connection). When the vault locks the server answers `locked` and stops; it
-also stops within 2 s of locking on its own, and when the user switches it off.
+connection). When the vault locks, every connection that was made the normal
+way gets `{"type":"locked"}` and is closed (a request that races the lock is
+answered `locked`); the extension shows "Phone locked" and keeps looking, so
+it reconnects by itself after the next unlock. The server then stops unless a
+browser has "Use while locked" (section 9). It checks every 2 s on its own,
+and stops when the user switches the link off.
 
 ## 6. Security properties
 
@@ -341,8 +353,8 @@ capabilities are announced in `features` and new reasons to wait in `why`.
 
 - The phone's listening port is visible to the whole LAN as an open TCP port
   that hangs up (it says nothing to anyone without a pairing, but can be
-  flooded). The server only runs while the vault is unlocked and the link is
-  on.
+  flooded). The server only runs while the link is on and the vault is
+  unlocked, or while some browser has "Use while locked".
 - The mDNS label is static per pairing and travels in clear on the local
   network (multicast). Someone on the LAN who sees one lookup can later ask
   for the same label and learn the phone's address while the link is on, and
@@ -390,3 +402,158 @@ capabilities are announced in `features` and new reasons to wait in `why`.
   the LAN can tell the same browser connecting again (it reveals nothing else).
 - There is no revocation message: removing a browser on the phone closes its
   open connections and makes the phone silent to it.
+
+## 9. Use while locked (PIN)
+
+Off by default, per paired browser (Settings › Browser link › the browser ›
+"Use while locked"). While on, that browser can list, copy and download
+while Vauleto is locked, after the PIN the user chose for it is typed in the
+extension. Unlocked behaviour is unchanged (no PIN).
+
+### Turning it on (phone)
+
+The user reads a warning, chooses a PIN (at least 6 characters, digits or
+letters, at most 64; no runs like `111111` or `123456`; a strength hint is
+shown), types it twice, picks an expiry (1 day, 7 days, 30 days or Never) and
+confirms with fingerprint or device PIN. That fresh authentication also lets
+the Keystore release the database key (`KeyGuard`), of which the phone then
+makes the browser's **link copy**:
+
+```
+a    = Argon2id(PIN, salt; 64 MiB, 3 passes, 1 lane, 32 bytes)   salt: 32 random bytes per browser
+h    = HMAC-SHA256(Kb, "vauleto-link pin v1" || a)                 computed inside the Android Keystore
+KEK  = HKDF-SHA256(ikm = h || a, salt = salt, info = "vauleto-link escrow v1" || browser id, 32)
+copy = AES-256-GCM(KEK, random 96-bit nonce, dbKey, aad = "vauleto-link escrow v1" || browser id)
+```
+
+`Kb` is a new Android Keystore HMAC-SHA256 key for this browser alone
+(StrongBox when the phone has it, else the TEE): non-exportable, no user
+authentication (so it works while the phone is locked), deleted with the
+copy. The PIN and `a` are never stored. The record (salt, copy, Argon2id
+parameters, expiry, failed-attempt count, tickets) is MAC'd with `Kb`
+(`"vauleto-link record v1" || 0x00 || body`) and stored sealed with another
+Keystore AES-GCM key in app-private storage (`LinkEscrowStore.kt`); a record
+that does not open or verify is deleted. Before saving, the phone opens the
+copy once to prove it works.
+
+### Connecting while locked
+
+The browser finds the phone as usual (only browsers with the feature get an
+answer while locked) and runs the handshake (section 3). Instead of `ready`,
+the phone sends
+
+```
+{"type":"pending","why":"pin","left":5}
+```
+
+`left` is how many wrong PINs remain. The extension shows a PIN pad and sends,
+encrypted like every frame,
+
+```
+{"type":"unlock","bind":b64u(B),"pin":"…","remember":<seconds | -1 | 0>}
+{"type":"unlock","bind":b64u(B),"ticket":b64u(32 bytes)}          (remembered, see below)
+B = HMAC-SHA256(macExt, "vauleto-link unlock v1" || T)              (T, macExt from section 3)
+```
+
+`B` ties the PIN to this handshake: a recorded or relayed unlock does not work
+in any other session (each session also has its own frame keys). A wrong `B`
+closes the connection. The phone derives `KEK` (Argon2id: about 0.5 s on a
+desktop, a few seconds on a phone, on a background isolate) and answers
+
+| Reply | Meaning |
+|---|---|
+| `{"type":"ready",…,"features":["files","locked"],"locked":true,"ticket"?,"ticketExpires"?,"accessExpires"}` | right PIN; the session works as in section 5 |
+| `{"type":"pinError","code":"wrong_pin","left":n,"wait":ms}` | wrong; try again after `wait` |
+| `{"type":"pinError","code":"try_later","left":n,"wait":ms}` | too soon after a wrong PIN (not counted) |
+| `{"type":"pinError","code":"bad_ticket","left":n}` | the ticket did not open anything (not counted); ask for the PIN |
+| `{"type":"error","code":"pin_locked"}` / `expired` / `not_enabled` | final; the phone closes |
+
+Wrong PINs are counted in the sealed record across connections and restarts,
+*before* each attempt (so killing the app mid-check gives no free guess), and
+reset by a right PIN. Delays after 1, 2, 3, 4 wrong PINs: 2 s, 10 s, 30 s,
+60 s. The 5th wrong PIN deletes the copy, its tickets and `Kb`, posts a
+notification and closes; the browser then works only while Vauleto is
+unlocked until the user turns the feature on again. The phone waits up to 3
+minutes for the PIN.
+
+The opened database key lives only in that connection's data source (it never
+becomes the app's key; the app stays locked). It is zeroed and everything
+decrypted is dropped when the connection ends, after 5 minutes without a
+request (`{"type":"error","code":"idle"}`), or when access is revoked
+(`revoked`). Every value and scan sent while locked posts a notification
+("Chrome used Passport › Number", "While Vauleto was locked"; on the lock
+screen only "A browser used your documents") and goes into an access log of
+the last 50 events on the Browser link screen (encrypted storage).
+
+### Remembering the PIN on the browser (tickets)
+
+The PIN pad has "Remember on this browser": Don't remember (default), Until I
+close the browser, 1 day, 7 days, Until access ends on the phone. For any but
+the first, `remember` asks the phone for a **ticket**: 32 random bytes `R`,
+valid for the chosen time (86400 s for "until I close the browser"; `-1`
+means until the access expires), never longer than the access itself. The
+phone stores only another sealed copy of the database key:
+
+```
+KEKt = HKDF-SHA256(ikm = HMAC-SHA256(Kb, "vauleto-link ticket v1" || R) || R, salt = salt_t,
+                   info = "vauleto-link ticket v1" || browser id, 32)
+copy_t = AES-256-GCM(KEKt, dbKey, aad = "vauleto-link ticket v1" || browser id)
+```
+
+so it keeps neither `R` nor anything that checks it except by opening
+(at most 3 tickets per browser). `ready.ticket` carries `R` once. The
+extension never stores the PIN; it keeps `R`
+- for "until I close the browser" in `storage.session` (memory only), or
+- otherwise in `storage.local`, encrypted with AES-GCM under a
+  non-extractable WebCrypto key kept in the extension's IndexedDB,
+
+with its expiry, and sends it next time before asking for the PIN. A ticket
+only works over a handshake made with that browser's long-term key and
+pairing secret. Tickets end with the access (expiry, turning it off, 5 wrong
+PINs, removing or re-pairing the browser, "Stop all access while locked"),
+with "Forget on the browser" on the phone, and with a new PIN.
+
+### Ending it
+
+- **Expiry**: checked on every use; expired copies are deleted, and a
+  WorkManager job deletes them (and `Kb`) at the expiry time even if Vauleto
+  never runs. "Never" has no expiry.
+- **Turned off** for the browser, **browser removed** or **paired again**,
+  **Stop all access while locked**, **5 wrong PINs**: copy, tickets and `Kb`
+  deleted at once; open locked connections end with `revoked`.
+- **Switching Browser link off** stops serving but deletes nothing.
+- The notification's **Stop** stops the server until the next unlock.
+- **Closing Vauleto from Recents** (or the system ending the app) stops it
+  too: the server lives in the app's Flutter engine, which ends with the
+  activity. Reopening and unlocking Vauleto starts it again.
+- **Not** ended by: removing the phone's screen lock or changing its
+  fingerprints. `Kb` is deliberately not bound to user authentication, so
+  Android does not delete it (the vault's own unlock key *is* deleted when the
+  screen lock is removed). Turn the feature off before handing the phone on.
+
+### Keeping the phone reachable
+
+While the link runs, Android runs a foreground service (type
+`connectedDevice`) with an ongoing notification ("Vauleto Link is on — 1
+browser can use your documents with a PIN", with Stop). A foreground-service
+process is not frozen by the cached-app freezer and keeps network access in
+Doze and App Standby; the service holds a Wi-Fi lock (low-latency mode on
+Android 10+) and, while a browser is connected, a partial wake lock that
+times out 6 minutes after the last request. It can only be started while
+Vauleto is on screen (Android 12+), which is when the link starts (unlock,
+switching it on).
+
+### Threat model
+
+| Attacker has | Can | Cannot |
+|---|---|---|
+| The **phone, locked**, no PIN | see that a browser has access (notification) | read anything: needs a paired browser's keys *and* the PIN; 5 guesses through that browser, then the copy is gone |
+| The phone **with root** (or a Keystore oracle) | call `Kb` without limit, so guess the PIN offline-ish: each guess costs one Argon2id run plus one Keystore call on that phone (roughly hours for 6 digits, far longer for a long alphanumeric PIN); roll back the attempt counter by restoring old files | do it without the phone: `Kb` never leaves its secure hardware |
+| A **copy of the app's storage** (backup, forensic image) | nothing useful | open the copy elsewhere (needs `Kb` and the records' Keystore key) |
+| A **copy of the browser profile** (or malware running as the user) | the pairing; a remembered ticket until it expires — then, on the same LAN as the phone while access is on, read the vault while locked. The phone notifies every use; turning access off or removing the browser ends it | learn the PIN (never stored); use the ticket after expiry or revocation; anything without a ticket except 5 PIN guesses |
+| **LAN sniffing** / active man in the middle | sizes and timing; that a PIN attempt happened | read or replay the PIN or ticket (encrypted, bound to the handshake), connect, or guess PINs without a paired browser's keys |
+| The **PIN only** | nothing | connect: also needs a paired browser's long-term key and pairing secret |
+
+The PIN pad trusts the phone it talks to; someone who photographed the
+pairing QR (section 6, "QR leak") could pose as the phone and ask for the PIN,
+but the PIN is useless to them without that browser's private key.

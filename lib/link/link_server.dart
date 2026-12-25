@@ -9,8 +9,55 @@ import 'package:flutter/services.dart';
 
 import 'link_crypto.dart';
 import 'link_data.dart';
+import 'link_locked_source.dart';
 import 'link_mdns.dart';
 import 'link_pairing.dart';
+
+/// Browser link "Use while locked" as the server sees it (implemented by
+/// LinkEscrow, lib/link/link_escrow.dart; PROTOCOL.md section 9).
+abstract class LinkLockedAccess {
+  /// Whether [browserId] may connect while the vault is locked.
+  bool allows(String browserId);
+
+  /// Whether any browser may.
+  bool get any;
+
+  /// Wrong PINs left before the access is deleted.
+  int attemptsLeft(String browserId);
+
+  /// Opens the vault for one connection with [pin] or [ticket]. [remember]
+  /// (seconds; -1 until the access expires; 0 none) asks for a ticket.
+  Future<LinkUnlockResult> unlock(String browserId, String browserName,
+      {String? pin, Uint8List? ticket, int remember = 0});
+
+  /// Records (and notifies) one use of the vault while locked.
+  void accessed(String browserId, String browserName, String what);
+}
+
+sealed class LinkUnlockResult {
+  const LinkUnlockResult();
+}
+
+class LinkUnlocked extends LinkUnlockResult {
+  const LinkUnlocked(this.source, {this.ticket, this.ticketExpires, this.accessExpires});
+
+  /// Reads the vault for this connection only; wiped when it ends.
+  final LinkDataSource source;
+  final Uint8List? ticket;
+  final int? ticketExpires;
+  final int? accessExpires;
+}
+
+class LinkUnlockRefused extends LinkUnlockResult {
+  const LinkUnlockRefused(this.code, {this.left, this.waitMs, this.fatal = false});
+
+  /// wrong_pin, try_later, bad_ticket, bad_request (retry) or pin_locked,
+  /// expired, not_enabled ([fatal]: the connection closes).
+  final String code;
+  final int? left;
+  final int? waitMs;
+  final bool fatal;
+}
 
 /// A browser that completed the handshake and was approved.
 class LinkConnection {
@@ -18,7 +65,10 @@ class LinkConnection {
   final String browserId;
   final String name;
   final DateTime since;
-  const LinkConnection(this.sessionId, this.browserId, this.name, this.since);
+
+  /// Connected with its PIN while the vault was locked.
+  final bool locked;
+  const LinkConnection(this.sessionId, this.browserId, this.name, this.since, {this.locked = false});
 }
 
 /// A verified browser waiting for the user to allow it on the phone.
@@ -57,7 +107,10 @@ class LinkConnectedEvent extends LinkEvent {
   /// Whether it connected without asking (paired browser, "Ask before
   /// connecting" off).
   final bool automatic;
-  const LinkConnectedEvent(this.name, {this.sessionId, this.automatic = false});
+
+  /// Connected with its PIN while the vault was locked.
+  final bool locked;
+  const LinkConnectedEvent(this.name, {this.sessionId, this.automatic = false, this.locked = false});
 }
 
 class LinkDisconnectedEvent extends LinkEvent {
@@ -143,6 +196,25 @@ class LinkServer {
     }
   }
 
+  /// Keeps the CPU awake for [ms] while a browser is connected (0 releases),
+  /// so its socket keeps working with the screen off. Replaceable in tests.
+  Future<void> Function(int ms) awake = _platformAwake;
+  static Future<void> _platformAwake(int ms) async {
+    try {
+      await _channel.invokeMethod<void>('awake', {'ms': ms});
+    } catch (_) {}
+  }
+
+  /// "Use while locked" (null: the server stops when the vault locks).
+  LinkLockedAccess? lockedAccess;
+
+  /// A locked-mode connection is closed (and its key wiped) after this long
+  /// without a request.
+  Duration lockedIdle = const Duration(minutes: 5);
+
+  /// How long the phone waits for the PIN.
+  Duration pinTimeout = const Duration(minutes: 3);
+
   Duration approvalTimeout = const Duration(seconds: 60);
   Duration handshakeTimeout = const Duration(seconds: 15);
   int maxSessions = 4;
@@ -221,7 +293,7 @@ class LinkServer {
       _http = server;
       server.listen(_onRequest, onError: (_) {});
       _watch = Timer.periodic(const Duration(seconds: 2), (_) {
-        if (!(_source?.isAvailable ?? false)) stop();
+        if (!vaultOpen) unawaited(vaultLocked());
       });
       final addresses = address.isLoopback
           ? ['${address.address}:${server.port}']
@@ -260,7 +332,10 @@ class LinkServer {
   Future<void> _startMdns() async {
     final r = MdnsResponder(
       port: mdnsPortNumber,
-      labels: () async => {for (final k in await _probeTags(const Duration(seconds: 30))) k.label},
+      labels: () async => {
+        for (final k in await _probeTags(const Duration(seconds: 30)))
+          if (_mayAnswer(k.browser.id)) k.label,
+      },
       addresses: _ownAddresses,
     );
     if (!await r.start()) return;
@@ -270,6 +345,48 @@ class LinkServer {
     }
     _mdns = r;
     await multicastLock(true);
+  }
+
+  /// Whether the vault is unlocked (normal serving, no PIN).
+  bool get vaultOpen => _source?.isAvailable ?? false;
+
+  /// Whether the server goes on while the vault is locked: some browser has
+  /// "Use while locked".
+  bool get servesLocked => lockedAccess?.any ?? false;
+
+  /// Call when the vault locks (also checked every 2 s). Browsers connected
+  /// the normal way are told `{"type":"locked"}` and closed (the extension
+  /// then waits for the phone and reconnects by itself). The server keeps
+  /// listening only for browsers with "Use while locked"; otherwise it stops.
+  Future<void> vaultLocked() async {
+    if (_http == null || vaultOpen) return;
+    // Not the ones in locked mode (asking for the PIN, or opened with it).
+    final normal = _sessions
+        .where((s) => !s._lockedMode && (s._state == _State.approval || s._state == _State.ready))
+        .toList();
+    await Future.wait([for (final s in normal) s.closeLocked()]);
+    if (!servesLocked) {
+      await stop();
+    } else {
+      _trusted.clear();
+    }
+  }
+
+  /// Call after "Use while locked" changed (turned off, expired, wrong
+  /// PINs): closes locked-mode connections that lost it, and stops the
+  /// server if the vault is locked and nobody has it any more.
+  Future<void> lockedAccessChanged() async {
+    await Future.wait([
+      for (final s in _sessions.toList())
+        if (s._lockedSource != null && s.browser != null && !(lockedAccess?.allows(s.browser!.id) ?? false))
+          s._sendErrorAndClose('revoked'),
+    ]);
+    if (_http != null && !vaultOpen && !servesLocked) {
+      // Let a PIN check that caused this (e.g. the fifth wrong PIN) tell
+      // its browser why before everything closes.
+      await Future.wait([for (final s in _sessions.toList()) ?s._unlocking]);
+      if (_http != null && !vaultOpen && !servesLocked) await stop();
+    }
   }
 
   /// Closes every connection and stops listening. Safe to call any time
@@ -297,6 +414,7 @@ class LinkServer {
     _sessions.clear();
     connections.value = const [];
     info.value = null;
+    unawaited(awake(0));
     await server?.close(force: true);
   }
 
@@ -450,7 +568,7 @@ class LinkServer {
       final origin = req.headers.value('origin');
       if (req.method != 'GET' || !_originAllowed(origin)) return await _silent(req);
       final browser = await _browserForTag(query['k']);
-      if (browser == null || _http == null) return await _silent(req);
+      if (browser == null || _http == null || !_mayAnswer(browser.id)) return await _silent(req);
       final upgrade = WebSocketTransformer.isUpgradeRequest(req);
 
       if (req.uri.path == '/v1/probe' && !upgrade) {
@@ -503,20 +621,29 @@ class LinkServer {
     }
   }
 
+  /// While the vault is locked only browsers with "Use while locked" get an
+  /// answer; to the others the phone is as silent as when the link is off.
+  bool _mayAnswer(String browserId) => vaultOpen || (lockedAccess?.allows(browserId) ?? false);
+
   void _emit(LinkEvent e) {
     if (!_events.isClosed) _events.add(e);
   }
 
-  void _sessionReady(_Session s, {required bool automatic}) {
+  void _sessionReady(_Session s, {required bool automatic, bool locked = false}) {
     connections.value = [
       ...connections.value,
-      LinkConnection(s.id, s.browser!.id, s.browser!.name, DateTime.now()),
+      LinkConnection(s.id, s.browser!.id, s.browser!.name, DateTime.now(), locked: locked),
     ];
-    _emit(LinkConnectedEvent(s.browser!.name, sessionId: s.id, automatic: automatic));
+    _emit(LinkConnectedEvent(s.browser!.name, sessionId: s.id, automatic: automatic, locked: locked));
+    _keepAwake();
   }
+
+  /// A connected browser keeps the CPU awake (bounded; renewed by requests).
+  void _keepAwake() => unawaited(awake((lockedIdle + const Duration(minutes: 1)).inMilliseconds));
 
   void _sessionClosed(_Session s) {
     _sessions.remove(s);
+    if (!_sessions.any((x) => x.isReady)) unawaited(awake(0));
     if (connections.value.any((c) => c.sessionId == s.id)) {
       connections.value = connections.value.where((c) => c.sessionId != s.id).toList();
       _emit(LinkDisconnectedEvent(s.browser?.name ?? 'Browser'));
@@ -542,7 +669,7 @@ class LinkServer {
   }
 }
 
-enum _State { hello, confirm, approval, ready, closed }
+enum _State { hello, confirm, approval, pin, ready, closed }
 
 class _Session {
   _Session(this.server, this.id, this.ws, this.taggedId);
@@ -568,6 +695,20 @@ class _Session {
   bool _fileBusy = false;
   int _nextXfer = 1;
   LinkApprovalRequest? _pendingApproval;
+
+  /// Locked mode: the vault was locked when this browser connected, so it
+  /// is asked for its PIN (and then reads through [_lockedSource]).
+  bool _lockedMode = false;
+
+  /// Locked mode: the vault as this browser's PIN opened it (null otherwise).
+  LinkDataSource? _lockedSource;
+
+  /// Locked mode: the expected `bind` of the unlock message (section 9).
+  Uint8List? _unlockBind;
+  Timer? _idle;
+
+  /// Locked mode: document titles from the last list, for the access log.
+  final Map<String, String> _titles = {};
 
   bool get isReady => _state == _State.ready;
 
@@ -596,10 +737,25 @@ class _Session {
     close(1008);
   }
 
+  /// The vault locked under a normal connection: say so, then close.
+  Future<void> closeLocked() async {
+    if (_state == _State.ready) {
+      await sendMessage({'type': 'locked'});
+      await _sendChain;
+    }
+    close(1001);
+  }
+
   void close(int code) {
     if (_state == _State.closed) return;
     _state = _State.closed;
     _deadline?.cancel();
+    _idle?.cancel();
+    final src = _lockedSource;
+    _lockedSource = null;
+    if (src is LinkWipeable) (src as LinkWipeable).wipe();
+    _unlockBind = null;
+    _titles.clear();
     _pendingApproval?.deny();
     try {
       ws.close(code);
@@ -646,6 +802,11 @@ class _Session {
         await _onConfirm(_parseText(data));
       case _State.approval:
         throw const LinkProtocolException('protocol', 'message before approval');
+      case _State.pin:
+        if (data is! List<int> || data.length > 4096) {
+          throw const LinkProtocolException('protocol', 'expected binary frame');
+        }
+        await _onUnlock(await _cipher!.open(data));
       case _State.ready:
         if (data is! List<int> || data.length > 64 * 1024) {
           throw const LinkProtocolException('protocol', 'expected binary frame');
@@ -696,9 +857,26 @@ class _Session {
     final want = await confirmExt(_keys!, _transcript!);
     if (!constantTimeEquals(got, want)) throw const LinkProtocolException('bad_confirm');
     _cipher = FrameCipher(sendKey: _keys!.p2e, recvKey: _keys!.e2p);
+    final keys = _keys!, transcript = _transcript!;
     _keys = null;
     _transcript = null;
     _deadline?.cancel();
+    if (!server.vaultOpen) {
+      // Locked: only "Use while locked" browsers get here (the others get no
+      // answer at all); the PIN replaces "Ask before connecting".
+      final access = server.lockedAccess;
+      if (access == null || !access.allows(browser!.id)) {
+        await sendMessage({'type': 'error', 'code': 'locked'});
+        await _sendChain;
+        return close(1008);
+      }
+      _lockedMode = true;
+      _unlockBind = await unlockBinding(keys, transcript);
+      _state = _State.pin;
+      _deadline = Timer(server.pinTimeout, () => _sendErrorAndClose('timeout'));
+      await sendMessage({'type': 'pending', 'why': 'pin', 'left': access.attemptsLeft(browser!.id)});
+      return;
+    }
     _state = _State.approval;
     // "why" tells the extension what it is waiting for; future reasons
     // (e.g. unlocking the phone) can be added without a version bump.
@@ -739,6 +917,81 @@ class _Session {
 
   Future<void> _reply(Object? rid, Map<String, Object?> body) => sendMessage({...body, 'rid': rid});
 
+  Future<void> _sendErrorAndClose(String code) async {
+    if (_state == _State.closed) return;
+    server._emit(LinkRejectedEvent(code, browser?.name));
+    await sendMessage({'type': 'error', 'code': code});
+    await _sendChain;
+    close(1008);
+  }
+
+  /// The unlock being handled (see [LinkServer.lockedAccessChanged]).
+  Future<void>? _unlocking;
+
+  Future<void> _onUnlock(Map<String, Object?> m) {
+    final f = _handleUnlock(m);
+    _unlocking = f.catchError((_) {}).whenComplete(() => _unlocking = null);
+    return f;
+  }
+
+  /// `{"type":"unlock","bind":…,"pin":…,"remember":s}` or `{…,"ticket":…}`.
+  Future<void> _handleUnlock(Map<String, Object?> m) async {
+    if (m['type'] != 'unlock') throw const LinkProtocolException('protocol', 'expected unlock');
+    final bind = _unlockBind;
+    if (bind == null || !constantTimeEquals(b64uDecode(m['bind'], 32), bind)) {
+      throw const LinkProtocolException('protocol', 'unlock not bound to this session');
+    }
+    final access = server.lockedAccess;
+    final b = browser!;
+    if (access == null || !access.allows(b.id)) return _sendErrorAndClose('not_enabled');
+    final pin = m['pin'], ticketText = m['ticket'], remember = m['remember'];
+    final ticket = ticketText == null ? null : b64uDecode(ticketText, 32);
+    if ((pin == null) == (ticket == null) || (pin != null && pin is! String)) {
+      throw const LinkProtocolException('protocol', 'unlock needs a pin or a ticket');
+    }
+    final r = await access.unlock(b.id, b.name,
+        pin: pin as String?, ticket: ticket, remember: remember is int ? remember : 0);
+    if (_state != _State.pin) {
+      if (r is LinkUnlocked && r.source is LinkWipeable) (r.source as LinkWipeable).wipe();
+      return;
+    }
+    switch (r) {
+      case LinkUnlockRefused(fatal: true):
+        await _sendErrorAndClose(r.code);
+      case LinkUnlockRefused():
+        _deadline?.cancel();
+        _deadline = Timer(server.pinTimeout, () => _sendErrorAndClose('timeout'));
+        await sendMessage({'type': 'pinError', 'code': r.code, 'left': ?r.left, 'wait': ?r.waitMs});
+      case LinkUnlocked():
+        _deadline?.cancel();
+        _lockedSource = r.source;
+        _unlockBind = null;
+        _state = _State.ready;
+        _touchIdle();
+        unawaited(server.store.touch(b.id).catchError((_) {}));
+        await sendMessage({
+          'type': 'ready',
+          'phone': server.phoneName,
+          'v': linkProtocolVersion,
+          'features': ['files', 'locked'],
+          'locked': true,
+          if (r.ticket != null) 'ticket': b64uEncode(r.ticket!),
+          if (r.ticket != null) 'ticketExpires': r.ticketExpires,
+          'accessExpires': r.accessExpires,
+        });
+        server._sessionReady(this, automatic: true, locked: true);
+    }
+  }
+
+  /// Locked mode: close (and wipe the key) after [LinkServer.lockedIdle]
+  /// without a request.
+  void _touchIdle() {
+    if (_lockedSource == null) return;
+    _idle?.cancel();
+    _idle = Timer(server.lockedIdle, () => _sendErrorAndClose('idle'));
+    server._keepAwake();
+  }
+
   Future<void> _onRequest(Map<String, Object?> m) async {
     final rid = m['rid'];
     if (rid is! int) throw const LinkProtocolException('protocol', 'missing rid');
@@ -746,19 +999,32 @@ class _Session {
       await _reply(rid, {'type': 'error', 'code': 'rate_limited'});
       return;
     }
-    final source = server._source;
+    final locked = _lockedSource;
+    final source = locked ?? server._source;
+    if (locked != null) {
+      if (!(server.lockedAccess?.allows(browser!.id) ?? false)) return _sendErrorAndClose('revoked');
+      _touchIdle();
+    } else {
+      server._keepAwake();
+    }
     if (source == null || !source.isAvailable) {
       await _reply(rid, {'type': 'error', 'code': 'locked'});
-      unawaited(server.stop());
+      if (locked == null) unawaited(server.vaultLocked());
       return;
     }
     switch (m['type']) {
       case 'ping':
         await _reply(rid, {'type': 'pong'});
       case 'list':
+        final docs = await source.listDocs();
+        if (locked != null) {
+          _titles
+            ..clear()
+            ..addAll({for (final d in docs) d.id: d.title});
+        }
         await _reply(rid, {
           'type': 'list',
-          'docs': [for (final d in await source.listDocs()) d.toJson()],
+          'docs': [for (final d in docs) d.toJson()],
         });
       case 'get':
         final docId = m['id'], path = m['path'];
@@ -777,6 +1043,10 @@ class _Session {
         }
         await _reply(rid, {'type': 'value', 'label': v.label, 'value': v.value});
         server._emit(LinkValueSentEvent(browser!.name, v.label));
+        if (locked != null) {
+          final title = _titles[docId];
+          server.lockedAccess?.accessed(browser!.id, browser!.name, title == null ? v.label : '$title › ${v.label}');
+        }
       case 'getFile':
         await _onGetFile(rid, m, source);
       case 'bye':
@@ -819,7 +1089,10 @@ class _Session {
     unawaited(() async {
       try {
         final ok = await sendFile(rid: rid, type: 'file', name: f.name, kind: f.kind, mime: f.mime, bytes: f.bytes);
-        if (ok) server._emit(LinkValueSentEvent(browser!.name, f.name));
+        if (ok) {
+          server._emit(LinkValueSentEvent(browser!.name, f.name));
+          if (_lockedSource != null) server.lockedAccess?.accessed(browser!.id, browser!.name, f.name);
+        }
       } finally {
         _fileBusy = false;
       }
