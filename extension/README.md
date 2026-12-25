@@ -6,12 +6,13 @@ accounts, no analytics, no remote code. One codebase for Chrome (≥ 133) and
 Firefox (≥ 130); both need WebCrypto X25519.
 
 Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
+(Opening the pop-out window needs no permission.)
 No host permissions: discovery uses plain `fetch` to LAN addresses and to the
 phone's `.local` name, readable because the phone sends a CORS header to
 extension origins.
 
 The popup looks like the app: the Vauleto colours (light/dark with the
-system), the Outfit font (bundled in `fonts/`, SIL Open Font License 1.1, see
+system, scrollbars included), the Outfit font (bundled in `fonts/`, SIL Open Font License 1.1, see
 `fonts/OFL.txt`; nothing is loaded from the web), 20 px cards, pill buttons
 and Lucide icons (ISC licence).
 
@@ -60,6 +61,18 @@ else it stays silent. Details and the networks where this can fail are in
 phone?* in the popup and type the address shown on the phone under *Browser
 link › Having trouble?*.
 
+**More room: the pop-out window.** The *Open in window* button (↗, in the popup header) opens the
+same UI in its own window (420 × 640 to start, resize at will). It uses the
+space: a wide list, field names and file names never cut short, fields in
+columns and scans as tiles with thumbnails (*Preview* fetches a photo; the
+thumbnail is dropped on disconnect). There is only ever one such window:
+opening it again focuses it, and while it is open the toolbar popup just
+brings it to the front, so only one page at a time is connected to the phone.
+*Open as window* in the ⋯ menu (off by default) makes the toolbar button open
+the window directly. A value pushed from the phone while the window is in the
+background is copied as soon as you click the window (the clipboard only takes
+writes from a focused page).
+
 The address is remembered; the popup reconnects by itself when you open it
 (usually in well under a second). The phone shows "<browser> connected" with
 *Disconnect*; for browsers on shared computers turn on *Ask before
@@ -74,8 +87,9 @@ by itself as soon as you unlock it again.
 Per browser, on the phone: *Browser link › (the browser) › Use while locked*.
 You read a warning, choose a PIN for that browser (6+ digits, or letters too),
 pick how long it stays on (1 day, 7 days, 30 days or Never) and confirm with
-your fingerprint. From then on, when Vauleto is locked, the popup shows a PIN
-pad; with the right PIN it works as usual. *Remember on this browser* (until
+your fingerprint. From then on, when Vauleto is locked, the popup asks for
+the PIN (type it on your keyboard, Enter unlocks; the eye shows what you
+typed); with the right PIN it works as usual. *Remember on this browser* (until
 you close the browser, 1 day, 7 days, or until access ends) skips the PIN
 next time: the phone issues a random ticket, never the PIN. Each use while
 locked shows a notification on the phone and is listed under *Access while
@@ -107,7 +121,8 @@ flutter test test/link_escrow_test.dart test/link_locked_e2e_test.dart  # "Use w
                                                    # (fake Keystore) + test/locked_e2e.mjs vs the real server
 VAULETO_CHROME_E2E=1 flutter test test/link_e2e_test.dart          # + real popup in headless Chrome: finds the phone
                                                    # by discovery and pairs with nothing typed
-node test/chrome_check.mjs                         # popup loads in Chrome, QR decodes
+node test/chrome_check.mjs                         # popup loads in Chrome, look and scrollbars, pop-out
+                                                   # window (one only, popup defers), QR decodes
 npx --yes web-ext lint --source-dir . --ignore-files "test/**" "dist/**" build.sh "*.md"
 node test/make_icons.mjs                           # regenerate icons/
 VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: phone's mDNS responder (in a
@@ -117,7 +132,10 @@ VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: pho
 ## Files
 
 - `manifest.json` – Manifest V3 for Chrome and Firefox.
-- `popup.html`, `popup.css`, `popup.js` – the UI.
+- `popup.html`, `popup.css`, `popup.js` – the UI (popup, and the pop-out
+  window as `popup.html?window`).
+- `background.js` – opens/focuses the pop-out window and applies *Open as
+  window*; holds no keys, values or connection.
 - `src/protocol.js` – pairing, handshake and encrypted framing (see
   `PROTOCOL.md`). Shared with the Node tests.
 - `src/qr.js` – self-written QR encoder (byte mode, level M, versions 1–20).
@@ -131,15 +149,18 @@ VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: pho
   permission is needed; file bytes are never stored by the extension and the
   link is revoked after 60 s or when the popup closes. There is no "Open in a
   tab": the blob dies with the popup, so download and open the file instead.
+  In the pop-out window, photos you preview or fetch show as thumbnails
+  (blob: URLs in memory, revoked on disconnect or when the window closes).
 - The extension stores only the pairing (its key pair, the pairing secret,
   the browser name), the phone's last few addresses and, if you chose to be
   remembered for "Use while locked", a phone-issued ticket (in
   `storage.session`, or in `storage.local` encrypted under a non-extractable
   key in IndexedDB). Never the PIN. Someone who copies the browser profile
   can use a remembered ticket until it expires; the phone shows every use. Field values are kept in
-  memory only while the popup is open.
+  memory only while the popup is open. The pop-out window's id is kept in
+  `storage.session` (memory only), and *Open as window* in `storage.local`.
 - Clipboard auto-clear after 30 s is best effort: it runs only while the popup
-  stays open and focused (the popup closes when you click into a page, and the
+  (or window) stays open and focused (the popup closes when you click into a page, and the
   extension has no permission to read the clipboard to check what is there).
   Clipboard history tools may keep copies.
 - See `PROTOCOL.md` for security properties and limits.

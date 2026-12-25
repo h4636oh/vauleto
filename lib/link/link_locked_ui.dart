@@ -1,10 +1,11 @@
-// Browser link › a paired browser › "Use while locked": the setup sheet
-// (warning, PIN, expiry) and the access log. The escrow itself is
-// lib/link/link_escrow.dart.
+// Browser link › a paired browser › "Use while locked": the step-by-step
+// setup page (what it allows, PIN, expiry), the row subtitles and the access
+// log. The escrow itself is lib/link/link_escrow.dart.
 import 'package:flutter/material.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../widgets/settings_tiles.dart';
 import 'link_escrow.dart';
 
 /// What the user chose in [showUseWhileLockedSetup].
@@ -23,29 +24,29 @@ const lockedLifetimes = <(String, Duration?)>[
   ('Never', null),
 ];
 
-/// Asks for a PIN (twice) and an expiry. Returns null when cancelled.
+/// Three steps on a full page: what it allows, a PIN (typed twice), and when
+/// it turns off. Returns null when cancelled.
 Future<LockedSetupChoice?> showUseWhileLockedSetup(BuildContext context, {required String browserName}) =>
-    showModalBottomSheet<LockedSetupChoice>(
-      context: context,
-      isScrollControlled: true,
-      showDragHandle: true,
-      builder: (ctx) => Padding(
-        padding: EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(ctx).bottom),
-        child: _SetupSheet(browserName: browserName),
-      ),
-    );
+    Navigator.of(context).push<LockedSetupChoice>(MaterialPageRoute(
+      fullscreenDialog: true,
+      builder: (_) => _SetupPage(browserName: browserName),
+    ));
 
-class _SetupSheet extends StatefulWidget {
-  const _SetupSheet({required this.browserName});
+class _SetupPage extends StatefulWidget {
+  const _SetupPage({required this.browserName});
   final String browserName;
 
   @override
-  State<_SetupSheet> createState() => _SetupSheetState();
+  State<_SetupPage> createState() => _SetupPageState();
 }
 
-class _SetupSheetState extends State<_SetupSheet> {
+class _SetupPageState extends State<_SetupPage> {
+  static const _titles = ['Before you turn it on', 'Choose a PIN', 'Turn off by itself after'];
+
   final _pin = TextEditingController();
   final _confirm = TextEditingController();
+  final _pinFocus = FocusNode();
+  int _step = 0;
   bool _letters = false;
   bool _show = false;
   int _lifetime = 1; // 7 days
@@ -55,20 +56,139 @@ class _SetupSheetState extends State<_SetupSheet> {
   void dispose() {
     _pin.dispose();
     _confirm.dispose();
+    _pinFocus.dispose();
     super.dispose();
   }
 
-  void _submit() {
-    final pin = _pin.text;
-    final problem = linkPinProblem(pin);
-    if (problem != null) return setState(() => _error = problem);
-    if (_confirm.text != pin) return setState(() => _error = 'The two PINs differ');
-    Navigator.pop(context, LockedSetupChoice(pin, lockedLifetimes[_lifetime].$2));
+  void _next() {
+    switch (_step) {
+      case 0:
+        setState(() => _step = 1);
+        _pinFocus.requestFocus();
+      case 1:
+        final pin = _pin.text;
+        final problem = linkPinProblem(pin);
+        if (problem != null) return setState(() => _error = problem);
+        if (_confirm.text != pin) return setState(() => _error = 'The two PINs differ');
+        FocusScope.of(context).unfocus();
+        setState(() {
+          _error = null;
+          _step = 2;
+        });
+      default:
+        Navigator.pop(context, LockedSetupChoice(_pin.text, lockedLifetimes[_lifetime].$2));
+    }
+  }
+
+  void _back() {
+    if (_step == 0) return Navigator.pop(context);
+    setState(() {
+      _error = null;
+      _step--;
+    });
   }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final last = _step == _titles.length - 1;
+    return PopScope(
+      canPop: _step == 0,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) _back();
+      },
+      child: Scaffold(
+        appBar: AppBar(
+          leading: IconButton(
+            tooltip: 'Cancel',
+            icon: const Icon(LucideIcons.x),
+            onPressed: () => Navigator.pop(context),
+          ),
+          title: const Text('Use while locked'),
+        ),
+        body: ListView(
+          padding: const EdgeInsets.only(bottom: 24),
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 0),
+              child: Text(
+                'Step ${_step + 1} of ${_titles.length}',
+                style: theme.textTheme.labelLarge?.copyWith(color: cs.primary),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 4, 24, 4),
+              child: Text(_titles[_step], style: theme.textTheme.headlineSmall),
+            ),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 8, 24, 8),
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(4),
+                child: LinearProgressIndicator(value: (_step + 1) / _titles.length, minHeight: 4),
+              ),
+            ),
+            ...switch (_step) {
+              0 => _allows(),
+              1 => _pinStep(theme),
+              _ => _expiryStep(),
+            },
+            if (_error != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+                child: Text(_error!, style: theme.textTheme.bodyMedium?.copyWith(color: cs.error)),
+              ),
+          ],
+        ),
+        bottomNavigationBar: SafeArea(
+          minimum: EdgeInsets.fromLTRB(16, 8, 16, 16 + MediaQuery.viewInsetsOf(context).bottom),
+          child: Row(
+            children: [
+              TextButton(onPressed: _back, child: Text(_step == 0 ? 'Cancel' : 'Back')),
+              const Spacer(),
+              FilledButton.icon(
+                onPressed: _next,
+                icon: Icon(last ? LucideIcons.fingerprint : LucideIcons.arrowRight),
+                label: Text(last ? 'Turn on' : 'Next'),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  List<Widget> _allows() => [
+        SettingsTile(
+          icon: LucideIcons.lockKeyholeOpen,
+          title: '${widget.browserName} can copy while Vauleto is locked',
+          subtitle: 'Documents and scans',
+        ),
+        const SettingsTile(
+          icon: LucideIcons.keyRound,
+          title: 'Only after typing a PIN',
+          subtitle: 'You type it in the extension',
+        ),
+        const SettingsTile(
+          icon: LucideIcons.triangleAlert,
+          title: 'Anyone with that computer and the PIN can too',
+          subtitle: 'While it is on the same Wi-Fi as this phone',
+        ),
+        const SettingsTile(
+          icon: LucideIcons.bell,
+          title: 'Your phone shows a notification each time',
+        ),
+        const SettingsTile(
+          icon: LucideIcons.shieldOff,
+          title: '5 wrong PINs turn this off',
+        ),
+        const SettingsTile(
+          icon: LucideIcons.x,
+          title: 'Closing Vauleto from Recents stops it',
+        ),
+      ];
+
+  List<Widget> _pinStep(ThemeData theme) {
     final cs = theme.colorScheme;
     final pin = _pin.text;
     final strength = pin.isEmpty ? null : linkPinStrength(pin);
@@ -80,41 +200,21 @@ class _SetupSheetState extends State<_SetupSheet> {
       _ => ('Strong.', cs.primary),
     };
     final keyboard = _letters ? TextInputType.visiblePassword : TextInputType.number;
-    return SafeArea(
-      child: SingleChildScrollView(
-        padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+    return [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('Use while locked', style: theme.textTheme.titleLarge),
-            const SizedBox(height: 12),
-            Card(
-              elevation: 0,
-              color: cs.errorContainer,
-              child: Padding(
-                padding: const EdgeInsets.all(14),
-                child: Row(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Icon(LucideIcons.triangleAlert, color: cs.onErrorContainer, size: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Text(
-                        '${widget.browserName} will be able to copy your documents and scans while Vauleto is '
-                        'locked, after typing this PIN in the extension. So can anyone who has that computer and '
-                        'the PIN while it is on the same Wi-Fi as this phone. Your phone shows a notification '
-                        'each time. 5 wrong PINs turn this off. Closing Vauleto from Recents stops it.',
-                        style: theme.textTheme.bodyMedium?.copyWith(color: cs.onErrorContainer),
-                      ),
-                    ),
-                  ],
-                ),
-              ),
+            Text(
+              'You type this PIN in the extension. It is only for ${widget.browserName}.',
+              style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
             ),
             const SizedBox(height: 16),
             TextField(
               key: const Key('locked-pin'),
               controller: _pin,
+              focusNode: _pinFocus,
               obscureText: !_show,
               keyboardType: keyboard,
               autocorrect: false,
@@ -122,8 +222,7 @@ class _SetupSheetState extends State<_SetupSheet> {
               maxLength: 64,
               autofocus: true,
               decoration: InputDecoration(
-                labelText: 'New PIN for this browser',
-                border: const OutlineInputBorder(),
+                labelText: 'PIN',
                 counterText: '',
                 suffixIcon: IconButton(
                   tooltip: _show ? 'Hide' : 'Show',
@@ -145,6 +244,7 @@ class _SetupSheetState extends State<_SetupSheet> {
                 label: Text(_letters ? 'Digits only' : 'Use letters too'),
               ),
             ),
+            const SizedBox(height: 4),
             TextField(
               key: const Key('locked-pin-confirm'),
               controller: _confirm,
@@ -153,98 +253,78 @@ class _SetupSheetState extends State<_SetupSheet> {
               autocorrect: false,
               enableSuggestions: false,
               maxLength: 64,
-              decoration: const InputDecoration(
-                labelText: 'Same PIN again',
-                border: OutlineInputBorder(),
-                counterText: '',
-              ),
+              decoration: const InputDecoration(labelText: 'Same PIN again', counterText: ''),
               onChanged: (_) => setState(() => _error = null),
-              onSubmitted: (_) => _submit(),
-            ),
-            const SizedBox(height: 16),
-            Text('Turns off by itself after', style: theme.textTheme.titleSmall),
-            const SizedBox(height: 8),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<int>(
-                segments: [
-                  for (var i = 0; i < lockedLifetimes.length; i++)
-                    ButtonSegment(value: i, label: Text(lockedLifetimes[i].$1)),
-                ],
-                selected: {_lifetime},
-                showSelectedIcon: false,
-                onSelectionChanged: (s) => setState(() => _lifetime = s.first),
-              ),
-            ),
-            if (lockedLifetimes[_lifetime].$2 == null)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
-                child: Text('Stays on until you turn it off here.',
-                    style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
-              ),
-            if (_error != null)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: Text(_error!, style: theme.textTheme.bodyMedium?.copyWith(color: cs.error)),
-              ),
-            const SizedBox(height: 16),
-            SizedBox(
-              width: double.infinity,
-              child: FilledButton.icon(
-                onPressed: _submit,
-                icon: const Icon(LucideIcons.fingerprint),
-                label: const Text('Turn on'),
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text(
-              'You confirm with your fingerprint or phone PIN. The PIN is never stored: it opens a copy of the '
-              'vault key that only this phone\'s secure hardware can use.',
-              style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+              onSubmitted: (_) => _next(),
             ),
           ],
         ),
       ),
-    );
+    ];
   }
+
+  List<Widget> _expiryStep() => [
+        for (var i = 0; i < lockedLifetimes.length; i++)
+          SettingsTile(
+            icon: lockedLifetimes[i].$2 == null ? LucideIcons.infinity : LucideIcons.timer,
+            title: lockedLifetimes[i].$1,
+            subtitle: lockedLifetimes[i].$2 == null ? 'Stays on until you turn it off here.' : null,
+            trailing: i == _lifetime ? const Icon(LucideIcons.check) : null,
+            onTap: () => setState(() => _lifetime = i),
+          ),
+        const SettingsFooter(
+          'You confirm with your fingerprint or phone PIN. The PIN is never stored: it opens a copy of the vault '
+          'key that only this phone\'s secure hardware can use.',
+        ),
+      ];
 }
 
-/// "On · until 1 Jan · 1 remembered" for the browser's tile.
+/// "On until 3 Jan, 14:00" for the browser's "Use while locked" row.
 String lockedSubtitle(LinkEscrowInfo? i) {
-  if (i == null) return 'Off · copy only while Vauleto is unlocked';
-  final exp = i.expiresAt;
-  final until = exp == null
-      ? 'never expires'
-      : 'until ${DateFormat.MMMd().add_Hm().format(DateTime.fromMillisecondsSinceEpoch(exp))}';
-  final parts = ['On with a PIN', until];
-  if (i.remembered > 0) parts.add('remembered on the browser');
+  if (i == null) return 'Off. Copy only while Vauleto is unlocked';
+  final parts = [lockedUntil(i)];
   if (i.failures > 0) parts.add('${linkEscrowMaxFailures - i.failures} tries left');
   return parts.join(' · ');
 }
 
-/// The last uses while locked (newest first).
+/// "On until 3 Jan, 14:00" or "On, never expires".
+String lockedUntil(LinkEscrowInfo i) {
+  final exp = i.expiresAt;
+  if (exp == null) return 'On, never expires';
+  return 'On until ${DateFormat.MMMd().add_Hm().format(DateTime.fromMillisecondsSinceEpoch(exp))}';
+}
+
+/// "Expires 3 Jan" (or "never expires") for the paired browser's list row.
+String lockedShort(LinkEscrowInfo i) {
+  final exp = i.expiresAt;
+  if (exp == null) return 'Use while locked on';
+  return 'Use while locked until ${DateFormat.MMMd().format(DateTime.fromMillisecondsSinceEpoch(exp))}';
+}
+
+/// The last uses while locked (newest first), as settings rows.
 class LockedAccessLog extends StatelessWidget {
-  const LockedAccessLog({super.key, required this.entries});
+  const LockedAccessLog({super.key, required this.entries, this.showBrowser = true});
   final List<LinkAccessEntry> entries;
+
+  /// Off on a browser's own page, where the name is the page title.
+  final bool showBrowser;
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
     final fmt = DateFormat.MMMd().add_Hm();
     if (entries.isEmpty) {
-      return Padding(
-        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-        child: Text('Nothing yet.', style: theme.textTheme.bodyMedium),
-      );
+      return const SettingsTile(icon: LucideIcons.history, title: 'Nothing yet', enabled: false);
     }
     return Column(
       children: [
         for (final e in entries)
-          ListTile(
-            dense: true,
-            leading: const Icon(LucideIcons.history, size: 18),
-            title: Text(e.what),
-            subtitle: Text('${e.browser} · ${fmt.format(DateTime.fromMillisecondsSinceEpoch(e.at))}'),
+          SettingsTile(
+            icon: LucideIcons.history,
+            title: e.what,
+            subtitle: [
+              if (showBrowser) e.browser,
+              fmt.format(DateTime.fromMillisecondsSinceEpoch(e.at)),
+            ].join(' · '),
           ),
       ],
     );

@@ -1,12 +1,17 @@
 // Vauleto Link popup. State lives in this page only; the connection ends when
 // the popup closes. Only pairing data and the phone's last addresses are stored.
 // Looks and words follow the Vauleto app (colours, Outfit, pills, Lucide icons).
+// The same page also runs in its own window ("popup.html?window", opened by
+// background.js): then it uses the room it has, and the toolbar popup defers
+// to it, so only one page at a time holds a connection to the phone.
 import {
   LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, pairingQrText,
 } from './src/protocol.js';
 import { encodeQr, qrPath } from './src/qr.js';
 
 const ext = globalThis.browser ?? globalThis.chrome;
+const windowMode = new URLSearchParams(location.search).has('window');
+document.documentElement.classList.toggle('window', windowMode);
 const storage = ext?.storage?.local;
 const CLEAR_AFTER_MS = 30000;
 
@@ -25,7 +30,9 @@ let query = '';
 const expanded = new Set();
 let keepAlive = null;
 let closingOnPurpose = false;
-let rememberChoice = 'none'; // what the user picked on the PIN pad (see REMEMBER)
+let rememberChoice = 'none'; // what the user picked on the PIN screen (see REMEMBER)
+let openAsWindow = false; // toolbar button opens the window instead of the popup
+let pendingCopy = null; // {label, value} pushed while the window had no focus
 
 // ------------------------------------------------------------ helpers ----
 
@@ -203,10 +210,29 @@ async function copySecret(value) {
   return ok;
 }
 
+// The window can be in the background when the phone pushes a value, and the
+// clipboard only takes writes from a focused page: the value then waits (in
+// memory, until disconnect) and is copied as soon as the window gets focus.
+window.addEventListener('focus', async () => {
+  if (!pendingCopy) return;
+  const { label, value } = pendingCopy;
+  pendingCopy = null;
+  const ok = await copySecret(value);
+  toast(ok ? `${label || 'Value'} from phone copied · clears in 30 s` : 'Could not copy the value from your phone');
+});
+
 // -------------------------------------------------------------- scans ----
 // File bytes live only in memory (and in short-lived blob: URLs).
 
 const blobUrls = new Set();
+// Window only: thumbnails of photos fetched while connected ("<doc>/<file>" ->
+// blob: URL), dropped on disconnect.
+const thumbs = new Map();
+
+function dropThumbs() {
+  for (const url of thumbs.values()) URL.revokeObjectURL(url);
+  thumbs.clear();
+}
 
 function formatSize(n) {
   if (n < 1024) return `${n} B`;
@@ -265,6 +291,13 @@ const FILE_ERRORS = {
   unsupported: () => 'Update Vauleto on the phone to get scans',
 };
 
+function setThumb(row, url) {
+  const box = row.querySelector('.file-thumb');
+  if (!box) return;
+  box.replaceChildren(h('img', { src: url, alt: '' }));
+  row.querySelector('.file-action[data-action=preview]')?.remove();
+}
+
 async function fetchAndAct(doc, f, action, row) {
   if (!session || row.dataset.busy) return;
   row.dataset.busy = '1';
@@ -274,7 +307,12 @@ async function fetchAndAct(doc, f, action, row) {
     const file = await session.getFile(doc.id, f.id, ({ received, size }) => {
       meta.textContent = `Receiving ${size ? Math.floor((received / size) * 100) : 100}%`;
     });
-    await fileAction(file, action);
+    const key = `${doc.id}/${f.id}`;
+    if (windowMode && file.kind === 'image' && !thumbs.has(key)) {
+      thumbs.set(key, URL.createObjectURL(new Blob([file.bytes], { type: file.mime })));
+      setThumb(row, thumbs.get(key));
+    }
+    if (action !== 'preview') await fileAction(file, action);
   } catch (e) {
     toast((FILE_ERRORS[e.code] || (() => 'Could not get the scan'))(e));
   } finally {
@@ -288,6 +326,10 @@ const ICONS = {
   image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
   pdf: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
   x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  popout: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  appWindow: '<rect x="2" y="4" width="20" height="16" rx="2"/><path d="M10 4v4"/><path d="M2 8h20"/><path d="M6 4v4"/>',
+  eye: '<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49"/><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242"/><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143"/><path d="m2 2 20 20"/>',
   more: '<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
@@ -299,7 +341,6 @@ const ICONS = {
   logOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
   trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
   lock: '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
-  delete: '<path d="M10 5a2 2 0 0 0-1.344.519l-6.328 5.74a1 1 0 0 0 0 1.481l6.328 5.741A2 2 0 0 0 10 19h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2z"/><path d="m12 9 6 6"/><path d="m18 9-6 6"/>',
 };
 const svgParser = new DOMParser();
 
@@ -323,17 +364,18 @@ function fileMeta(f) {
 
 function fileRow(doc, f) {
   const row = h('li', { class: 'file' });
+  const thumb = windowMode ? thumbs.get(`${doc.id}/${f.id}`) : null;
   const actions = f.kind === 'image'
-    ? [['Copy', 'copy'], ['Download', 'download']]
+    ? [...(windowMode && !thumb ? [['Preview', 'preview']] : []), ['Copy', 'copy'], ['Download', 'download']]
     : [['Download', 'download']];
   row.append(
-    fileIcon(f.kind),
+    windowMode ? h('span', { class: 'file-thumb' }, thumb ? h('img', { src: thumb, alt: '' }) : fileIcon(f.kind)) : fileIcon(f.kind),
     h('span', { class: 'file-text' }, h('span', { class: 'file-name', title: f.name }, f.name),
       h('span', { class: 'file-meta' }, fileMeta(f))),
-    ...actions.map(([label, action]) => h('button', {
-      class: 'file-action', type: 'button', title: `${label} ${f.name}`,
+    h('span', { class: 'file-actions' }, actions.map(([label, action]) => h('button', {
+      class: 'file-action', type: 'button', title: `${label} ${f.name}`, 'data-action': action,
       onclick: () => fetchAndAct(doc, f, action, row),
-    }, label)));
+    }, label))));
   return row;
 }
 
@@ -376,11 +418,27 @@ function onPushFile(file) {
 
 menuButton.append(icon('more'));
 
+/** items: [label, onClick, class, icon, checked?]; with checked it is a switch. */
 function setMenu(items) {
-  menuEl.replaceChildren(...items.map(([label, fn, cls, ic]) =>
-    h('button', { type: 'button', role: 'menuitem', class: cls, onclick: (e) => { e.stopPropagation(); fn(e); } },
-      ic ? icon(ic) : null, h('span', {}, label))));
+  menuEl.replaceChildren(...items.map(([label, fn, cls, ic, checked]) =>
+    h('button', {
+      type: 'button', role: checked === undefined ? 'menuitem' : 'menuitemcheckbox', class: cls,
+      'aria-checked': checked === undefined ? undefined : String(checked),
+      onclick: (e) => { e.stopPropagation(); fn(e); },
+    }, ic ? icon(ic) : null, h('span', {}, label), checked === undefined ? null : h('span', { class: 'switch', 'aria-hidden': 'true' }))));
   menuButton.hidden = items.length === 0;
+}
+
+/** "Open as window": the toolbar button opens the window directly (background.js). */
+function windowSetting() {
+  return ['Open as window', async (e) => {
+    openAsWindow = !openAsWindow;
+    e.currentTarget.setAttribute('aria-checked', String(openAsWindow));
+    await save({ openAsWindow });
+    // background.js applies it too (and again at browser start); this makes it immediate.
+    await ext?.action?.setPopup({ popup: openAsWindow ? '' : 'popup.html' }).catch(() => {});
+    toast(openAsWindow ? 'The toolbar button now opens a window' : 'The toolbar button now opens the popup');
+  }, '', 'appWindow', openAsWindow];
 }
 
 function closeMenu() {
@@ -400,6 +458,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
 function standardMenu() {
   const items = [];
   if (session) items.push(['Disconnect', () => { closeMenu(); disconnect(); showOffline(); }, '', 'logOut']);
+  items.push(windowSetting());
   let armed = false;
   items.push(['Unpair this browser', (e) => {
     if (!armed) {
@@ -428,7 +487,7 @@ async function unpair() {
 
 function showWelcome() {
   setStatus('');
-  setMenu([]);
+  setMenu([windowSetting()]);
   const btn = h('button', { class: 'primary wide', type: 'button', onclick: startPairing }, 'Pair with phone');
   show(h('div', { class: 'card stack' },
     h('div', { class: 'hero' }, h('img', { src: 'icons/icon.svg', alt: '' })),
@@ -567,7 +626,8 @@ function showPhoneLocked() {
 }
 
 /**
- * PIN pad for "Use while locked". Resolves {pin, remember} or null (cancel).
+ * PIN screen for "Use while locked": a plain password field (the PIN may hold
+ * letters too; you type it on your own keyboard), Enter unlocks. Resolves {pin, remember} or null (cancel).
  * [info]: {code?: 'wrong_pin'|'try_later'|'bad_ticket'|…, left?, wait?}.
  */
 function askPin(info = {}) {
@@ -582,9 +642,21 @@ function askPin(info = {}) {
       resolve(v);
     };
     const input = h('input', {
-      type: 'password', class: 'pin-input', 'aria-label': 'PIN', autocomplete: 'off', spellcheck: 'false',
-      inputmode: 'numeric', maxlength: '64', placeholder: 'PIN',
+      type: 'password', class: 'pin-input', name: 'pin', 'aria-label': 'PIN', placeholder: 'PIN', maxlength: '64',
+      autocomplete: 'off', autocapitalize: 'off', autocorrect: 'off', spellcheck: 'false', inputmode: 'text',
+      enterkeyhint: 'go', autofocus: true,
     });
+    const reveal = h('button', {
+      type: 'button', class: 'icon-button reveal', 'aria-label': 'Show PIN', title: 'Show PIN', 'aria-pressed': 'false',
+      onclick: () => {
+        const showing = input.type === 'text';
+        input.type = showing ? 'password' : 'text';
+        reveal.setAttribute('aria-pressed', String(!showing));
+        reveal.title = showing ? 'Show PIN' : 'Hide PIN';
+        reveal.replaceChildren(icon(showing ? 'eye' : 'eyeOff'));
+        input.focus();
+      },
+    }, icon('eye'));
     const left = typeof info.left === 'number' ? info.left : null;
     const msgs = {
       wrong_pin: `Wrong PIN.${left !== null ? ` ${left} ${left === 1 ? 'try' : 'tries'} left.` : ''}`,
@@ -608,18 +680,8 @@ function askPin(info = {}) {
     };
     const timer = setInterval(tick, 250);
     tick();
-    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del'].map((k) => k === ''
-      ? h('span', {})
-      : h('button', {
-        type: 'button', class: 'key', 'aria-label': k === 'del' ? 'Delete' : k,
-        onclick: () => {
-          input.value = k === 'del' ? input.value.slice(0, -1) : (input.value + k).slice(0, 64);
-          input.focus();
-        },
-      }, k === 'del' ? icon('delete') : k));
     const form = h('form', { class: 'pin-form' },
-      input, err,
-      h('div', { class: 'keypad' }, keys),
+      h('div', { class: 'pin-field' }, input, reveal), err,
       h('label', { class: 'remember-row' }, h('span', { class: 'muted small' }, 'Remember on this browser'), select),
       go,
       h('button', { class: 'link center-link', type: 'button', onclick: () => finish(null) }, 'Cancel'));
@@ -807,6 +869,8 @@ function disconnect() {
   docs = [];
   expanded.clear();
   pushed = null;
+  pendingCopy = null;
+  dropThumbs();
   renderIncoming();
 }
 
@@ -821,6 +885,11 @@ function stopKeepAlive() {
 
 async function onPush({ label, value }) {
   const ok = await copySecret(value);
+  if (!ok && windowMode && !document.hasFocus()) {
+    pendingCopy = { label, value };
+    toast(`${label || 'Value'} from phone: click this window to copy it`);
+    return;
+  }
   toast(ok ? `${label || 'Value'} from phone copied` : 'Could not copy the value from your phone');
 }
 
@@ -919,6 +988,82 @@ function showDocs() {
   search.focus();
 }
 
+// ------------------------------------------------------------- window ----
+// "Open in window" asks background.js to open (or focus) the one Vauleto
+// window. This page then lets go of the phone: a real popup closes; the page
+// opened as a tab (tests, or by hand) says where Vauleto is now.
+
+const popoutButton = document.getElementById('popout-button');
+const canPopOut = !windowMode && typeof ext?.runtime?.sendMessage === 'function' && Boolean(ext?.windows);
+
+async function askWindow(onlyIfOpen) {
+  try {
+    const r = await ext.runtime.sendMessage({ type: 'vauleto-window', onlyIfOpen });
+    return typeof r?.id === 'number' ? r.id : null;
+  } catch {
+    return null;
+  }
+}
+
+/** True in the toolbar popup (no tab), false in a window or tab. */
+async function inToolbarPopup() {
+  try {
+    return !(await ext.tabs?.getCurrent?.());
+  } catch {
+    return false;
+  }
+}
+
+async function handOverToWindow() {
+  stopSearch();
+  disconnect();
+  if (await inToolbarPopup()) {
+    window.close();
+    return;
+  }
+  setStatus('Open in its own window');
+  setMenu([windowSetting()]);
+  const again = h('button', { class: 'primary wide', type: 'button', onclick: () => askWindow(false) },
+    icon('popout', 'sm'), 'Show the window');
+  show(h('div', { class: 'card stack center', id: 'in-window' },
+    h('div', { class: 'hero' }, h('img', { src: 'icons/icon.svg', alt: '' })),
+    h('h1', {}, 'Vauleto is open in its own window'),
+    h('p', { class: 'muted' }, 'Use it there. Close the window to use Vauleto here again.'),
+    again));
+}
+
+async function popOut() {
+  // Let go of the phone first, so the window's connection never overlaps ours.
+  stopSearch();
+  disconnect();
+  popoutButton.disabled = true;
+  const id = await askWindow(false);
+  popoutButton.disabled = false;
+  if (id === null) {
+    toast('Could not open a window');
+    showStart();
+    return;
+  }
+  await handOverToWindow();
+}
+
+/** At start: if the Vauleto window is open, focus it instead of connecting here too. */
+async function deferToWindow() {
+  if (!canPopOut) return false;
+  let windowId = null;
+  try { windowId = (await sessionStore?.get('windowId'))?.windowId; } catch { /* no window known */ }
+  if (typeof windowId !== 'number') return false; // fast path: no window, no wait for background.js
+  if ((await askWindow(true)) === null) return false;
+  await handOverToWindow();
+  return true;
+}
+
+if (canPopOut) {
+  popoutButton.append(icon('popout'));
+  popoutButton.hidden = false;
+  popoutButton.addEventListener('click', popOut);
+}
+
 // --------------------------------------------------------------- start ----
 
 async function main() {
@@ -929,11 +1074,17 @@ async function main() {
   const saved = await load();
   pairing = saved.pairing || null;
   if (storage) {
-    const r = (await storage.get('rememberChoice')).rememberChoice;
-    if (r in REMEMBER) rememberChoice = r;
+    const r = await storage.get(['rememberChoice', 'openAsWindow']);
+    if (r.rememberChoice in REMEMBER) rememberChoice = r.rememberChoice;
+    openAsWindow = r.openAsWindow === true;
   }
   known = Array.isArray(saved.addresses) ? saved.addresses.filter((a) => typeof a === 'string').slice(0, 4)
     : saved.lastAddress ? [saved.lastAddress] : [];
+  if (await deferToWindow()) return;
+  showStart();
+}
+
+function showStart() {
   if (!pairing) showWelcome();
   else if (pairing.state !== 'paired') showPairing();
   else showSearching();
@@ -944,5 +1095,6 @@ window.addEventListener('pagehide', () => {
   disconnect();
   for (const url of blobUrls) URL.revokeObjectURL(url);
   blobUrls.clear();
+  dropThumbs();
 });
 main();

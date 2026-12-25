@@ -336,7 +336,8 @@ and stops when the user switches the link off.
   names, types and sizes); values and scans travel only when the user clicks
   them (or pushes one from the phone). File bytes are never stored by the
   extension: they live in memory and in blob: URLs that are revoked after 60 s
-  or when the popup closes. Gets are rate
+  or when the popup (or its window) closes; photo thumbnails in the pop-out
+  window are blob: URLs revoked on disconnect. Gets are rate
   limited. The phone shows a "Connected to <name>" pill and a snackbar for
   every value sent.
 
@@ -394,7 +395,9 @@ capabilities are announced in `features` and new reasons to wait in `why`.
   is up to the user. Copied images sit in the clipboard like text values.
 - Values copied in the browser sit in the system clipboard (and any clipboard
   history/manager). The popup clears it after 30 s only while it stays open
-  and focused; the popup closes as soon as you click into a page.
+  and focused; the popup closes as soon as you click into a page. The pop-out
+  window stays open, but clicking into a page takes its focus, so the same
+  applies there.
 - `storage.local` is not encrypted at rest; anyone with access to the browser
   profile gets the pairing (see "User in the loop": turn on "Ask before
   connecting" for browsers on shared computers).
@@ -446,7 +449,7 @@ the phone sends
 {"type":"pending","why":"pin","left":5}
 ```
 
-`left` is how many wrong PINs remain. The extension shows a PIN pad and sends,
+`left` is how many wrong PINs remain. The extension shows a PIN field (typed on the keyboard) and sends,
 encrypted like every frame,
 
 ```
@@ -487,7 +490,7 @@ the last 50 events on the Browser link screen (encrypted storage).
 
 ### Remembering the PIN on the browser (tickets)
 
-The PIN pad has "Remember on this browser": Don't remember (default), Until I
+The PIN screen has "Remember on this browser": Don't remember (default), Until I
 close the browser, 1 day, 7 days, Until access ends on the phone. For any but
 the first, `remember` asks the phone for a **ticket**: 32 random bytes `R`,
 valid for the chosen time (86400 s for "until I close the browser"; `-1`
@@ -554,6 +557,6 @@ switching it on).
 | **LAN sniffing** / active man in the middle | sizes and timing; that a PIN attempt happened | read or replay the PIN or ticket (encrypted, bound to the handshake), connect, or guess PINs without a paired browser's keys |
 | The **PIN only** | nothing | connect: also needs a paired browser's long-term key and pairing secret |
 
-The PIN pad trusts the phone it talks to; someone who photographed the
+The PIN screen trusts the phone it talks to; someone who photographed the
 pairing QR (section 6, "QR leak") could pose as the phone and ask for the PIN,
 but the PIN is useless to them without that browser's private key.

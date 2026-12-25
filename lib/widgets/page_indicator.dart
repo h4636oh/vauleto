@@ -45,39 +45,44 @@ class PageIndicator extends StatelessWidget {
           child: Container(
             height: 22,
             padding: EdgeInsets.symmetric(horizontal: dots ? 7 : 9),
-            alignment: Alignment.center,
-            constraints: const BoxConstraints(minWidth: 0),
             decoration: BoxDecoration(
               color: bg,
               borderRadius: BorderRadius.circular(11),
             ),
-            child: dots
-                ? Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      for (var i = 0; i < count; i++)
-                        AnimatedContainer(
-                          duration: VauletoMotion.fast,
-                          margin: const EdgeInsets.symmetric(horizontal: 2.5),
-                          width: i == page ? 14 : 5,
-                          height: 5,
-                          decoration: BoxDecoration(
-                            color: i == page ? fg : fg.withValues(alpha: 0.45),
-                            borderRadius: BorderRadius.circular(2.5),
+            // No Container alignment: with one, the pill would stretch to the
+            // full width it is offered. widthFactor 1 keeps it to its content.
+            child: Center(
+              widthFactor: 1,
+              child: dots
+                  ? Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        for (var i = 0; i < count; i++)
+                          AnimatedContainer(
+                            duration: VauletoMotion.fast,
+                            margin: const EdgeInsets.symmetric(horizontal: 2.5),
+                            width: i == page ? 14 : 5,
+                            height: 5,
+                            decoration: BoxDecoration(
+                              color: i == page
+                                  ? fg
+                                  : fg.withValues(alpha: 0.45),
+                              borderRadius: BorderRadius.circular(2.5),
+                            ),
                           ),
-                        ),
-                    ],
-                  )
-                : Text(
-                    '${page + 1} / $count',
-                    style: TextStyle(
-                      color: fg,
-                      fontSize: 12,
-                      height: 1,
-                      fontWeight: FontWeight.w600,
-                      fontFeatures: const [FontFeature.tabularFigures()],
+                      ],
+                    )
+                  : Text(
+                      '${page + 1} / $count',
+                      style: TextStyle(
+                        color: fg,
+                        fontSize: 12,
+                        height: 1,
+                        fontWeight: FontWeight.w600,
+                        fontFeatures: const [FontFeature.tabularFigures()],
+                      ),
                     ),
-                  ),
+            ),
           ),
         ),
       ),

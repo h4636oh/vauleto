@@ -1,6 +1,8 @@
 // Loads the unpacked extension into headless Chrome over CDP
 // (Extensions.loadUnpacked; branded Chrome ignores --load-extension), opens
-// popup.html as a tab and checks for console errors. It then clicks
+// popup.html as a tab and checks for console errors, the look (incl. the
+// themed scrollbars) and the pop-out window (opens once, is reused, the tab
+// defers to it, "Open as window" switches the toolbar button). It then clicks
 // "Pair with phone", screenshots the page and decodes the QR with zbarimg.
 // Discovery probes are pointed at a test candidate list (window.vauletoTestDiscovery,
 // with the mDNS and subnet lanes off) so pairing never scans the real network.
@@ -10,7 +12,9 @@
 //       a running LinkServer on 127.0.0.1:<port>, with the same stdio line
 //       protocol as e2e.mjs (PAIR / PAIRS_DONE->GO / WAITPUSH->PUSHED). Nothing
 //       is typed: the popup finds the phone among decoy candidates by itself,
-//       and after a reload reconnects through its remembered address.
+//       and after a reload reconnects through its remembered address. The PIN
+//       is typed on the keyboard (no on-screen keypad), and at the end the
+//       whole thing moves to the pop-out window: connect, copy, scans.
 //       test/link_e2e_test.dart runs this when VAULETO_CHROME_E2E=1.
 //
 // Env: CHROME=/path/to/chrome (default google-chrome-stable);
@@ -100,12 +104,9 @@ async function main() {
   assert(/^[a-p]{32}$/.test(id), `Chrome loaded the unpacked extension (id ${id})`);
 
   step = 'open popup';
+  extId = id;
   const { targetId } = await send('Target.createTarget', { url: `chrome-extension://${id}/popup.html` });
-  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
-  const s = (method, params) => send(method, params, sessionId);
-  await s('Runtime.enable');
-  await s('Log.enable');
-  await s('Page.enable');
+  const { s, evaluate, waitFor } = await attach(targetId);
   await s('Page.reload'); // capture console output from the start
   await sleep(1500);
   globalThis.snap = async (name) => {
@@ -117,14 +118,6 @@ async function main() {
       writeFileSync(join(shotsDir, `${name}-${scheme}.png`), Buffer.from(shot.data, 'base64'));
     }
     await s('Emulation.setEmulatedMedia', { features: [] });
-  };
-  const evaluate = async (expr) => (await s('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result.value;
-  const waitFor = async (expr, ms = 10000) => {
-    for (let t = 0; t < ms; t += 100) {
-      if (await evaluate(expr)) return true;
-      await sleep(100);
-    }
-    throw new Error(`timed out waiting for ${expr}`);
   };
 
   assert((await evaluate('document.querySelector("main").innerText')).includes('Copy from your phone'), 'popup shows the welcome view');
@@ -142,6 +135,55 @@ async function main() {
   const fontReqs = logs.filter((l) => /fonts\.(googleapis|gstatic)/.test(l));
   assert(fontReqs.length === 0, 'no remote font requests');
   await snap('1-welcome');
+
+  step = 'scrollbars';
+  const bars = await evaluate(`(() => { const rules = []; const walk = (list) => { for (const r of list) { rules.push(r); if (r.cssRules) walk(r.cssRules); } };
+    for (const sh of document.styleSheets) walk(sh.cssRules);
+    const thumb = rules.find(r => r.selectorText && r.selectorText.includes('::-webkit-scrollbar-thumb') && !r.selectorText.includes(':hover'));
+    const track = rules.find(r => r.selectorText && r.selectorText.includes('::-webkit-scrollbar-track'));
+    const ff = rules.find(r => r.style && r.style.getPropertyValue('scrollbar-color'));
+    const ffBlock = ff && ff.parentRule && ff.parentRule.conditionText;
+    return { radius: thumb && thumb.style.borderRadius, bg: thumb && thumb.style.backgroundColor, track: track && track.style.backgroundColor,
+      ffColor: ff && ff.style.getPropertyValue('scrollbar-color'), ffWidth: ff && ff.style.getPropertyValue('scrollbar-width'), ffBlock,
+      mainColor: getComputedStyle(document.querySelector('main')).scrollbarColor }; })()`);
+  assert(bars.radius === '999px' && /var\(--outline\)/.test(bars.bg) && bars.track === 'transparent',
+    `Chrome scrollbar: rounded thumb in the outline colour on a transparent track (${JSON.stringify(bars)})`);
+  assert(/var\(--outline\) transparent/.test(bars.ffColor) && bars.ffWidth === 'thin' && /not selector\(::-webkit-scrollbar\)/.test(bars.ffBlock) &&
+    bars.mainColor === 'auto', 'Firefox scrollbar: thin, outline colour, only where ::-webkit-scrollbar is unknown (Chrome keeps the rounded one)');
+
+  step = 'pop-out window';
+  assert(await evaluate('!document.getElementById("popout-button").hidden && document.getElementById("popout-button").getAttribute("aria-label") === "Open in window"'),
+    '"Open in window" button in the popup header');
+  const win = await popOut(evaluate);
+  assert(await win.evaluate('document.documentElement.classList.contains("window") && document.body.getBoundingClientRect().width > 380 && document.getElementById("popout-button").hidden'),
+    `window page fills its window (${await win.evaluate('innerWidth + "x" + innerHeight')}), no pop-out button there`);
+  assert((await win.evaluate('document.querySelector("main").innerText')).includes('Copy from your phone'), 'window shows the same UI');
+  assert(await evaluate('!!document.getElementById("in-window")'), 'the page that popped out lets go and points to the window');
+  await evaluate('[...document.querySelectorAll("#in-window button")].find(b => b.textContent.includes("Show the window")).click()');
+  await sleep(500);
+  assert(await popupWindowCount(evaluate) === 1 && (await evaluate('chrome.storage.session.get("windowId").then(r => r.windowId)')) === win.windowId,
+    'opening again focuses the same window (one window only)');
+  await reloadIn(s);
+  await waitFor('!!document.getElementById("in-window")');
+  ok('popup opened while the window is open defers to it');
+  await win.snap('w1-welcome');
+
+  step = 'open as window setting';
+  await evaluate('document.getElementById("menu-button").click()');
+  const toggle = '[...document.querySelectorAll("#menu [role=menuitemcheckbox]")].find(b => b.textContent.includes("Open as window"))';
+  assert(await evaluate(`${toggle}.getAttribute("aria-checked") === "false"`), '"Open as window" in the menu, off by default');
+  await evaluate(`${toggle}.click()`);
+  await waitFor('chrome.storage.local.get("openAsWindow").then(r => r.openAsWindow === true)');
+  await waitFor('chrome.action.getPopup({}).then(p => p === "")');
+  ok('"Open as window" on: toolbar button has no popup (background.js opens the window)');
+  await evaluate(`${toggle}.click()`);
+  await waitFor('chrome.action.getPopup({}).then(p => p.endsWith("/popup.html"))');
+  ok('"Open as window" off: toolbar button opens the popup again');
+
+  await closeWindow(evaluate, win);
+  await reloadIn(s);
+  await waitFor('document.querySelector("main").innerText.includes("Copy from your phone")');
+  ok('window closed: the popup works on its own again');
 
   step = 'pair';
   // Decoys: refused, refused, unroutable (times out), then the phone if any.
@@ -167,8 +209,8 @@ async function main() {
     'pairing view searches by itself and asks for no address');
   assert(await evaluate('!document.querySelector("details.help").open'), 'manual address is tucked away under "Can’t find your phone?"');
 
-  globalThis.reloadPopup = async () => { await s('Page.reload'); await sleep(500); };
-  if (port !== null) await drive(evaluate, waitFor, qrText);
+  globalThis.reloadPopup = () => reloadIn(s);
+  if (port !== null) await drive(evaluate, waitFor, qrText, s);
 
   await sleep(300);
   if (problems.length) throw new Error(`console problems:\n${problems.join('\n')}`);
@@ -176,7 +218,7 @@ async function main() {
   console.log('CHROME PASS');
 }
 
-async function drive(evaluate, waitFor, qrText) {
+async function drive(evaluate, waitFor, qrText, s) {
   step = 'discover from popup';
   await sleep(2500); // a few probe rounds while the phone does not know us yet
   assert((await evaluate('document.getElementById("status").innerText')) === 'Not paired yet' &&
@@ -305,22 +347,34 @@ async function drive(evaluate, waitFor, qrText) {
   assert((await ask(`ENABLE ${extPub} 493817`)) === 'ENABLED', 'Use while locked on for this browser');
   assert((await ask('LOCK')) === 'LOCKED 1', 'vault locked, server keeps serving this browser');
   await waitFor('!!document.querySelector(".pin-input")', 15000);
-  ok('popup shows the PIN pad when the phone is locked');
-  await snap('7-pin-pad');
-  const typePin = (pin) => evaluate(`(() => { for (const c of ${JSON.stringify(pin)}) [...document.querySelectorAll('.keypad .key')]
-    .find(b => b.textContent === c).click(); })()`);
-  await typePin('111112');
-  assert(await evaluate('document.querySelector(".pin-input").value') === '111112', 'keypad types into the PIN field');
-  await evaluate('document.querySelector(".pin-form button[type=submit]").click()');
+  ok('popup asks for the PIN when the phone is locked');
+  await snap('7-pin');
+  const pinInfo = await evaluate(`(() => { const i = document.querySelector('.pin-input'); return { type: i.type, focused: document.activeElement === i,
+    ac: i.getAttribute('autocomplete'), im: i.getAttribute('inputmode'), sc: i.getAttribute('spellcheck'),
+    keys: document.querySelectorAll('.keypad, .key').length, remember: !!document.querySelector('select.remember') }; })()`);
+  assert(pinInfo.type === 'password' && pinInfo.focused && pinInfo.ac === 'off' && pinInfo.im === 'text' && pinInfo.sc === 'false' &&
+    pinInfo.keys === 0 && pinInfo.remember, `PIN is a focused password field, no on-screen keypad, remember choice kept (${JSON.stringify(pinInfo)})`);
+  await s('Input.insertText', { text: '111112' });
+  assert(await evaluate('document.querySelector(".pin-input").value') === '111112', 'typing on the keyboard fills the PIN field');
+  await evaluate('document.querySelector(".pin-field .reveal").click()');
+  assert(await evaluate('document.querySelector(".pin-input").type === "text" && document.querySelector(".reveal").getAttribute("aria-pressed") === "true" && document.activeElement === document.querySelector(".pin-input")'),
+    'show toggle reveals the PIN and keeps the focus');
+  await evaluate('document.querySelector(".pin-field .reveal").click()');
+  assert(await evaluate('document.querySelector(".pin-input").type === "password"'), 'and hides it again');
+  await pressEnter(s);
   await waitFor('!!document.querySelector(".pin-form .error:not([hidden])")', 15000);
+  ok('Enter submits the PIN');
   const wrong = await evaluate('document.querySelector(".pin-form .error").textContent');
   assert(wrong === 'Wrong PIN. 4 tries left.', `wrong PIN shown: "${wrong}"`);
   assert(await evaluate('document.querySelector(".pin-form button[type=submit]").disabled'), 'Unlock waits out the delay');
   await snap('8-wrong-pin');
-  await evaluate('document.querySelector(".pin-input").value = "493817"');
+  assert(await evaluate('document.activeElement === document.querySelector(".pin-input") && document.querySelector(".pin-input").value === ""'),
+    'after a wrong PIN the field is empty and focused again');
+  await s('Input.insertText', { text: '493817' });
   await evaluate('document.querySelector("select.remember").value = "day"');
   await waitFor('!document.querySelector(".pin-form button[type=submit]").disabled', 10000);
-  await evaluate('document.querySelector(".pin-form button[type=submit]").click()');
+  await evaluate('document.querySelector(".pin-input").focus()');
+  await pressEnter(s);
   await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
   assert((await evaluate('document.getElementById("status").innerText')).includes('is locked'), 'connected while the phone is locked');
   const t = await evaluate('chrome.storage.local.get("ticket").then(r => r.ticket)');
@@ -332,12 +386,135 @@ async function drive(evaluate, waitFor, qrText) {
   await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
   ok('reopened popup used the remembered ticket: no PIN asked');
 
+  step = 'pop-out window, connected';
+  await evaluate('document.getElementById("toast").hidden = true');
+  const win = await popOut(evaluate);
+  assert(await evaluate('!!document.getElementById("in-window") && !document.querySelector("ul.docs")'),
+    'popup hands the connection over: it shows "open in its own window", no documents');
+  await win.waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  assert((await win.evaluate('document.getElementById("status").innerText')).includes('is locked'),
+    'window connected by itself (remembered ticket, phone still locked)');
+  await win.evaluate(`(() => { const s = document.querySelector('input[type=search]'); s.value = 'asha'; s.dispatchEvent(new Event('input')); })()`);
+  await win.evaluate('document.querySelector(".field").click()');
+  await win.waitFor('!document.getElementById("toast").hidden');
+  const wToast = await win.evaluate('document.getElementById("toast").textContent');
+  assert(wToast.startsWith('Copied Number'), `copy from the window: "${wToast}"`);
+  const clip = await win.evaluate('navigator.clipboard.readText().catch(e => "unreadable: " + e.message)');
+  assert(clip === 'P1234567', 'the window put the value on the clipboard');
+  await win.evaluate('navigator.clipboard.writeText("")');
+  const wl = await win.evaluate('[...document.querySelectorAll(".field .label")].map(e => getComputedStyle(e).whiteSpace)');
+  assert(wl.every((w) => w === 'normal'), 'field labels wrap in the window (nothing cut short)');
+
+  const dl2 = join(profile, 'downloads-window');
+  mkdirSync(dl2, { recursive: true });
+  await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl2, eventsEnabled: true });
+  await win.evaluate(`[...[...document.querySelectorAll('li.file')].find(r => r.textContent.includes('Passport scan.pdf'))
+    .querySelectorAll('button')].find(b => b.textContent === 'Download').click()`);
+  const f2 = join(dl2, 'Passport scan.pdf');
+  for (let t = 0; t < 15000 && !(existsSync(f2) && statSync(f2).size === 136); t += 100) await sleep(100);
+  assert(existsSync(f2) && statSync(f2).size === 136, 'scan downloaded from the window (blob: link)');
+
+  await win.evaluate(`[...[...document.querySelectorAll('li.file')].find(r => r.textContent.includes('Passport 1.jpg'))
+    .querySelectorAll('button')].find(b => b.textContent === 'Preview').click()`);
+  await win.waitFor('[...document.querySelectorAll("li.file .file-thumb img")].some(i => i.complete && i.naturalWidth === 64)', 15000);
+  ok('photo preview shown as a thumbnail in the window');
+  await evaluate(`chrome.windows.update(${win.windowId}, { width: 900, height: 720 })`);
+  await win.waitFor('innerWidth >= 800');
+  const grid = await win.evaluate(`({ files: getComputedStyle(document.querySelector('ul.files')).display, fields: getComputedStyle(document.querySelector('ul.fields')).display,
+    main: document.querySelector('ul.docs').getBoundingClientRect().width })`);
+  assert(grid.files === 'grid' && grid.fields === 'grid' && grid.main > 700, `wide window: scans as tiles, fields in columns, wide list (${JSON.stringify(grid)})`);
+  await win.snap('w2-docs-wide', 900, 720);
+
+  await evaluate('[...document.querySelectorAll("#in-window button")].find(b => b.textContent.includes("Show the window")).click()');
+  await sleep(500);
+  assert(await popupWindowCount(evaluate) === 1, 'still one window after asking again');
+  await reloadPopup();
+  await waitFor('!!document.getElementById("in-window")');
+  assert(await win.evaluate('!!document.querySelector("ul.docs li.doc")') && await evaluate('!document.querySelector("ul.docs")'),
+    'reopened popup defers; the window keeps the only connection');
+  await closeWindow(evaluate, win);
+  await reloadPopup();
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  ok('window closed: the popup connects on its own again');
+
   const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
   assert(!leaked.includes('P1234567') && !leaked.includes('424242') && !leaked.includes('493817') && leaked.length < 2000,
     'no values, file bytes or PIN in extension storage');
 }
 
-const timer = setTimeout(() => { console.log(`CHROME FAIL timeout at step ${step}`); cleanup(1); }, 150000);
+let extId = null;
+
+/** Attaches to a target: CDP session helpers bound to it. */
+async function attach(targetId) {
+  const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true });
+  const s = (method, params) => send(method, params, sessionId);
+  await s('Runtime.enable');
+  await s('Log.enable');
+  await s('Page.enable');
+  // Headless pages have no OS focus; the clipboard only takes writes from a focused page.
+  await s('Emulation.setFocusEmulationEnabled', { enabled: true });
+  const evaluate = async (expr) => (await s('Runtime.evaluate', { expression: expr, awaitPromise: true, returnByValue: true })).result.value;
+  const waitFor = async (expr, ms = 10000) => {
+    for (let t = 0; t < ms; t += 100) {
+      if (await evaluate(expr)) return true;
+      await sleep(100);
+    }
+    throw new Error(`timed out waiting for ${expr}`);
+  };
+  return { s, evaluate, waitFor, targetId };
+}
+
+async function reloadIn(s) { await s('Page.reload'); await sleep(500); }
+
+async function pressEnter(s) {
+  const key = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+  await s('Input.dispatchKeyEvent', { type: 'keyDown', ...key, text: '\r' });
+  await s('Input.dispatchKeyEvent', { type: 'keyUp', ...key });
+}
+
+const popupWindowCount = (evaluate) => evaluate('chrome.windows.getAll({ windowTypes: ["popup"] }).then(w => w.length)');
+
+/** Clicks "Open in window" and attaches to the window's page. */
+async function popOut(evaluate) {
+  const before = new Set((await send('Target.getTargets')).targetInfos.map((t) => t.targetId));
+  await evaluate('document.getElementById("popout-button").click()');
+  let info = null;
+  for (let t = 0; t < 10000 && !info; t += 100) {
+    info = (await send('Target.getTargets')).targetInfos
+      .find((t) => !before.has(t.targetId) && t.type === 'page' && t.url === `chrome-extension://${extId}/popup.html?window`);
+    if (!info) await sleep(100);
+  }
+  if (!info) throw new Error('no window page opened');
+  const w = await attach(info.targetId);
+  await w.waitFor('document.readyState === "complete" && !!document.querySelector("main").childElementCount');
+  const windowId = await w.evaluate('chrome.windows.getCurrent().then(w => w.type === "popup" ? w.id : -1)');
+  assert(windowId > 0 && await popupWindowCount(evaluate) === 1, `"Open in window" opened one popup-type window (id ${windowId})`);
+  assert((await evaluate('chrome.storage.session.get("windowId").then(r => r.windowId)')) === windowId, 'its id is kept (memory only) for reuse');
+  w.windowId = windowId;
+  w.snap = async (name, width = 420, height = 640) => {
+    if (!shotsDir) return;
+    for (const scheme of ['light', 'dark']) {
+      await w.s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
+      await sleep(150);
+      const shot = await w.s('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width, height, scale: 1 } });
+      writeFileSync(join(shotsDir, `${name}-${scheme}.png`), Buffer.from(shot.data, 'base64'));
+    }
+    await w.s('Emulation.setEmulatedMedia', { features: [] });
+  };
+  return w;
+}
+
+async function closeWindow(evaluate, win) {
+  await evaluate(`chrome.windows.remove(${win.windowId})`);
+  for (let t = 0; t < 5000; t += 100) {
+    if (await evaluate('chrome.storage.session.get("windowId").then(r => r.windowId === undefined)')) break;
+    await sleep(100);
+  }
+  assert(await popupWindowCount(evaluate) === 0 && await evaluate('chrome.storage.session.get("windowId").then(r => r.windowId === undefined)'),
+    'window closed and forgotten');
+}
+
+const timer = setTimeout(() => { console.log(`CHROME FAIL timeout at step ${step}`); cleanup(1); }, 200000);
 function cleanup(code) {
   clearTimeout(timer);
   try { chrome.kill('SIGKILL'); } catch { /* ignore */ }

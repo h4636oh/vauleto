@@ -99,6 +99,16 @@ button, input { font: inherit; color: inherit; }
 }
 .menu button:hover { background: var(--field); }
 .menu button.danger { color: var(--error); }
+.menu .switch {
+  margin-left: auto; flex: none; width: 34px; height: 20px; border-radius: 999px; position: relative;
+  background: var(--field); border: 2px solid var(--outline); transition: background .15s, border-color .15s;
+}
+.menu .switch::after {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 10px; height: 10px; border-radius: 50%;
+  background: var(--outline); transition: transform .15s, background .15s;
+}
+.menu [aria-checked=true] .switch { background: var(--primary); border-color: var(--primary); }
+.menu [aria-checked=true] .switch::after { transform: translateX(14px); background: var(--on-primary); }
 
 /* ---- layout */
 main { flex: 1; overflow-y: auto; padding: 4px 16px 16px; }
@@ -132,7 +142,7 @@ p { margin: 0 0 10px; }
 .row > input { flex: 1; min-width: 0; }
 .row > .primary { padding: 0 16px; }
 
-input[type=text], input[type=search] {
+input[type=text]:not(.pin-input), input[type=search] {
   width: 100%; min-height: 44px; padding: 10px 14px; border-radius: 16px; border: 2px solid transparent;
   background: var(--field); outline: none;
 }
@@ -222,6 +232,7 @@ li.file:hover { background: var(--card-high); }
 }
 .file-action:hover { background: var(--primary-container); border-color: transparent; color: var(--on-primary-container); }
 li.file[data-busy] .file-action { opacity: .5; pointer-events: none; }
+.file-actions { display: flex; gap: 6px; flex: none; }
 .incoming { margin: 0 16px 10px; background: var(--primary-container); color: var(--on-primary-container); border-radius: 20px; padding: 10px 8px 10px 14px; }
 .incoming .file-meta, .incoming .file-icon { color: inherit; opacity: .85; }
 .incoming .icon-button { color: inherit; width: 34px; height: 34px; }
@@ -234,28 +245,67 @@ li.file[data-busy] .file-action { opacity: .5; pointer-events: none; }
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 
-/* ---- phone locked: "Use while locked" PIN pad */
+/* ---- phone locked: "Use while locked" PIN field */
 .locked-badge {
   width: 52px; height: 52px; border-radius: 50%; display: grid; place-items: center; margin: 6px auto 8px;
   background: var(--primary-container); color: var(--on-primary-container);
 }
 .locked-badge .icon { width: 24px; height: 24px; }
 .pin-form { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.pin-field { position: relative; }
 .pin-input {
-  width: 100%; min-height: 48px; padding: 10px 14px; border-radius: 16px; border: 2px solid transparent;
-  background: var(--field); outline: none; text-align: center; font-size: 22px; letter-spacing: .3em;
+  width: 100%; min-height: 52px; padding: 10px 52px; border-radius: 16px; border: 2px solid transparent;
+  background: var(--field); outline: none; text-align: center; font-size: 20px; letter-spacing: .2em;
 }
+.pin-input::placeholder { letter-spacing: normal; font-size: 15px; }
+.pin-field .reveal { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); }
+.pin-field .reveal[aria-pressed=true] { color: var(--primary); }
 .pin-form .error { margin: 0; }
-.keypad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
-.keypad .key {
-  min-height: 44px; border-radius: 999px; border: 0; cursor: pointer; font-size: 18px; font-weight: 500;
-  background: var(--card-high); color: var(--text); display: grid; place-items: center;
-}
-.keypad .key:hover { background: var(--field); }
-.keypad .key .icon { width: 20px; height: 20px; }
 .remember-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; }
 select.remember {
   min-height: 36px; border-radius: 12px; border: 0; padding: 0 8px; background: var(--field); color: var(--text);
   font: inherit; font-size: 13px; max-width: 190px;
 }
 .center-link { align-self: center; padding: 4px 8px; }
+
+/* ---- scrollbars: thin, rounded, in the theme's outline colours (light/dark
+   follow the variables). Chrome draws ::-webkit-scrollbar (rounded thumb) as
+   long as the standard properties are not set, so those go to Firefox only. */
+::-webkit-scrollbar { width: 10px; height: 10px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background-color: transparent; }
+::-webkit-scrollbar-thumb {
+  background-color: var(--outline); background-clip: padding-box; border: 3px solid transparent; border-radius: 999px;
+}
+::-webkit-scrollbar-thumb:hover, ::-webkit-scrollbar-thumb:active { background-color: var(--muted); }
+@supports not selector(::-webkit-scrollbar) {
+  * { scrollbar-width: thin; scrollbar-color: var(--outline) transparent; }
+}
+
+/* ---- own window (popup.html?window): fill it, use the room */
+html.window body { width: auto; height: 100vh; min-height: 0; max-height: none; }
+html.window main { min-height: 0; padding: 4px max(16px, calc((100% - 880px) / 2)) 24px; }
+html.window .bar { padding-left: max(16px, calc((100% - 880px) / 2)); padding-right: max(10px, calc((100% - 880px) / 2 - 6px)); }
+html.window .incoming { margin-inline: max(16px, calc((100% - 880px) / 2)); }
+html.window main > .card, html.window main > details, html.window main > .note { max-width: 560px; margin-inline: auto; }
+html.window .toast { left: 50%; right: auto; transform: translateX(-50%); width: min(560px, calc(100% - 24px)); }
+/* nothing cut short: titles, labels and file names wrap */
+html.window .doc-title, html.window .doc-meta, html.window .field .label, html.window .file-name, html.window .file-meta {
+  white-space: normal; overflow-wrap: anywhere;
+}
+html.window .quick { max-width: 280px; }
+.file-thumb {
+  flex: none; width: 48px; height: 48px; border-radius: 10px; background: var(--card-high); overflow: hidden;
+  display: grid; place-items: center;
+}
+.file-thumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+@media (min-width: 600px) {
+  html.window ul.fields { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); column-gap: 4px; }
+  /* scans as a grid of tiles with thumbnails */
+  html.window ul.files { display: grid; grid-template-columns: repeat(auto-fill, minmax(176px, 1fr)); gap: 8px; }
+  html.window li.file { flex-direction: column; align-items: stretch; background: var(--card-high); padding: 8px; }
+  html.window li.file:hover { background: var(--field); }
+  html.window li.file .file-thumb { width: 100%; height: auto; aspect-ratio: 4 / 3; background: var(--field); }
+  html.window li.file .file-thumb .icon { width: 32px; height: 32px; }
+  html.window li.file .file-actions { flex-wrap: wrap; }
+  html.window ul.files .file-meta.pending { grid-column: 1 / -1; }
+}

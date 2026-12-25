@@ -24,4 +24,20 @@ void main() {
     expect(find.text('3 / 12'), findsOneWidget);
     expect(tester.widget<Text>(find.text('3 / 12')).style?.color, Colors.white);
   });
+
+  testWidgets('only as wide as its dots, even when stretched', (tester) async {
+    await tester.pumpWidget(
+      const MaterialApp(
+        home: Scaffold(
+          body: Stack(
+            children: [
+              Positioned(left: 0, right: 0, bottom: 0, child: PageIndicator(count: 3, current: 0)),
+            ],
+          ),
+        ),
+      ),
+    );
+    final pill = find.descendant(of: find.byType(PageIndicator), matching: find.byType(Container)).first;
+    expect(tester.getSize(pill).width, lessThan(80));
+  });
 }

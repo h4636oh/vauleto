@@ -435,7 +435,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
         body: Column(
           children: [
             Expanded(
-              flex: 3,
+              flex: _imageFlex(context),
               child: _imageMode ? _pages(theme, cs) : _lineList(cs),
             ),
             _picksPanel(theme, cs),
@@ -443,6 +443,15 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
         ),
       ),
     );
+  }
+
+  /// The page's share of the height, out of 10. Editing gets most of the
+  /// room; picking (tapping the page) gets a bigger page; with the keyboard
+  /// up the page shrinks to a strip.
+  int _imageFlex(BuildContext context) {
+    if (MediaQuery.viewInsetsOf(context).bottom > 0) return 2;
+    if (_target != null) return 6;
+    return 4;
   }
 
   Widget _pages(ThemeData theme, ColorScheme cs) {
@@ -662,7 +671,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
       );
     }
     return Expanded(
-      flex: 2,
+      flex: 10 - _imageFlex(context),
       child: Container(
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
