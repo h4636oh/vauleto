@@ -18,7 +18,7 @@ import 'theme_screen.dart';
 /// pubspec.yaml (no package_info dependency just for this).
 const appVersion = '1.0.0';
 
-/// Font family of the "Vauleto" wordmark (bundled Google Sans Flex, OFL).
+/// Font family of the "Vauleto" wordmark (bundled Grand Hotel, OFL).
 const vauletoWordmarkFont = 'VauletoWordmark';
 
 /// Settings, laid out like Android's settings: grouped sections under small
@@ -183,9 +183,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           Text(
             'Vauleto',
             textAlign: TextAlign.center,
-            style: theme.textTheme.headlineSmall?.copyWith(
+            style: theme.textTheme.headlineMedium?.copyWith(
               fontFamily: vauletoWordmarkFont,
-              fontWeight: FontWeight.w500,
+              fontWeight: FontWeight.w400,
             ),
           ),
           const SizedBox(height: 2),
