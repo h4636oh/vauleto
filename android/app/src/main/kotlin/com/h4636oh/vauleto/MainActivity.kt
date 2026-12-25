@@ -288,7 +288,10 @@ class MainActivity : FlutterFragmentActivity() {
             }
         }
         clipboard.setPrimaryClip(clip)
-        Toast.makeText(this, "Copied to clipboard (auto-clears in ${timeoutSeconds}s)", Toast.LENGTH_SHORT).show()
+        // Android 13+ shows its own copy confirmation.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            Toast.makeText(this, "Copied (clears in ${timeoutSeconds}s)", Toast.LENGTH_SHORT).show()
+        }
 
         // Auto-clear only if clipboard still holds this secret
         Handler(Looper.getMainLooper()).postDelayed({
