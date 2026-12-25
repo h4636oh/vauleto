@@ -133,16 +133,4 @@ export const faqs = [
     q: 'Does scanning send my photos to Google?',
     a: 'No. Text and barcodes are read on the phone with Google ML Kit. Some scanner parts come from Google Play services, which may send Google device and usage metrics, but not your images or the text in them. Without Play services, scanning still works with a plain photo.',
   },
-  {
-    q: 'Is there an iPhone version?',
-    a: 'Not now. Vauleto is for Android 7.0 and newer.',
-  },
-  {
-    q: 'Has it been audited?',
-    a: 'Not yet. Version 0.1.0 is a beta and has not had an independent security audit. The code is public, and security problems can be reported privately through GitHub.',
-  },
-  {
-    q: 'Why is it not on the Play Store?',
-    a: 'It is distributed as signed APKs on GitHub Releases, with SHA-256 checksums. Add the repository to Obtainium to get updates automatically.',
-  },
 ]

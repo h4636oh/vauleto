@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { features, site, specs, story } from '../site.js'
+import { features, specs, story } from '../site.js'
 import { Cipher, IconCheck, IconCopy, IconFingerprint, IconLock, Reveal, reducedMotion, useInView } from '../lib.jsx'
 import { Scene } from '../phone/AppUI.jsx'
 import { Shape, shapePath } from '../shapes.jsx'
@@ -158,13 +158,6 @@ export function Privacy() {
             ))}
           </dl>
 
-          <p className="mt-8 max-w-[38rem] text-[0.9rem] text-soft">
-            Honest note: 0.1.0 is a beta and hasn&rsquo;t had an independent audit yet. Scanning uses Google ML Kit on the phone; details are in the{' '}
-            <a className="underline decoration-copper underline-offset-4 hover:text-copper" href={site.privacy}>
-              privacy policy
-            </a>
-            .
-          </p>
         </div>
 
         <Reveal className="lg:pt-24">
