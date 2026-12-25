@@ -51,3 +51,7 @@ app/android/build/
 # Local AI agent tooling
 .agents/
 skills-lock.json
+.claude/
+
+# Private release notes (kept locally)
+RELEASING.md

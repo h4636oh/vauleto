@@ -112,8 +112,7 @@ bash ../extension/build.sh        # browser extension zips
 ```
 
 Release builds need a signing key. See
-[`app/android/key.properties.example`](app/android/key.properties.example) and
-[RELEASING.md](RELEASING.md).
+[`app/android/key.properties.example`](app/android/key.properties.example).
 
 ## Bugs and ideas
 

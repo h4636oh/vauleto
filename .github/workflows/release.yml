@@ -1,4 +1,4 @@
-# Builds signed release artifacts and drafts a GitHub Release. See RELEASING.md.
+# Builds signed release artifacts and drafts a GitHub Release when a vX.Y.Z tag is pushed.
 #
 # Trigger: push a tag vX.Y.Z whose X.Y.Z equals `version:` in app/pubspec.yaml
 # (the +N build number is ignored for the comparison). workflow_dispatch runs the
@@ -98,7 +98,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
-            echo "::error::Secret ANDROID_KEYSTORE_BASE64 is not set (see RELEASING.md)"
+            echo "::error::Secret ANDROID_KEYSTORE_BASE64 is not set (add it under Settings -> Secrets and variables -> Actions)"
             exit 1
           fi
           umask 077
