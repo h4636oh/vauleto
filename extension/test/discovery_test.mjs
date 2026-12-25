@@ -115,23 +115,26 @@ async function race(net, o = {}) {
   const ctl = new AbortController();
   const stop = setTimeout(() => ctl.abort(), o.limitMs || 8000);
   let info = null;
+  let foundMs = null;
   const lives = [];
   const t0 = Date.now();
   const found = await findPhone({
     pairing, known: o.known || [], signal: ctl.signal, fetchImpl: f.fetchImpl,
-    onFound: (i) => (info = i), onLiveSubnet: (p, ms) => lives.push({ p, ms }), timing: o.timing, ...o.extra,
+    onFound: (i) => { info = i; foundMs = Date.now() - t0; }, onLiveSubnet: (p, ms) => lives.push({ p, ms }), timing: o.timing, ...o.extra,
   });
   clearTimeout(stop);
   ctl.abort();
   await sleep(20);
-  return { found, info, ms: Date.now() - t0, lives, log: f.log, max: f.max() };
+  return { found, info, foundMs, ms: Date.now() - t0, lives, log: f.log, max: f.max() };
 }
 
 // Reconnect: the remembered address answers at once.
 {
   const r = await race({ phone: '192.168.1.77:47123', mdns: { answers: true, delay: 300 } }, { known: ['192.168.1.77:47123'] });
-  ok(r.found === '192.168.1.77:47123' && r.info.lane === 'known' && r.ms < 150,
-    `reconnect: known address wins in ${r.ms} ms (lane ${r.info?.lane})`);
+  // Measured when the phone is found, and against the 300 ms mDNS answer it
+  // has to beat: a fixed 150 ms on the whole run failed on slow CI runners.
+  ok(r.found === '192.168.1.77:47123' && r.info.lane === 'known' && r.foundMs < 300,
+    `reconnect: known address wins in ${r.foundMs} ms, before mDNS (lane ${r.info?.lane})`);
   ok(r.log.some((l) => l.host.endsWith('.local:47123')), 'mDNS raced in parallel from the start');
 }
 
