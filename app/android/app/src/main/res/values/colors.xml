@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="quick_action_bg">#FFEDE7F6</color>
+    <color name="quick_action_fg">#FF21005D</color>
+</resources>

@@ -303,9 +303,9 @@ class MainActivity : FlutterFragmentActivity() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N_MR1) return
         try {
             val shortcutManager = getSystemService(ShortcutManager::class.java) ?: return
-            val icon = Icon.createWithResource(this, R.mipmap.ic_launcher)
-
-            fun shortcut(id: String, shortLabel: String, action: String, rank: Int): ShortcutInfo {
+            // Each shortcut has its own glyph (drawable/ic_action_*), on the
+            // same colours as the scan widget.
+            fun shortcut(id: String, shortLabel: String, action: String, rank: Int, iconRes: Int): ShortcutInfo {
                 val intent = Intent(this, MainActivity::class.java).apply {
                     this.action = Intent.ACTION_VIEW
                     putExtra(EXTRA_VAULETO_ACTION, action)
@@ -315,16 +315,16 @@ class MainActivity : FlutterFragmentActivity() {
                 return ShortcutInfo.Builder(this, id)
                     .setShortLabel(shortLabel)
                     .setLongLabel(shortLabel)
-                    .setIcon(icon)
+                    .setIcon(Icon.createWithResource(this, iconRes))
                     .setRank(rank)
                     .setIntent(intent)
                     .build()
             }
 
             shortcutManager.dynamicShortcuts = listOf(
-                shortcut("new_entry", "New Entry", ACTION_NEW, 0),
-                shortcut("scan", "Scan", ACTION_SCAN, 1),
-                shortcut("search", "Search", ACTION_SEARCH, 2),
+                shortcut("new_entry", "New Entry", ACTION_NEW, 0, R.drawable.ic_shortcut_new),
+                shortcut("scan", "Scan", ACTION_SCAN, 1, R.drawable.ic_shortcut_scan),
+                shortcut("search", "Search", ACTION_SEARCH, 2, R.drawable.ic_shortcut_search),
             )
         } catch (e: Exception) {
             e.printStackTrace()
