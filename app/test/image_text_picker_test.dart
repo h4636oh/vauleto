@@ -1,6 +1,11 @@
+import 'dart:convert';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:vauleto/services/document_scanner_service.dart';
+import 'package:vauleto/theme/app_theme.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import 'package:vauleto/widgets/image_text_picker.dart';
 import 'package:vauleto/widgets/joined_cards.dart';
@@ -41,6 +46,49 @@ Future<void> _expand(WidgetTester tester) async {
 TextField _field(WidgetTester tester, String key) => tester.widget<TextField>(find.byKey(ValueKey(key)).last);
 
 void main() {
+  testWidgets('the title fits beside Skip and "Add 2" (not cut off)', (tester) async {
+    // Real fonts: the test font's square glyphs are much wider than Outfit.
+    final manifest = jsonDecode(await rootBundle.loadString('FontManifest.json')) as List<dynamic>;
+    for (final family in manifest.cast<Map<String, dynamic>>()) {
+      final loader = FontLoader(family['family'] as String);
+      for (final font in (family['fonts'] as List<dynamic>).cast<Map<String, dynamic>>()) {
+        loader.addFont(rootBundle.load(font['asset'] as String));
+      }
+      await loader.load();
+    }
+    // A common phone: 1080 px wide at 3x (360 dp).
+    tester.view.physicalSize = const Size(1080, 2340);
+    tester.view.devicePixelRatio = 3;
+    addTearDown(tester.view.reset);
+    final source = ExtractedDocumentResult(
+      extractedLines: const ['Name', 'Asha Rao', 'Address', '12 Lake Road'],
+      sourceName: 'doc.pdf',
+      isPdf: true,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: AppTheme.build(AppTheme.scheme('vauleto', Brightness.light)),
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: TextButton(onPressed: () => ImageTextPicker.show(context, source), child: const Text('open')),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Asha Rao'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('12 Lake Road'));
+    await tester.pumpAndSettle();
+    expect(find.text('Add 2'), findsOneWidget);
+    final title = tester.renderObject<RenderParagraph>(
+      find.descendant(of: find.byType(AppBar), matching: find.text('Pick fields')),
+    );
+    expect(title.didExceedMaxLines, isFalse);
+    expect(title.size.width, greaterThanOrEqualTo(title.getMaxIntrinsicWidth(double.infinity) - 0.5));
+  });
+
   testWidgets('opens collapsed over the page with a header', (tester) async {
     await _open(tester);
     expect(_sheetSize(tester), closeTo(0.22, 0.01));

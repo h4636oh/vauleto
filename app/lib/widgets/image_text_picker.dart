@@ -480,7 +480,8 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
               : null,
           title: Text(
             !aiming
-                ? (_imageMode ? 'Select on image' : 'Select text')
+                // Short, so it fits beside Skip and "Add 4" on a phone.
+                ? 'Pick fields'
                 : _aim == _Aim.label
                 ? 'Pick the name'
                 : 'Add lines',
