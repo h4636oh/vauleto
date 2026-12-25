@@ -4,8 +4,8 @@ import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { defineConfig } from 'vite'
 
-// Served as a GitHub Pages project site: https://<user-domain>/vauleto/
-const base = process.env.BASE_PATH ?? '/vauleto/'
+// Served from the root of its own domain: https://vauleto.h4636oh.com/
+const base = process.env.BASE_PATH ?? '/'
 
 const esc = (v) => String(v).replaceAll('&', '&amp;').replaceAll('"', '&quot;').replaceAll('<', '&lt;')
 

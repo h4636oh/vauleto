@@ -1,12 +1,11 @@
 /**
  * Copy, links and SEO for the landing page. One place to edit.
- * The page is served from GitHub Pages as a project site of h4636oh/vauleto,
- * which sits under the custom domain of the user site (h4636oh.com).
+ * The page is served from GitHub Pages at its own subdomain, vauleto.h4636oh.com.
  */
 
 export const site = {
   name: 'Vauleto',
-  url: 'https://h4636oh.com/vauleto/',
+  url: 'https://vauleto.h4636oh.com/',
   title: 'Vauleto: encrypted ID and document wallet for Android',
   description:
     'Keep passports, licences, ID cards, bills and policies encrypted on your phone. Scan to add, copy a number in a tap, share only what is needed. No account, no cloud, no tracking. Free and open source for Android.',

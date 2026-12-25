@@ -13,7 +13,7 @@ if (!template.includes('<!--app-->')) throw new Error('index.html is missing the
 const html = template.replace('<!--app-->', render())
 writeFileSync(resolve(dist, 'index.html'), html)
 
-// A stray URL under /vauleto/ lands on the page itself, marked noindex.
+// A stray URL on the domain lands on the page itself, marked noindex.
 writeFileSync(
   resolve(dist, '404.html'),
   html.replace('<meta name="robots" content="index, follow, max-image-preview:large" />', '<meta name="robots" content="noindex" />'),

@@ -11,7 +11,7 @@ No account. No cloud. No tracking.</p>
   <img alt="Android 7.0+" src="https://img.shields.io/badge/Android-7.0%2B-3DDC84?logo=android&logoColor=white">
 </p>
 
-<p align="center"><a href="https://h4636oh.com/vauleto/"><b>h4636oh.com/vauleto</b></a></p>
+<p align="center"><a href="https://vauleto.h4636oh.com/"><b>vauleto.h4636oh.com</b></a></p>
 
 > **Beta.** Vauleto 0.1.0 is a beta and has not had an independent security audit.
 > Keep a backup (Settings › Backup and restore).

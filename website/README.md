@@ -1,13 +1,13 @@
 # Vauleto website
 
-The landing page at <https://h4636oh.com/vauleto/>. Vite, React and
+The landing page at <https://vauleto.h4636oh.com/>. Vite, React and
 Tailwind CSS v4, prerendered to static HTML at build time and deployed to
 GitHub Pages by [`.github/workflows/website.yml`](../.github/workflows/website.yml)
 on every push to `main` that touches `website/`.
 
 ```sh
 npm install
-npm run dev       # http://localhost:5173/vauleto/
+npm run dev       # http://localhost:5173/
 npm run build     # dist/: prerendered index.html, 404.html, sitemap.xml, robots.txt
 npm run preview
 ```
@@ -21,10 +21,13 @@ npm run preview
   (needs ImageMagick).
 - **Social card** `public/og.png` is rendered from `scripts/og.html` with
   `npm run og` (needs Google Chrome).
-- **Base path** defaults to `/vauleto/`. Set `BASE_PATH` to build for a
-  different path, and change `site.url` to match.
+- **Base path** defaults to `/`. Set `BASE_PATH` to build for a different
+  path, and change `site.url` to match.
 
-One-time setup: in the repository's **Settings › Pages**, set **Source** to
-**GitHub Actions**.
+One-time setup:
+
+- In the repository's **Settings › Pages**, set **Source** to **GitHub
+  Actions** and **Custom domain** to `vauleto.h4636oh.com`.
+- At the DNS host, add a `CNAME` record from `vauleto` to `h4636oh.github.io`.
 
 Fonts: Outfit, Fraunces and IBM Plex Mono (SIL Open Font License).
