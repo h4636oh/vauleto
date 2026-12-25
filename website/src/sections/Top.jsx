@@ -30,8 +30,8 @@ export function Header() {
         </a>
         <div className="wrap flex h-16 items-center gap-6 md:h-[4.5rem]">
           <a href="#top" className="flex items-center gap-2 text-ink" aria-label="Vauleto, back to top">
-            <Mark className="size-9 transition-transform duration-500 ease-out-soft hover:-rotate-12" />
-            <Wordmark className="h-6 w-auto md:h-7" title="" />
+            <Mark className="size-8 sm:size-9 transition-transform duration-500 ease-out-soft hover:-rotate-12" />
+            <Wordmark className="h-5 w-auto sm:h-6 md:h-7" title="" />
           </a>
           <nav aria-label="Sections" className="ml-auto hidden items-center gap-6 whitespace-nowrap text-[0.92rem] xl:flex">
             {NAV.map(([label, href]) => (
@@ -40,7 +40,7 @@ export function Header() {
               </a>
             ))}
           </nav>
-          <div className="ml-auto flex items-center gap-3 xl:ml-2">
+          <div className="ml-auto flex items-center gap-2 sm:gap-3 xl:ml-2">
             <a href={site.repo} className="btn btn-ghost btn-sm hidden sm:inline-flex" aria-label="Source code on GitHub">
               <IconGithub className="size-4" />
               <span>Source</span>
@@ -148,7 +148,7 @@ export function Hero() {
   const l3 = 'your phone.'
 
   return (
-    <section id="top" ref={stage} className="relative pb-20 pt-12 md:pb-28 md:pt-20">
+    <section id="top" ref={stage} className="relative overflow-x-clip pb-20 pt-12 md:pb-28 md:pt-20">
       <div className="wrap grid items-center gap-16 lg:grid-cols-[1.1fr_0.9fr] lg:gap-10">
         <div>
           <h1 className="text-[clamp(2.35rem,4.3vw,4.4rem)] font-normal leading-[1.06] tracking-[-0.042em]">

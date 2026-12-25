@@ -82,7 +82,7 @@
     transition: background-color 500ms ease, color 500ms ease;
   }
   @media (min-width: 768px) { html { font-size: 18px; } }
-  body { overflow-x: clip; }
+  html, body { overflow-x: clip; }
   ::selection { background: color-mix(in srgb, var(--copper) 32%, transparent); }
   :focus-visible { outline: 2px solid var(--copper); outline-offset: 3px; border-radius: 6px; }
   img { max-width: 100%; }
@@ -92,7 +92,7 @@
 /* Paper grain: a fixed, very faint noise so flat fills read as stock, not screen. */
 .grain {
   position: fixed;
-  inset: -50%;
+  inset: 0;
   z-index: 60;
   pointer-events: none;
   opacity: 0.06;
@@ -137,6 +137,7 @@
 .btn-primary:hover svg { transform: translateY(2px); }
 .btn-ghost:hover { background: var(--ink); color: var(--paper); }
 .btn-ghost:hover svg { transform: translate(2px, -2px); }
+@media (max-width: 479px) { .btn { white-space: normal; text-align: center; } }
 .btn-sm { min-height: 40px; padding: 0 1rem; font-size: 0.92rem; }
 
 /* Header */
@@ -270,6 +271,9 @@
 .phone::before { top: 20%; height: 13%; }
 .phone::after { top: 37%; height: 7%; }
 
+@media (max-width: 639px) {
+  .link-frame { overflow: hidden; padding-block: 1rem; margin-inline: calc(var(--gutter) * -1); mask-image: linear-gradient(90deg, transparent, #000 10%); }
+}
 .link-flow { animation: link-flow 0.9s linear infinite; }
 @keyframes link-flow { to { stroke-dashoffset: -12; } }
 

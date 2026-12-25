@@ -46,7 +46,9 @@ export function BrowserLink() {
             </p>
           </div>
 
-          <div ref={ref} className={`link-scene relative aspect-[3/2] w-full [container-type:inline-size] ${on ? 'is-on' : ''}`} aria-hidden="true">
+          {/* On small screens the scene keeps a readable size and is cropped from the left. */}
+          <div className="link-frame flex justify-end">
+          <div ref={ref} className={`link-scene relative aspect-[3/2] w-[max(100%,34rem)] shrink-0 [container-type:inline-size] ${on ? 'is-on' : ''}`} aria-hidden="true">
             {/* Laptop */}
             <div className="laptop absolute left-0 top-[10%] w-[66%]">
               <div className="laptop-lid">
@@ -126,6 +128,7 @@ export function BrowserLink() {
                 </rect>
               ))}
             </svg>
+          </div>
           </div>
         </div>
       </div>
@@ -279,7 +282,7 @@ export function Install() {
           No sign-up. Vauleto ships as signed APKs on GitHub, with checksums. Updates install over the old version and keep your documents.
         </SectionHead>
 
-        <div className="mt-14 grid gap-5 lg:grid-cols-2">
+        <div className="mt-14 grid gap-5 lg:grid-cols-2 [&>*]:min-w-0 [&_code]:[overflow-wrap:anywhere]">
           <Reveal className="rounded-[1.75rem] border border-line bg-card p-7 md:p-9">
             <p className="eyebrow">Android {site.minAndroid}+</p>
             <h3 className="mt-3 text-[1.7rem] font-normal tracking-[-0.03em]">The app</h3>

@@ -43,7 +43,7 @@ export function Story() {
   }
 
   return (
-    <section id="how" aria-labelledby="how-title" className="py-24 md:py-32">
+    <section id="how" aria-labelledby="how-title" className="overflow-x-clip py-24 md:py-32">
       <div className="wrap">
         <SectionHead id="how-title" title={<>From a photo to a number you can paste.</>} />
 
