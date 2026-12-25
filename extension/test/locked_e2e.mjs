@@ -16,12 +16,12 @@
 import { createInterface } from 'node:readline';
 import {
   FrameCipher, LinkError, b64uDecode, b64uEncode, buildTranscript, confirmExt, confirmPhone, connect, createPairing,
-  deriveSessionKeys, discover, generateX25519, pairingQrText, probeTag, randomBytes, x25519,
+  PROTOCOL_VERSION, deriveSessionKeys, discover, generateX25519, pairingQrText, randomBytes, tagQuery, x25519,
 } from '../src/protocol.js';
 
 const port = Number(process.argv[2]);
 const phone = `127.0.0.1:${port}`;
-const url = `ws://${phone}/v1`;
+const url = `ws://${phone}/v2`;
 const rl = createInterface({ input: process.stdin });
 const lines = [];
 const waiters = [];
@@ -57,7 +57,7 @@ async function open(pairing, extra = {}) {
 
 /** A hand-made handshake up to the phone's `pending`, to send a forged unlock. */
 async function rawUntilPending(pairing) {
-  const ws = new WebSocket(`${url}?k=${await probeTag(pairing)}`);
+  const ws = new WebSocket(`${url}?${await tagQuery(pairing)}`);
   ws.binaryType = 'arraybuffer';
   const queue = [];
   const wait = [];
@@ -68,14 +68,17 @@ async function rawUntilPending(pairing) {
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   const eph = await generateX25519();
   const extNonce = randomBytes(32);
-  ws.send(JSON.stringify({ t: 'hello', v: 1, id: pairing.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(extNonce) }));
+  ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, id: pairing.extPub, e: b64uEncode(eph.publicKey),
+    n: b64uEncode(extNonce) }));
   const h2 = JSON.parse(await next());
+  const phoneStatic = b64uDecode(h2.s, 32);
   const phoneEph = b64uDecode(h2.e, 32);
   const phoneNonce = b64uDecode(h2.n, 32);
-  const priv = await crypto.subtle.importKey('jwk', pairing.extPrivJwk, { name: 'X25519' }, false, ['deriveBits']);
-  const t = buildTranscript({ extLong: b64uDecode(pairing.extPub, 32), extEph: eph.publicKey, extNonce, phoneEph, phoneNonce });
+  const priv = pairing.extPriv;
+  const t = buildTranscript({ extLong: b64uDecode(pairing.extPub, 32), extEph: eph.publicKey, extNonce, phoneStatic, phoneEph,
+    phoneNonce });
   const keys = await deriveSessionKeys(await x25519(eph.privateKey, phoneEph), await x25519(priv, phoneEph),
-    b64uDecode(pairing.secret, 32), t);
+    await x25519(eph.privateKey, phoneStatic), b64uDecode(pairing.secret, 32), t);
   if (b64uEncode(await confirmPhone(keys, t)) !== h2.c) throw new Error('phone confirm');
   ws.send(JSON.stringify({ t: 'confirm', c: b64uEncode(await confirmExt(keys, t)) }));
   const cipher = new FrameCipher(keys.e2p, keys.p2e);

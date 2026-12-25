@@ -30,7 +30,7 @@ function check(text, opts = {}) {
 }
 
 const b64 = (n) => Buffer.from(Array.from({ length: n }, (_, i) => (i * 37 + 11) & 255)).toString('base64url');
-const pairing = `vauleto-pair:1:${b64(32)}:${b64(32)}:${encodeURIComponent('Firefox on Linux')}`;
+const pairing = `vauleto-pair:2:${b64(32)}:${b64(32)}:${encodeURIComponent('Firefox on Linux')}`;
 
 check('hello');
 check(pairing);

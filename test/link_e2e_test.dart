@@ -28,6 +28,7 @@ class _Vault {
 
 /// Runs `node <args>` and answers its stdio line protocol (see e2e.mjs).
 Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<String> args, {_Vault? vault}) async {
+  final impostors = <LinkServer>[];
   final proc = await Process.start('node', args);
   final out = StringBuffer();
   final stderrDone = proc.stderr.transform(utf8.decoder).forEach(out.write);
@@ -44,8 +45,20 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
       await store.add(PairedBrowser.fromCode(code!));
       server.pairingsChanged(); // as the link screen does after pairing
     } else if (line.startsWith('ASK ')) {
+      // As if it had connected before: the just-paired exemption is over.
       await store.setAsk(line.substring(4), true);
+      await store.touch(line.substring(4));
       server.pairingsChanged();
+    } else if (line.startsWith('NOASK ')) {
+      await store.setAsk(line.substring(6), false);
+      server.pairingsChanged();
+    } else if (line == 'IMPOSTOR') {
+      // Knows every pairing secret (a photo of the QR) but has its own
+      // static key: it must not pass as the phone.
+      final impostor = LinkServer(store: store, identity: MemoryPhoneIdentity())..mdns = false;
+      impostors.add(impostor);
+      final i = await impostor.start(StaticLinkDataSource(const []), port: 0, bindAddress: InternetAddress.loopbackIPv4);
+      proc.stdin.writeln('IMPOSTOR ${i.port}');
     } else if (line == 'PAIRS_DONE') {
       proc.stdin.writeln('GO');
     } else if (line == 'WAITPUSH') {
@@ -71,6 +84,9 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
   }
   final code = await proc.exitCode;
   await stderrDone;
+  for (final i in impostors) {
+    await i.stop();
+  }
   // ignore: avoid_print
   print(out);
   return (code, out.toString());
@@ -90,7 +106,7 @@ void main() {
   test('extension protocol module against the real LinkServer', () async {
     final store = MemoryPairingStore();
     final asked = <String>[];
-    final server = LinkServer(store: store)
+    final server = LinkServer(store: store, identity: MemoryPhoneIdentity())
       ..phoneName = 'Vauleto Test Phone'
       ..getBurst = 6
       ..getRefill = const Duration(seconds: 60)
@@ -130,12 +146,14 @@ void main() {
     expect(events.whereType<LinkRejectedEvent>().map((e) => e.reason),
         containsAll(['unknown_browser', 'bad_confirm', 'denied']));
     expect(events.whereType<LinkConnectedEvent>(), isNotEmpty);
-    // Only browsers with "Ask before connecting" were ever asked about; the
-    // freshly paired one connected (and reconnected) with zero taps.
-    expect(asked.toSet(), {'Asking Browser', 'Denied Browser'});
-    final auto = events.whereType<LinkConnectedEvent>().where((e) => e.name == 'E2E Browser').toList();
-    expect(auto.length, greaterThanOrEqualTo(2));
-    expect(auto.every((e) => e.automatic && e.sessionId != null), isTrue);
+    // "Ask before connecting" is on for scanned browsers, except for the
+    // first connection after the scan; E2E Browser was asked once, then the
+    // user turned it off (NOASK) and it reconnected with zero taps.
+    expect(asked.toSet(), {'Asking Browser', 'Denied Browser', 'E2E Browser'});
+    expect(asked.where((n) => n == 'E2E Browser').length, 1);
+    final auto = events.whereType<LinkConnectedEvent>().where((e) => e.name == 'E2E Browser' && e.automatic).toList();
+    expect(auto.length, greaterThanOrEqualTo(3));
+    expect(auto.every((e) => e.sessionId != null), isTrue);
     expect(events.whereType<LinkConnectedEvent>().where((e) => e.name == 'Asking Browser').single.automatic, isFalse);
     expect((await store.find((await store.all()).first.id))!.lastUsed, isNotNull);
 
@@ -156,7 +174,7 @@ void main() {
     );
     final store = MemoryPairingStore();
     var asked = 0;
-    final server = LinkServer(store: store)
+    final server = LinkServer(store: store, identity: MemoryPhoneIdentity())
       ..deviceName = 'Pixel 8'
       ..approvalHook = (r) async {
         asked++;
@@ -177,10 +195,11 @@ void main() {
     expect(code, 0, reason: out);
     expect(out, contains('CHROME PASS'));
     expect(sent.map((e) => e.label), containsAll(['Number', 'Passport scan.pdf']));
-    // Only after "Ask before connecting" was turned on: once, and once more
-    // on the reconnect after the phone unlocked again. While locked, the
+    // "Ask before connecting" is on by default: the first reconnect asks;
+    // then off (NOASK), on again (ASK): once, and once more on the
+    // reconnect after the phone unlocked again. While locked, the
     // PIN takes the place of Allow.
-    expect(asked, 2, reason: 'only after "Ask before connecting" was turned on');
+    expect(asked, 3, reason: 'default (first reconnect), then only after "Ask before connecting" was turned on again');
     final pdfHash = _hex((await Sha256().hash(samplePdf)).bytes);
     final photoHash = _hex((await Sha256().hash(samplePhotoJpeg)).bytes);
     expect(out, contains('FILE Passport_scan.pdf ${samplePdf.length} $pdfHash'));
@@ -198,11 +217,15 @@ void main() {
     final secret = linkRandomBytes(32);
     final paired = PairedBrowser(id: b64uEncode(linkRandomBytes(32)), secret: b64uEncode(secret), name: 'A', created: 1);
     await store.add(paired);
-    final server = LinkServer(store: store);
+    final server = LinkServer(store: store, identity: MemoryPhoneIdentity());
     final info = await server.start(StaticLinkDataSource(sampleEntries()),
         port: 0, bindAddress: InternetAddress.loopbackIPv4);
     final base = 'ws://127.0.0.1:${info.port}';
-    final tag = b64uEncode(await probeTag(secret));
+    Future<String> query([Uint8List? nonce, int? t]) async {
+      final n = nonce ?? linkRandomBytes(linkProbeNonceLength);
+      final time = t ?? DateTime.now().millisecondsSinceEpoch ~/ 1000;
+      return 'k=${b64uEncode(await probeTag(secret, n, time))}&n=${b64uEncode(n)}&t=$time';
+    }
 
     // Raw bytes back from the port for one request (empty: it just hung up).
     Future<List<int>> raw(String request) async {
@@ -214,32 +237,44 @@ void main() {
       return got;
     }
 
-    for (final path in ['/', '/v1', '/v1/probe?n=AAAAAAAAAAAAAAAAAAAAAA', '/v1/probe?k=${b64uEncode(linkRandomBytes(16))}&n=AAAAAAAAAAAAAAAAAAAAAA']) {
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    for (final path in [
+      '/',
+      '/v2',
+      '/v2/probe?n=AAAAAAAAAAAAAAAAAAAAAA&t=$now',
+      '/v2/probe?k=${b64uEncode(linkRandomBytes(16))}&n=AAAAAAAAAAAAAAAAAAAAAA&t=$now',
+      '/v2/probe?${await query(null, now - 7200)}', // too old (not just paired)
+      '/v1/probe?${await query()}', // old path
+    ]) {
       expect(await raw('GET $path HTTP/1.1\r\nHost: x\r\n\r\n'), isEmpty, reason: path);
     }
-    await expectLater(WebSocket.connect('$base/v1'), throwsA(anything));
+    await expectLater(WebSocket.connect('$base/v2'), throwsA(anything));
     await expectLater(
-      WebSocket.connect('$base/v1?k=$tag', headers: {'Origin': 'https://evil.example'}),
+      WebSocket.connect('$base/v2?${await query()}', headers: {'Origin': 'https://evil.example'}),
       throwsA(anything),
     );
 
-    // A probe with the tag gets the proof (CORS for the extension origin).
+    // A probe with the tag gets the proof (CORS for the extension origin),
+    // once: the same tag again gets nothing.
     final nonce = linkRandomBytes(linkProbeNonceLength);
+    final q = await query(nonce);
     final client = HttpClient();
-    final req = await client.getUrl(Uri.parse('http://127.0.0.1:${info.port}/v1/probe?k=$tag&n=${b64uEncode(nonce)}'));
+    final req = await client.getUrl(Uri.parse('http://127.0.0.1:${info.port}/v2/probe?$q'));
     req.headers.set('origin', 'moz-extension://abc');
     final res = await req.close();
     expect(res.statusCode, 200);
     expect(res.headers.value('access-control-allow-origin'), 'moz-extension://abc');
     final body = jsonDecode(await res.transform(utf8.decoder).join()) as Map;
     expect(body['p'], b64uEncode(await probeProof(secret, nonce)));
+    expect(body['v'], linkProtocolVersion);
     client.close();
+    expect(await raw('GET /v2/probe?$q HTTP/1.1\r\nHost: x\r\n\r\n'), isEmpty, reason: 'replayed tag');
 
     // The tag opens the socket; the hello must still name that browser's key.
-    final ws = await WebSocket.connect('$base/v1?k=$tag', headers: {'Origin': 'moz-extension://abc'});
+    final ws = await WebSocket.connect('$base/v2?${await query()}', headers: {'Origin': 'moz-extension://abc'});
     ws.add(jsonEncode({
       't': 'hello',
-      'v': 1,
+      'v': linkProtocolVersion,
       'id': b64uEncode(List.filled(32, 9)),
       'e': b64uEncode(List.filled(32, 9)),
       'n': b64uEncode(List.filled(32, 1)),
@@ -247,10 +282,47 @@ void main() {
     final first = await ws.first.timeout(const Duration(seconds: 5));
     expect(jsonDecode(first as String), {'t': 'error', 'code': 'unknown_browser'});
 
+    // A huge frame before the handshake closes the socket before it is read.
+    final big = await WebSocket.connect('$base/v2?${await query()}');
+    big.add('x' * (200 * 1024));
+    await big.drain<void>().timeout(const Duration(seconds: 5), onTimeout: () => fail('still open'));
+
     // Removing the browser closes the door at once.
     await store.remove(paired.id);
     server.pairingsChanged();
-    expect(await raw('GET /v1/probe?k=$tag&n=${b64uEncode(nonce)} HTTP/1.1\r\nHost: x\r\n\r\n'), isEmpty);
+    expect(await raw('GET /v2/probe?${await query()} HTTP/1.1\r\nHost: x\r\n\r\n'), isEmpty);
+    await server.stop();
+  });
+
+  test('a version 1 pairing gets no answer; a fresh one may come from a skewed clock', () async {
+    final store = MemoryPairingStore();
+    final oldSecret = linkRandomBytes(32), newSecret = linkRandomBytes(32);
+    await store.add(PairedBrowser(id: 'old', secret: b64uEncode(oldSecret), name: 'Old', created: 1, v: 1));
+    await store.add(PairedBrowser(
+        id: 'new', secret: b64uEncode(newSecret), name: 'New', created: DateTime.now().millisecondsSinceEpoch));
+    final server = LinkServer(store: store, identity: MemoryPhoneIdentity());
+    final info = await server.start(StaticLinkDataSource(sampleEntries()),
+        port: 0, bindAddress: InternetAddress.loopbackIPv4);
+    Future<int> probe(Uint8List secret, int t) async {
+      final n = linkRandomBytes(16);
+      final c = HttpClient();
+      try {
+        final r = await (await c.getUrl(Uri.parse('http://127.0.0.1:${info.port}/v2/probe?'
+                'k=${b64uEncode(await probeTag(secret, n, t))}&n=${b64uEncode(n)}&t=$t')))
+            .close();
+        return r.statusCode;
+      } catch (_) {
+        return 0;
+      } finally {
+        c.close(force: true);
+      }
+    }
+
+    final now = DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    expect(await probe(oldSecret, now), 0);
+    expect(await probe(newSecret, now), 200);
+    expect(await probe(newSecret, now - 5 * 3600), 200, reason: 'just paired, never used: clock skew allowed');
+    expect((await store.find('old'))!.outdated, isTrue);
     await server.stop();
   });
 

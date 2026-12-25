@@ -6,7 +6,6 @@ import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:path_provider/path_provider.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../providers/vault_provider.dart';
@@ -20,6 +19,7 @@ import '../widgets/share_entry_sheet.dart';
 import '../widgets/node_tree_view.dart';
 import 'entry_editor_screen.dart';
 import 'present_mode_screen.dart';
+import '../services/temp_files.dart';
 
 /// Items of the detail screen's 3-dot menu.
 enum _MenuAction { present, favorite, share, exportPdf, delete }
@@ -47,7 +47,7 @@ class _CredentialDetailScreenState
     try {
       final pure = raw.contains(',') ? raw.split(',').last : raw;
       final bytes = base64Decode(pure);
-      final dir = await getTemporaryDirectory();
+      final dir = await TempFiles.shareDirectory();
       final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\-]+'), '_');
       final file = File(
         '${dir.path}/${safe.isEmpty ? 'vauleto' : safe}_${DateTime.now().millisecondsSinceEpoch}.pdf',

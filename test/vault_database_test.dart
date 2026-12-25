@@ -225,4 +225,82 @@ void main() {
     expect(e.toJson().containsKey('attachmentsLoaded'), isFalse);
     expect(VaultEntry.fromJson(e.toJson()).attachmentsLoaded, isTrue);
   });
+
+  group('titles are not stored in the clear', () {
+    Future<Map<String, Object?>> rawRow(String id) async =>
+        (await (await VaultDatabase.instance).query('vault_records', where: 'id = ?', whereArgs: [id])).single;
+
+    Future<Map<String, dynamic>> payloadOf(String id) async => jsonDecode(
+          await CryptoService.decryptString((await rawRow(id))['encrypted_payload'] as String),
+        ) as Map<String, dynamic>;
+
+    test('new writes keep root_key empty and the title in the payload', () async {
+      await VaultDatabase.insertEntry(entry('a', const []).copyWith(rootKey: 'My Passport'));
+      await VaultDatabase.upsertEntries([entry('b', const []).copyWith(rootKey: 'Bank PIN')]);
+      await VaultDatabase.updateRecords([entry('a', const []).copyWith(rootKey: 'Renamed')]);
+      await VaultDatabase.updateEntry(entry('b', const []).copyWith(rootKey: 'Bank PIN 2'));
+
+      final raw = await (await VaultDatabase.instance).query('vault_records');
+      expect(raw.map((r) => r['root_key']), everyElement(''));
+      expect(raw.toString(), isNot(contains('Renamed')));
+      expect(raw.toString(), isNot(contains('Bank PIN')));
+      expect((await payloadOf('a'))['title'], 'Renamed');
+
+      final all = {for (final e in await VaultDatabase.getAllEntries()) e.id: e.rootKey};
+      expect(all, {'a': 'Renamed', 'b': 'Bank PIN 2'});
+    });
+
+    test('old rows with a plaintext title are migrated on the first unlocked read', () async {
+      final db = await VaultDatabase.instance;
+      Future<void> putOld(String id, String title, Map<String, dynamic> pkg) async => db.insert('vault_records', {
+            'id': id,
+            'root_key': title,
+            'encrypted_payload': await CryptoService.encryptString(jsonEncode(pkg)),
+            'created_at': 1,
+            'updated_at': id == 'x' ? 3 : 2,
+          });
+      final payload = const ScalarNode('v').toJson();
+      await putOld('x', 'Old Passport', {'payload': payload, 'tags': ['t'], 'isFavorite': true});
+      await putOld('y', 'Bare legacy', payload);
+
+      // "Use while locked" reads (own key bytes) see the titles but write nothing.
+      final locked = await VaultDatabase.readAllEntries(keyBytes: List<int>.generate(32, (i) => i));
+      expect(locked.entries.map((e) => e.rootKey), ['Old Passport', 'Bare legacy']);
+      expect((await rawRow('x'))['root_key'], 'Old Passport');
+
+      final first = await VaultDatabase.getAllEntries();
+      expect(first.map((e) => e.rootKey), ['Old Passport', 'Bare legacy']);
+      expect((await rawRow('x'))['root_key'], '');
+      expect((await rawRow('y'))['root_key'], '');
+      final px = await payloadOf('x');
+      expect(px['title'], 'Old Passport');
+      expect(px['tags'], ['t']);
+      expect((await payloadOf('y'))['title'], 'Bare legacy');
+      final raw = await db.query('vault_records');
+      expect(raw.toString(), isNot(contains('Old Passport')));
+
+      // Read again from the migrated rows: nothing lost.
+      final again = await VaultDatabase.getAllEntries();
+      expect(again.map((e) => e.rootKey), ['Old Passport', 'Bare legacy']);
+      expect(again.first.isFavorite, isTrue);
+      expect(again.first.tags, ['t']);
+      expect(again.last.payload.toJson(), payload);
+    });
+
+    test('a row saved again before the first read keeps its new title', () async {
+      final db = await VaultDatabase.instance;
+      await db.insert('vault_records', {
+        'id': 'z',
+        'root_key': 'Stale',
+        'encrypted_payload': await CryptoService.encryptString(
+          jsonEncode({'payload': const ScalarNode('v').toJson()}),
+        ),
+        'created_at': 1,
+        'updated_at': 1,
+      });
+      await VaultDatabase.updateRecords([entry('z', const []).copyWith(rootKey: 'Fresh')]);
+      await VaultDatabase.getAllEntries();
+      expect((await payloadOf('z'))['title'], 'Fresh');
+    });
+  });
 }

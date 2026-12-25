@@ -6,7 +6,6 @@ import 'dart:ui' show Offset, Rect;
 import 'package:flutter/foundation.dart';
 import 'package:image/image.dart' as img;
 import 'package:intl/intl.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
@@ -14,6 +13,7 @@ import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../widgets/document_widgets.dart' show tagLabel;
+import 'temp_files.dart';
 
 /// One attachment to put into the PDF: a photo (JPEG/PNG/other image) or a
 /// PDF whose pages are appended.
@@ -389,13 +389,13 @@ class PdfExport {
         boldFont: fonts.$2,
       );
       final bytes = await build(input);
-      final dir = await getTemporaryDirectory();
+      final dir = await TempFiles.shareDirectory();
       final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
       final name = '${safe.isEmpty ? 'document' : safe}.pdf';
       final file = File('${dir.path}/$name');
       await file.writeAsBytes(bytes, flush: true);
       created.add(file);
-      await AppLifecycleManager.runWithPickerIgnore(
+      await AppLifecycleManager.runWithShareSheet(
         () => Share.shareXFiles(
           [XFile(file.path, mimeType: 'application/pdf', name: name)],
           subject: entry.rootKey,

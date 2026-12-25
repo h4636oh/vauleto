@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:cryptography/cryptography.dart' show SimpleKeyPair, X25519;
+import 'package:flutter/services.dart' show MissingPluginException;
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 
 import 'link_crypto.dart';
@@ -14,10 +17,15 @@ class PairedBrowser {
   final int created;
   final int? lastUsed;
 
-  /// "Ask before connecting": show Allow / Deny for each connection. Off by
-  /// default: scanning the browser's code is the approval, and later
-  /// connections only show a "connected" notice with Disconnect.
+  /// "Ask before connecting": show Allow / Deny for each connection. On for
+  /// a newly scanned browser (a copied browser profile then cannot connect
+  /// without a tap), except for its first connection right after the scan
+  /// (scanning is the approval); the user can turn it off per browser.
   final bool ask;
+
+  /// Protocol version of the pairing. Version 1 pairings (before the phone
+  /// had a static key) no longer connect: the browser must be paired again.
+  final int v;
 
   const PairedBrowser({
     required this.id,
@@ -26,6 +34,7 @@ class PairedBrowser {
     required this.created,
     this.lastUsed,
     this.ask = false,
+    this.v = linkProtocolVersion,
   });
 
   factory PairedBrowser.fromCode(LinkPairingCode code) => PairedBrowser(
@@ -33,7 +42,18 @@ class PairedBrowser {
         secret: b64uEncode(code.secret),
         name: code.name,
         created: DateTime.now().millisecondsSinceEpoch,
+        ask: true,
       );
+
+  /// Paired with an older protocol version: it must be paired again.
+  bool get outdated => v < linkProtocolVersion;
+
+  /// Its first connection, shortly after the scan: needs no Allow tap even
+  /// with "Ask before connecting" on (scanning the code was the approval).
+  bool get justPaired =>
+      lastUsed == null && DateTime.now().millisecondsSinceEpoch - created < firstConnectWindow.inMilliseconds;
+
+  static const Duration firstConnectWindow = Duration(minutes: 10);
 
   PairedBrowser copyWith({int? lastUsed, bool? ask}) => PairedBrowser(
         id: id,
@@ -42,6 +62,7 @@ class PairedBrowser {
         created: created,
         lastUsed: lastUsed ?? this.lastUsed,
         ask: ask ?? this.ask,
+        v: v,
       );
 
   Map<String, Object?> toJson() => {
@@ -51,6 +72,7 @@ class PairedBrowser {
         'created': created,
         if (lastUsed != null) 'lastUsed': lastUsed,
         if (ask) 'ask': true,
+        'v': v,
       };
 
   static PairedBrowser? tryFromJson(Object? j) {
@@ -64,6 +86,7 @@ class PairedBrowser {
       created: created,
       lastUsed: j['lastUsed'] is int ? j['lastUsed'] as int : null,
       ask: j['ask'] == true,
+      v: j['v'] is int ? j['v'] as int : 1,
     );
   }
 }
@@ -149,4 +172,77 @@ class SecurePairingStore extends PairingStore {
   }
 
   static Future<void> setEnabled(bool on) => _storage.write(key: _enabledKey, value: on ? '1' : '0');
+}
+
+
+/// The phone's static X25519 identity (PROTOCOL.md section 3). One random
+/// 32-byte master secret, made once and kept in Keystore-backed secure
+/// storage; the key pair for a browser is derived from it and the browser's
+/// key, so each browser sees a different phone key (it cannot be used to
+/// link one phone across browsers) and it survives restarts. A photo of a
+/// pairing QR reveals the pairing secret but not this key.
+abstract class LinkPhoneIdentity {
+  final Map<String, Future<SimpleKeyPair>> _keys = {};
+
+  /// The 32-byte master secret (created on first use).
+  Future<Uint8List> masterSecret();
+
+  /// This phone's static key pair for the browser with key [browserId].
+  Future<SimpleKeyPair> keyFor(String browserId) {
+    final cached = _keys[browserId];
+    if (cached != null) return cached;
+    return _keys[browserId] = () async {
+      try {
+        final seed = await hmacSha256(
+            await masterSecret(), [...utf8.encode('vauleto-link phone static v2'), 0, ...utf8.encode(browserId)]);
+        return await X25519().newKeyPairFromSeed(seed);
+      } catch (_) {
+        _keys.remove(browserId); // try again next time
+        rethrow;
+      }
+    }();
+  }
+}
+
+/// For tests: a fresh identity per instance.
+class MemoryPhoneIdentity extends LinkPhoneIdentity {
+  MemoryPhoneIdentity([Uint8List? secret]) : _secret = secret ?? linkRandomBytes(32);
+  final Uint8List _secret;
+  @override
+  Future<Uint8List> masterSecret() async => _secret;
+}
+
+/// The app's identity, in Android Keystore-backed storage.
+class SecurePhoneIdentity extends LinkPhoneIdentity {
+  static const _key = 'vauleto_link_phone_key_v1';
+  static const _storage = FlutterSecureStorage(
+    aOptions: AndroidOptions(encryptedSharedPreferences: true),
+  );
+  Future<Uint8List>? _secret;
+
+  @override
+  Future<Uint8List> masterSecret() => _secret ??= _load().catchError((Object e) {
+        _secret = null;
+        throw e;
+      });
+
+  static Future<Uint8List> _load() async {
+    try {
+      final raw = await _storage.read(key: _key);
+      if (raw != null) {
+        try {
+          return b64uDecode(raw, linkKeyLength);
+        } on LinkProtocolException {
+          // Unreadable: make a new one (paired browsers then say the phone
+          // changed and must be paired again).
+        }
+      }
+      final fresh = linkRandomBytes(linkKeyLength);
+      await _storage.write(key: _key, value: b64uEncode(fresh));
+      return fresh;
+    } on MissingPluginException {
+      // No platform (unit tests): a key for this run only.
+      return linkRandomBytes(linkKeyLength);
+    }
+  }
 }

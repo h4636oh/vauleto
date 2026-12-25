@@ -181,6 +181,7 @@ class _SetupPageState extends State<_SetupPage> {
         const SettingsTile(
           icon: LucideIcons.shieldOff,
           title: '5 wrong PINs turn this off',
+          subtitle: 'Counted by this phone\'s secure hardware (Android 12 and later)',
         ),
         const SettingsTile(
           icon: LucideIcons.x,
@@ -193,10 +194,9 @@ class _SetupPageState extends State<_SetupPage> {
     final pin = _pin.text;
     final strength = pin.isEmpty ? null : linkPinStrength(pin);
     final (hint, hintColor) = switch (strength) {
-      null => ('At least 6 digits. Longer, or with letters, is safer.', cs.onSurfaceVariant),
-      0 when linkPinProblem(pin) != null => (linkPinProblem(pin)!, cs.error),
-      0 => ('Weak: fine for a day or so. Use 8+ digits or letters for longer.', cs.error),
-      1 => ('Fair. Letters and 10+ characters make it strong.', cs.tertiary),
+      null => ('$linkPinRule.', cs.onSurfaceVariant),
+      0 => (linkPinProblem(pin) ?? linkPinRule, cs.error),
+      1 => ('Good. Longer is stronger.', cs.tertiary),
       _ => ('Strong.', cs.primary),
     };
     final keyboard = _letters ? TextInputType.visiblePassword : TextInputType.number;
@@ -272,6 +272,12 @@ class _SetupPageState extends State<_SetupPage> {
             trailing: i == _lifetime ? const Icon(LucideIcons.check) : null,
             onTap: () => setState(() => _lifetime = i),
           ),
+        if (lockedLifetimes[_lifetime].$2 == null)
+          const SettingsTile(
+            icon: LucideIcons.triangleAlert,
+            title: 'Never expires',
+            subtitle: lockedNeverWarning,
+          ),
         const SettingsFooter(
           'You confirm with your fingerprint or phone PIN. The PIN is never stored: it opens a copy of the vault '
           'key that only this phone\'s secure hardware can use.',
@@ -279,25 +285,30 @@ class _SetupPageState extends State<_SetupPage> {
       ];
 }
 
+/// The short warning shown wherever "Never" expiry is chosen or on.
+const lockedNeverWarning =
+    'Until you turn it off, anyone with this phone and that computer is only the PIN away from your documents.';
+
 /// "On until 3 Jan, 14:00" for the browser's "Use while locked" row.
 String lockedSubtitle(LinkEscrowInfo? i) {
   if (i == null) return 'Off. Copy only while Vauleto is unlocked';
   final parts = [lockedUntil(i)];
   if (i.failures > 0) parts.add('${linkEscrowMaxFailures - i.failures} tries left');
+  if (i.weakPin == true) parts.add('Weak PIN');
   return parts.join(' · ');
 }
 
-/// "On until 3 Jan, 14:00" or "On, never expires".
+/// "On until 3 Jan, 14:00" or "On · Never expires".
 String lockedUntil(LinkEscrowInfo i) {
   final exp = i.expiresAt;
-  if (exp == null) return 'On, never expires';
+  if (exp == null) return 'On · Never expires';
   return 'On until ${DateFormat.MMMd().add_Hm().format(DateTime.fromMillisecondsSinceEpoch(exp))}';
 }
 
 /// "Expires 3 Jan" (or "never expires") for the paired browser's list row.
 String lockedShort(LinkEscrowInfo i) {
   final exp = i.expiresAt;
-  if (exp == null) return 'Use while locked on';
+  if (exp == null) return 'Use while locked, never expires';
   return 'Use while locked until ${DateFormat.MMMd().format(DateTime.fromMillisecondsSinceEpoch(exp))}';
 }
 

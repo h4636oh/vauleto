@@ -20,6 +20,12 @@ class PairingScanNoCode extends PairingScanResult {
   const PairingScanNoCode();
 }
 
+/// A pairing code from an extension that speaks an older protocol version:
+/// it must be updated before pairing.
+class PairingScanOutdated extends PairingScanResult {
+  const PairingScanOutdated();
+}
+
 class PairingScanFound extends PairingScanResult {
   final LinkPairingCode code;
   const PairingScanFound(this.code);
@@ -36,11 +42,13 @@ Future<PairingScanResult> scanPairingCode({required bool camera}) async {
   final scanner = BarcodeScanner(formats: const [BarcodeFormat.qrCode]);
   try {
     final codes = await scanner.processImage(InputImage.fromFilePath(file.path));
+    var outdated = false;
     for (final c in codes) {
       final parsed = LinkPairingCode.tryParse(c.rawValue);
       if (parsed != null) return PairingScanFound(parsed);
+      outdated |= LinkPairingCode.isOutdated(c.rawValue);
     }
-    return const PairingScanNoCode();
+    return outdated ? const PairingScanOutdated() : const PairingScanNoCode();
   } finally {
     await scanner.close();
     await _deleteIfCached(file.path);

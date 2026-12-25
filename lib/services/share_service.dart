@@ -1,10 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/foundation.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
 import '../models/vault_entry.dart';
+import 'temp_files.dart';
 
 class ShareService {
   /// The document as plain text: its name, then its fields.
@@ -30,14 +30,14 @@ class ShareService {
     final text = includeText ? entryText(entry) : null;
     if (chosen.isEmpty && text == null) return false;
 
-    return AppLifecycleManager.runWithPickerIgnore(() async {
+    return AppLifecycleManager.runWithShareSheet(() async {
       final created = <File>[];
       try {
         if (chosen.isEmpty) {
           await Share.share(text!, subject: entry.rootKey);
           return true;
         }
-        final tempDir = await getTemporaryDirectory();
+        final tempDir = await TempFiles.shareDirectory();
         final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
         final base = safe.isEmpty ? 'document' : safe;
         final files = <XFile>[];
@@ -69,7 +69,7 @@ class ShareService {
 
   /// Shares a single field value via native share sheet.
   static Future<bool> shareFieldText(String label, String value) async {
-    return AppLifecycleManager.runWithPickerIgnore(() async {
+    return AppLifecycleManager.runWithShareSheet(() async {
       try {
         final text = label.isNotEmpty ? '$label: $value' : value;
         await Share.share(
@@ -89,9 +89,9 @@ class ShareService {
     final attachments = entry.resolvedAttachments;
     if (attachments.isEmpty) return false;
 
-    return AppLifecycleManager.runWithPickerIgnore(() async {
+    return AppLifecycleManager.runWithShareSheet(() async {
       try {
-        final tempDir = await getTemporaryDirectory();
+        final tempDir = await TempFiles.shareDirectory();
         final sanitizedTitle = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
         final filename = sanitizedTitle.isEmpty ? 'vauleto_attachment' : sanitizedTitle;
         final files = <XFile>[];
@@ -131,9 +131,9 @@ class ShareService {
 
   /// Shares a .vault archive file via the system share sheet.
   static Future<bool> shareVaultFile(String archiveJson, {String filename = 'vauleto-backup.vault'}) async {
-    return AppLifecycleManager.runWithPickerIgnore(() async {
+    return AppLifecycleManager.runWithShareSheet(() async {
       try {
-        final tempDir = await getTemporaryDirectory();
+        final tempDir = await TempFiles.shareDirectory();
         final file = File('${tempDir.path}/$filename');
         await file.writeAsString(archiveJson, flush: true);
         await Share.shareXFiles(

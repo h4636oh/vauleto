@@ -4,7 +4,7 @@
 // The real server is covered by e2e.mjs.
 //   node extension/test/discovery_test.mjs
 import {
-  COMMON_SUBNETS, FAST, PORTS, b64uDecode, b64uEncode, createPairing, discover, discoveryRound, findPhone,
+  COMMON_SUBNETS, FAST, PORTS, PROTOCOL_VERSION, b64uDecode, b64uEncode, createPairing, discover, discoveryRound, findPhone,
   gatewayCandidates, mdnsHostname, mdnsLabel, probeAddressProof, probeProof,
 } from '../src/protocol.js';
 
@@ -45,6 +45,7 @@ const other = await createPairing('Other');
   const a = mdnsHostname(label), b = mdnsHostname(label);
   ok(new RegExp(`^${label}-[a-z0-9]{6}\\.local$`).test(a) && a !== b, `fresh suffix per lookup (${a}, ${b})`);
   ok(!/vauleto/i.test(a), 'name does not say "Vauleto"');
+  ok(await mdnsLabel(pairing, 1000) !== await mdnsLabel(pairing, 1001), 'label changes every hour');
 }
 
 // ---- a fake LAN
@@ -71,7 +72,7 @@ function fakeNet(net) {
     const nonce = b64uDecode(u.searchParams.get('n'), 16);
     const p = await probeProof(secret, nonce);
     const hp = await probeAddressProof(net.badAddressProof ? b64uDecode(other.secret, 32) : secret, nonce, reportAs);
-    return new Response(JSON.stringify({ v: 1, p: b64uEncode(p), h: reportAs, hp: b64uEncode(hp) }), { status: 200 });
+    return new Response(JSON.stringify({ v: PROTOCOL_VERSION, p: b64uEncode(p), h: reportAs, hp: b64uEncode(hp) }), { status: 200 });
   };
   const fetchImpl = async (url, { signal }) => {
     const u = new URL(url);
@@ -90,7 +91,7 @@ function fakeNet(net) {
       }
       if (net.impostors?.has(u.host)) {
         await wait(5, signal);
-        return new Response(JSON.stringify({ v: 1, p: b64uEncode(new Uint8Array(32)) }), { status: 200 });
+        return new Response(JSON.stringify({ v: PROTOCOL_VERSION, p: b64uEncode(new Uint8Array(32)) }), { status: 200 });
       }
       if (u.host === net.phone) {
         await wait(net.phoneRtt ?? 15, signal);

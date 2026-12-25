@@ -39,7 +39,6 @@ dependencies:
   path: ^1.9.0
   cryptography: ^2.7.0
   dynamic_color: ^1.7.0
-  google_fonts: ^6.2.1
   intl: ^0.19.0
   shared_preferences: ^2.2.3
   image_picker: ^1.1.2
@@ -52,6 +51,7 @@ dependencies:
   google_mlkit_document_scanner: ^0.7.2
   image: ^4.14.0
   google_mlkit_barcode_scanning: ^0.12.1
+  package_info_plus: ^9.0.1
 
 
 dev_dependencies:
@@ -77,9 +77,31 @@ flutter:
   # the material Icons class.
   uses-material-design: true
 
-  # Wordmark font: Mouse Memoirs by Astigmatic (SIL OFL 1.1, see
-  # assets/fonts/MouseMemoirs-OFL.txt), used only for the "Vauleto" name.
+  # Fonts are bundled, never fetched at runtime (the app makes no cloud
+  # requests). All SIL OFL 1.1, licences next to them in assets/fonts/:
+  #  - Outfit (Outfit-OFL.txt): the app font. Static instances of
+  #    google/fonts ofl/outfit Outfit[wght].ttf at the weights the app uses.
+  #  - Fira Code (FiraCode-OFL.txt): field values. Weight 500 instance of
+  #    google/fonts ofl/firacode FiraCode[wght].ttf.
+  #  - Mouse Memoirs by Astigmatic (MouseMemoirs-OFL.txt): only the
+  #    "Vauleto" wordmark.
   fonts:
+    - family: Outfit
+      fonts:
+        - asset: assets/fonts/Outfit-Regular.ttf
+          weight: 400
+        - asset: assets/fonts/Outfit-Medium.ttf
+          weight: 500
+        - asset: assets/fonts/Outfit-SemiBold.ttf
+          weight: 600
+        - asset: assets/fonts/Outfit-Bold.ttf
+          weight: 700
+        - asset: assets/fonts/Outfit-ExtraBold.ttf
+          weight: 800
+    - family: FiraCode
+      fonts:
+        - asset: assets/fonts/FiraCode-Medium.ttf
+          weight: 500
     - family: VauletoWordmark
       fonts:
         - asset: assets/fonts/MouseMemoirs-Regular.ttf

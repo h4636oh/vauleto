@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import '../link/link_pairing.dart';
 import '../security/native_bridge.dart';
 import '../services/app_settings.dart';
@@ -16,9 +17,17 @@ import 'lock_settings_screen.dart';
 import 'scan_languages_screen.dart';
 import 'theme_screen.dart';
 
-/// App version shown under the name. Keep in step with `version:` in
-/// pubspec.yaml (no package_info dependency just for this).
-const appVersion = '0.1.0';
+/// The installed app's version name (e.g. "0.1.0"), read from the platform.
+/// Flutter's build sets Android's versionName from `version:` in pubspec.yaml,
+/// so that line is the one place to change it (the browser extension's build
+/// stamps the same value). Empty if the platform cannot say.
+Future<String> appVersion() async {
+  try {
+    return (await PackageInfo.fromPlatform()).version;
+  } catch (_) {
+    return '';
+  }
+}
 
 /// Font family of the "Vauleto" wordmark (bundled Mouse Memoirs, OFL).
 const vauletoWordmarkFont = 'VauletoWordmark';
@@ -46,7 +55,10 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _loadLockTimeout();
     _loadScanScripts();
     _loadStatus();
+    _version = appVersion();
   }
+
+  late final Future<String> _version;
 
   Set<String>? _scanScripts;
 
@@ -121,10 +133,14 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             ),
           ),
           const SizedBox(height: 2),
-          Text(
-            'Version $appVersion',
-            textAlign: TextAlign.center,
-            style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+          FutureBuilder<String>(
+            future: _version,
+            builder: (context, snap) => Text(
+              // A blank line until the platform answers, so nothing moves.
+              (snap.data ?? '').isEmpty ? ' ' : 'Version ${snap.data}',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium?.copyWith(color: muted),
+            ),
           ),
           const SizedBox(height: 8),
 

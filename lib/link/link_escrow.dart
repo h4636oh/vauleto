@@ -4,27 +4,44 @@
 //
 // For each browser that has it on, the phone keeps one more copy of the
 // database key ("link copy"), sealed so that opening it needs BOTH
-//   (a) this phone's secure hardware: an HMAC-SHA256 Android Keystore key per
-//       browser that needs no user authentication but can never leave the
-//       Keystore (StrongBox if present, else the TEE; LinkEscrowStore.kt), and
+//   (a) this phone's secure hardware: an HMAC-SHA256 Android Keystore "PIN
+//       key" per browser that needs no user authentication but can never
+//       leave the Keystore (StrongBox if present, else the TEE;
+//       LinkEscrowStore.kt), and
 //   (b) the PIN, stretched with Argon2id (per-browser random salt).
 //
 //   a    = Argon2id(PIN, salt)                    (64 MiB, 3 passes, 32 bytes)
-//   h    = KeystoreHMAC(browser key, "vauleto-link pin v1" || a)
+//   h    = KeystoreHMAC(PIN key gen g, "vauleto-link pin v1" || a)
 //   KEK  = HKDF-SHA256(ikm = h || a, salt, info = "vauleto-link escrow v1" || browser id)
 //   copy = AES-256-GCM(KEK, dbKey, aad = "vauleto-link escrow v1" || browser id)
 //
-// Every PIN guess therefore costs an Argon2id run AND a call into this
-// phone's Keystore; a copy of the app's files is useless elsewhere. The PIN
-// is never stored. Wrong PINs are counted inside the sealed, MAC'd record
-// (5 → the copy and its Keystore key are deleted), with a growing delay.
+// Every PIN guess therefore costs an Argon2id run AND a use of this phone's
+// Keystore key; a copy of the app's files is useless elsewhere. The PIN is
+// never stored.
+//
+// Limiting guesses (5 wrong PINs → the copy and its keys are deleted):
+// - The count lives in the sealed, MAC'd record, with a growing delay.
+// - Android 12+: the PIN key is created with a use limit
+//   (setMaxUsageCount(linkEscrowMaxFailures + 1)): one use to seal, then at
+//   most 5 PIN tries. Android's Keystore enforces and keeps that count, out
+//   of reach of this app's files, so restoring an older record (lower count)
+//   buys no guesses; the count of used tries is also read back from the
+//   Keystore (KeyInfo) and wins over the record's. A right PIN re-seals the
+//   copy under a new PIN key (next generation in its alias, fresh limit) and
+//   deletes the old one, so an old record names a key that no longer exists.
+// - Each record carries a sequence number; the highest written is kept apart
+//   (sealed) and an older record is refused (catches file-level restores).
+// - Time (expiry, delays) comes from a clock that cannot be set back: the
+//   wall clock, but never less than the last time seen plus the uptime since
+//   (elapsedRealtime, boot count).
 //
 // "Remember on this browser" tickets work the same way with a random 256-bit
-// ticket in place of the PIN (no Argon2id needed: it is already random). The
-// phone keeps only the ticket-sealed copy, never the ticket.
+// ticket in place of the PIN (no Argon2id, no use limit: nothing to guess),
+// under a separate "aux" Keystore key that also MACs the records.
 import 'dart:async';
 import 'dart:convert';
 import 'dart:isolate';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
@@ -40,6 +57,9 @@ import 'link_server.dart';
 
 /// Wrong PINs in a row (across connections) before the copy is deleted.
 const int linkEscrowMaxFailures = 5;
+
+/// Keystore use limit of a PIN key: one use to seal, then the PIN tries.
+const int linkEscrowPinKeyUses = linkEscrowMaxFailures + 1;
 
 /// Most remembered-browser tickets kept per browser (newest win).
 const int linkEscrowMaxTickets = 3;
@@ -76,13 +96,18 @@ Duration linkEscrowBackoff(int failures) => switch (failures) {
       _ => const Duration(seconds: 60),
     };
 
-/// Why [pin] is not acceptable, or null. At least 6 characters (digits or
-/// letters), at most 64; no repeated or straight runs like 111111 or 123456.
+/// The PIN rule, as shown in the setup page.
+const linkPinRule = 'At least 8 characters with a letter, or at least 10 digits';
+
+/// Why [pin] is not acceptable for a new copy, or null: at least 8
+/// characters including a letter, or (digits only) at least 10 digits; at
+/// most 64; no repeated or straight runs like 1111111111 or 0123456789.
 String? linkPinProblem(String pin) {
-  if (pin.length < 6) return 'Use at least 6 characters';
   if (pin.length > 64) return 'Use at most 64 characters';
   if (pin.trim() != pin) return 'No spaces at the start or end';
-  if (RegExp(r'^\d+$').hasMatch(pin)) {
+  final digitsOnly = RegExp(r'^\d+$').hasMatch(pin);
+  if (digitsOnly) {
+    if (pin.length < 10) return 'Use at least 10 digits, or 8+ characters with a letter';
     final d = pin.codeUnits;
     final same = d.every((c) => c == d.first);
     var up = true, down = true;
@@ -91,35 +116,81 @@ String? linkPinProblem(String pin) {
       if (d[i] != d[i - 1] - 1) down = false;
     }
     if (same || up || down) return 'Too easy to guess';
+    return null;
   }
+  if (pin.length < 8) return 'Use at least 8 characters (with a letter), or 10+ digits';
+  if (!RegExp(r'\p{L}', unicode: true).hasMatch(pin)) return 'Add a letter, or use 10+ digits only';
+  if (pin.runes.toSet().length == 1) return 'Too easy to guess';
   return null;
 }
 
-/// 0 weak (6-7 digits) · 1 fair (8+ digits or short mixed) · 2 strong.
+/// 0 not allowed · 1 fair (the minimum) · 2 strong (12+ mixed, 14+ digits).
 int linkPinStrength(String pin) {
   if (linkPinProblem(pin) != null) return 0;
   final digitsOnly = RegExp(r'^\d+$').hasMatch(pin);
-  if (digitsOnly) return pin.length >= 10 ? 1 : (pin.length >= 8 ? 1 : 0);
-  return pin.length >= 10 ? 2 : 1;
+  return pin.length >= (digitsOnly ? 14 : 12) ? 2 : 1;
 }
 
 // ------------------------------------------------------------- platform --
 
+/// Which of a browser's Keystore keys (LinkEscrowStore.kt): the use-limited
+/// PIN key (by generation; 0 is [legacy]), the unlimited [aux] key (record
+/// MAC, tickets), or the single key of records made before both existed.
+enum LinkEscrowKey { pin, aux, legacy }
+
+/// A PIN key as the Keystore describes it.
+class LinkEscrowKeyInfo {
+  const LinkEscrowKeyInfo(this.level, this.remaining);
+
+  /// "strongbox", "tee" or "software".
+  final String? level;
+
+  /// Uses left: -1 no limit; null: the phone cannot limit uses (Android 11
+  /// or older).
+  final int? remaining;
+
+  bool get limited => remaining != null && remaining! >= 0;
+}
+
+/// Time since boot (cannot be set) and the boot count (null if unknown).
+class LinkUptime {
+  const LinkUptime(this.elapsed, this.boot);
+  final int elapsed;
+  final int? boot;
+}
+
 /// The hardware half (LinkEscrowStore.kt). Replaced in tests.
 abstract class LinkEscrowPlatform {
-  /// HMAC-SHA256 with the browser's Keystore key (created when [create]).
-  /// Throws [LinkEscrowGone] when the key does not exist.
-  Future<Uint8List> hmac(String id, Uint8List data, {bool create = false});
+  /// HMAC-SHA256 with one of the browser's Keystore keys (created when
+  /// [create]; PIN keys with [maxUses] where the phone supports it).
+  /// Throws [LinkEscrowGone] when the key does not exist (or was used up,
+  /// or the screen lock was removed: then the copy is already deleted).
+  Future<Uint8List> hmac(String id, Uint8List data,
+      {LinkEscrowKey key = LinkEscrowKey.legacy, int gen = 0, bool create = false, int? maxUses});
 
-  /// "strongbox", "tee", "software" or null (no key).
-  Future<String?> keyLevel(String id);
+  /// The PIN key of generation [gen], or null when it does not exist.
+  Future<LinkEscrowKeyInfo?> keyInfo(String id, int gen);
+
+  /// Creates the key that dies with the screen lock; false if unsupported.
+  Future<bool> guard(String id);
+
+  /// Deletes all PIN keys of [id] but generation [keep].
+  Future<void> prune(String id, int keep);
+
   Future<void> put(String id, String data, int? expiresAt);
   Future<String?> get(String id);
   Future<Map<String, String?>> all();
 
-  /// Deletes the record and the Keystore key.
+  /// Deletes the record and all its Keystore keys (and its high-water mark).
   Future<void> delete(String id);
   Future<void> deleteAll();
+
+  /// Null when not available.
+  Future<LinkUptime?> uptime();
+
+  /// Small sealed values kept apart from the records ([key]: [a-z0-9_]).
+  Future<String?> getMeta(String key);
+  Future<void> putMeta(String key, String? data);
 }
 
 class LinkEscrowGone implements Exception {
@@ -131,9 +202,17 @@ class MethodChannelLinkEscrowPlatform implements LinkEscrowPlatform {
   static const channel = MethodChannel('com.h4636oh.vauleto/link_escrow');
 
   @override
-  Future<Uint8List> hmac(String id, Uint8List data, {bool create = false}) async {
+  Future<Uint8List> hmac(String id, Uint8List data,
+      {LinkEscrowKey key = LinkEscrowKey.legacy, int gen = 0, bool create = false, int? maxUses}) async {
     try {
-      return (await channel.invokeMethod<Uint8List>('hmac', {'id': id, 'data': data, 'create': create}))!;
+      return (await channel.invokeMethod<Uint8List>('hmac', {
+        'id': id,
+        'data': data,
+        'key': key.name,
+        'gen': gen,
+        'create': create,
+        'maxUses': maxUses,
+      }))!;
     } on PlatformException catch (e) {
       if (e.code == 'gone') throw const LinkEscrowGone();
       rethrow;
@@ -141,10 +220,17 @@ class MethodChannelLinkEscrowPlatform implements LinkEscrowPlatform {
   }
 
   @override
-  Future<String?> keyLevel(String id) async {
-    final m = await channel.invokeMapMethod<String, Object?>('keyInfo', {'id': id});
-    return m?['exists'] == true ? m!['level'] as String? : null;
+  Future<LinkEscrowKeyInfo?> keyInfo(String id, int gen) async {
+    final m = await channel.invokeMapMethod<String, Object?>('keyInfo', {'id': id, 'gen': gen});
+    if (m?['exists'] != true) return null;
+    return LinkEscrowKeyInfo(m!['level'] as String?, (m['remaining'] as num?)?.toInt());
   }
+
+  @override
+  Future<bool> guard(String id) async => await channel.invokeMethod<String>('guard', {'id': id}) == 'ok';
+
+  @override
+  Future<void> prune(String id, int keep) => channel.invokeMethod('prune', {'id': id, 'keep': keep});
 
   @override
   Future<void> put(String id, String data, int? expiresAt) =>
@@ -162,6 +248,19 @@ class MethodChannelLinkEscrowPlatform implements LinkEscrowPlatform {
 
   @override
   Future<void> deleteAll() => channel.invokeMethod('deleteAll');
+
+  @override
+  Future<LinkUptime?> uptime() async {
+    final m = await channel.invokeMapMethod<String, Object?>('uptime');
+    final el = (m?['elapsed'] as num?)?.toInt();
+    return el == null ? null : LinkUptime(el, (m!['boot'] as num?)?.toInt());
+  }
+
+  @override
+  Future<String?> getMeta(String key) => channel.invokeMethod<String>('getMeta', {'key': key});
+
+  @override
+  Future<void> putMeta(String key, String? data) => channel.invokeMethod('putMeta', {'key': key, 'data': data});
 }
 
 // ------------------------------------------------------------ access log --
@@ -247,8 +346,11 @@ class _Ticket {
   }
 }
 
+const _keep = Object();
+
 class _Record {
   _Record({
+    required this.version,
     required this.browserId,
     required this.created,
     required this.expiresAt,
@@ -257,8 +359,19 @@ class _Record {
     required this.kdf,
     this.failures = 0,
     this.lastAttempt,
+    this.lastElapsed,
+    this.lastBoot,
     this.tickets = const [],
+    this.gen = 0,
+    this.seq = 0,
+    this.hwBase,
+    this.level,
+    this.weak,
   });
+
+  /// 1: one legacy Keystore key for everything; 2: use-limited PIN key
+  /// (generation [gen]) and an aux key.
+  final int version;
   final String browserId;
   final int created;
   final int? expiresAt;
@@ -266,23 +379,65 @@ class _Record {
   final Uint8List copy;
   final EscrowKdf kdf;
   final int failures;
-  final int? lastAttempt;
-  final List<_Ticket> tickets;
 
-  _Record copyWith({int? failures, int? lastAttempt, List<_Ticket>? tickets}) => _Record(
+  /// Trusted time, uptime and boot of the last PIN try (for the delay).
+  final int? lastAttempt;
+  final int? lastElapsed;
+  final int? lastBoot;
+  final List<_Ticket> tickets;
+  final int gen;
+
+  /// Grows with every write; older records are refused.
+  final int seq;
+
+  /// Uses the PIN key had left right after sealing (null: no use limit).
+  final int? hwBase;
+
+  /// Where the PIN key lives ("strongbox", "tee", "software").
+  final String? level;
+
+  /// The PIN breaks today's rules (null: not known, set before them).
+  final bool? weak;
+
+  LinkEscrowKey get pinKey => version >= 2 ? LinkEscrowKey.pin : LinkEscrowKey.legacy;
+  LinkEscrowKey get auxKey => version >= 2 ? LinkEscrowKey.aux : LinkEscrowKey.legacy;
+
+  _Record copyWith({
+    int? version,
+    Uint8List? copy,
+    int? failures,
+    Object? lastAttempt = _keep,
+    Object? lastElapsed = _keep,
+    Object? lastBoot = _keep,
+    List<_Ticket>? tickets,
+    int? gen,
+    int? seq,
+    Object? hwBase = _keep,
+    Object? level = _keep,
+    bool? weak,
+  }) =>
+      _Record(
+        version: version ?? this.version,
         browserId: browserId,
         created: created,
         expiresAt: expiresAt,
         salt: salt,
-        copy: copy,
+        copy: copy ?? this.copy,
         kdf: kdf,
         failures: failures ?? this.failures,
-        lastAttempt: lastAttempt ?? this.lastAttempt,
+        lastAttempt: identical(lastAttempt, _keep) ? this.lastAttempt : lastAttempt as int?,
+        lastElapsed: identical(lastElapsed, _keep) ? this.lastElapsed : lastElapsed as int?,
+        lastBoot: identical(lastBoot, _keep) ? this.lastBoot : lastBoot as int?,
         tickets: tickets ?? this.tickets,
+        gen: gen ?? this.gen,
+        seq: seq ?? this.seq,
+        hwBase: identical(hwBase, _keep) ? this.hwBase : hwBase as int?,
+        level: identical(level, _keep) ? this.level : level as String?,
+        weak: weak ?? this.weak,
       );
 
   Map<String, Object?> toJson() => {
-        'v': 1,
+        'v': version,
         'id': browserId,
         'at': created,
         'exp': expiresAt,
@@ -291,13 +446,24 @@ class _Record {
         'kdf': kdf.toJson(),
         'fail': failures,
         'last': lastAttempt,
+        if (version >= 2) ...{
+          'lastEl': lastElapsed,
+          'lastBoot': lastBoot,
+          'gen': gen,
+          'seq': seq,
+          'hw': hwBase,
+          'lvl': level,
+          'weak': weak,
+        },
         'tickets': [for (final t in tickets) t.toJson()],
       };
 
   static _Record? tryFromJson(Object? j) {
-    if (j is! Map || j['v'] != 1) return null;
+    if (j is! Map || (j['v'] != 1 && j['v'] != 2)) return null;
     try {
+      final v = j['v'] as int;
       return _Record(
+        version: v,
         browserId: j['id'] as String,
         created: j['at'] as int,
         expiresAt: j['exp'] as int?,
@@ -306,7 +472,14 @@ class _Record {
         kdf: EscrowKdf.fromJson(j['kdf']),
         failures: j['fail'] as int,
         lastAttempt: j['last'] as int?,
+        lastElapsed: j['lastEl'] as int?,
+        lastBoot: j['lastBoot'] as int?,
         tickets: [for (final t in (j['tickets'] as List? ?? const [])) ?_Ticket.tryFromJson(t)],
+        gen: v >= 2 ? j['gen'] as int : 0,
+        seq: (j['seq'] as int?) ?? 0,
+        hwBase: j['hw'] as int?,
+        level: j['lvl'] as String?,
+        weak: j['weak'] as bool?,
       );
     } catch (_) {
       return null;
@@ -322,6 +495,9 @@ class LinkEscrowInfo {
     required this.expiresAt,
     required this.failures,
     required this.remembered,
+    this.level,
+    this.hardwareLimit = false,
+    this.weakPin,
   });
   final String browserId;
   final int created;
@@ -332,6 +508,15 @@ class LinkEscrowInfo {
 
   /// Live "remember on this browser" tickets.
   final int remembered;
+
+  /// Where the PIN key lives ("strongbox", "tee", "software"; null unknown).
+  final String? level;
+
+  /// The 5-try limit is also enforced by the Keystore (Android 12+).
+  final bool hardwareLimit;
+
+  /// True: the PIN breaks today's rules; null: set before them, not known.
+  final bool? weakPin;
 }
 
 /// Storage id of a browser's record and Keystore key: no browser key in
@@ -392,6 +577,28 @@ Future<Uint8List?> _open(List<int> kek, List<int> sealed, List<int> aad) async {
   }
 }
 
+/// The lowest the true time can be, given the last trusted reading
+/// ([lastTrusted] at uptime [lastElapsed], boot [lastBoot]), and now: the
+/// wall clock [wall], uptime [up]. Setting the clock back cannot move it
+/// back; within one boot it keeps counting with the uptime, and after a
+/// reboot it adds at least the time since that boot.
+@visibleForTesting
+int linkTrustedNow({
+  required int wall,
+  LinkUptime? up,
+  int? lastTrusted,
+  int? lastElapsed,
+  int? lastBoot,
+}) {
+  if (lastTrusted == null) return wall;
+  var floor = lastTrusted;
+  if (up != null && lastElapsed != null) {
+    final rebooted = (up.boot != null && lastBoot != null && up.boot != lastBoot) || up.elapsed < lastElapsed;
+    floor = rebooted ? lastTrusted + up.elapsed : lastTrusted + (up.elapsed - lastElapsed);
+  }
+  return math.max(wall, floor);
+}
+
 // ----------------------------------------------------------------- escrow --
 
 /// Keeps the per-browser link copies and answers the link server's unlock
@@ -404,6 +611,7 @@ class LinkEscrow implements LinkLockedAccess {
     LinkAccessLog? log,
     LinkDataSource Function(Uint8List dbKey)? sourceFor,
     this.notify = _platformNotify,
+    this.pinProblem = linkPinProblem,
   })  : platform = platform ?? const MethodChannelLinkEscrowPlatform(),
         clock = clock ?? DateTime.now,
         log = log ?? LinkAccessLog(),
@@ -413,6 +621,8 @@ class LinkEscrow implements LinkLockedAccess {
 
   final LinkEscrowPlatform platform;
   final EscrowKdf kdf;
+
+  /// The wall clock; see [_time] for the one that cannot be set back.
   final DateTime Function() clock;
   final LinkAccessLog log;
 
@@ -422,6 +632,10 @@ class LinkEscrow implements LinkLockedAccess {
 
   /// Posts `title` / `text` as a notification (generic on the lock screen).
   final Future<void> Function(String title, String text) notify;
+
+  /// The rule a new PIN must meet ([linkPinProblem]). PINs set under older,
+  /// weaker rules keep working (and are flagged).
+  final String? Function(String pin) pinProblem;
 
   static const _channel = MethodChannel('com.h4636oh.vauleto/link');
   static Future<void> _platformNotify(String title, String text) async {
@@ -436,7 +650,11 @@ class LinkEscrow implements LinkLockedAccess {
 
   final Map<String, Future<void>> _serial = {};
 
-  int get _now => clock().millisecondsSinceEpoch;
+  /// How far the trusted clock is ahead of the wall clock (last reading).
+  int _skew = 0;
+
+  /// Trusted time for synchronous checks ([allows]); [_time] is the real one.
+  int get _now => clock().millisecondsSinceEpoch + _skew;
 
   Future<T> _one<T>(String id, Future<T> Function() f) {
     final prev = _serial[id] ?? Future.value();
@@ -452,25 +670,69 @@ class LinkEscrow implements LinkLockedAccess {
     return c.future;
   }
 
+  /// Now, by a clock that setting the phone's clock back cannot move back
+  /// ([linkTrustedNow]); remembers the reading for next time.
+  Future<({int now, LinkUptime? up})> _time() async {
+    final wall = clock().millisecondsSinceEpoch;
+    LinkUptime? up;
+    try {
+      up = await platform.uptime();
+    } catch (_) {}
+    Map? last;
+    try {
+      final raw = await platform.getMeta('clock');
+      if (raw != null) last = jsonDecode(raw) as Map;
+    } catch (_) {}
+    final now = linkTrustedNow(
+      wall: wall,
+      up: up,
+      lastTrusted: (last?['t'] as num?)?.toInt(),
+      lastElapsed: (last?['el'] as num?)?.toInt(),
+      lastBoot: (last?['boot'] as num?)?.toInt(),
+    );
+    try {
+      await platform.putMeta('clock', jsonEncode({'t': now, 'el': up?.elapsed, 'boot': up?.boot}));
+    } catch (_) {}
+    _skew = math.max(0, now - wall);
+    return (now: now, up: up);
+  }
+
   // ---- records ----
 
-  Future<String> _mac(String id, String body) async =>
-      b64uEncode(await platform.hmac(id, Uint8List.fromList(utf8.encode('$_recordLabel\u0000$body'))));
+  Future<String> _mac(String id, LinkEscrowKey key, String body, {bool create = false}) async => b64uEncode(
+      await platform.hmac(id, Uint8List.fromList(utf8.encode('$_recordLabel\u0000$body')), key: key, create: create));
 
-  Future<void> _write(_Record r) async {
+  /// Highest sequence number written for [id] (kept apart from the record).
+  Future<int> _hi(String id) async {
+    try {
+      return int.tryParse(await platform.getMeta('hi_$id') ?? '') ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  /// Writes [r] with the next sequence number; returns what was written.
+  Future<_Record> _write(_Record r) async {
     final id = linkEscrowId(r.browserId);
-    final body = jsonEncode(r.toJson());
-    await platform.put(id, jsonEncode({'body': body, 'mac': await _mac(id, body)}), r.expiresAt);
+    final v2 = r.version >= 2;
+    final next = v2 ? r.copyWith(seq: math.max(r.seq, await _hi(id)) + 1) : r;
+    final body = jsonEncode(next.toJson());
+    await platform.put(id, jsonEncode({'body': body, 'mac': await _mac(id, next.auxKey, body, create: v2)}),
+        next.expiresAt);
+    // After the record: a crash in between leaves the mark behind, not ahead.
+    if (v2) await platform.putMeta('hi_$id', '${next.seq}');
+    return next;
   }
 
   /// The record if present and intact (sealed by the Keystore, MAC checks
-  /// out, names [browserId]); anything else is deleted and null returned.
-  Future<_Record?> _read(String browserId) async {
+  /// out, names [browserId], not older than the last one written); anything
+  /// else is deleted and null returned.
+  Future<_Record?> _read(String browserId, {String? browserName}) async {
     final id = linkEscrowId(browserId);
     final raw = await platform.get(id);
     if (raw == null) return null;
     final r = await _parse(id, raw);
-    if (r == null || r.browserId != browserId) {
+    if (r == null || r.browserId != browserId || await _rolledBack(id, r, browserName ?? 'A browser')) {
       await platform.delete(id);
       return null;
     }
@@ -483,8 +745,10 @@ class LinkEscrow implements LinkLockedAccess {
       final outer = jsonDecode(raw) as Map;
       final body = outer['body'] as String;
       final mac = b64uDecode(outer['mac'], 32);
-      if (!constantTimeEquals(mac, b64uDecode(await _mac(id, body), 32))) return null;
-      return _Record.tryFromJson(jsonDecode(body));
+      final r = _Record.tryFromJson(jsonDecode(body));
+      if (r == null) return null;
+      if (!constantTimeEquals(mac, b64uDecode(await _mac(id, r.auxKey, body), 32))) return null;
+      return r;
     } on LinkEscrowGone {
       return null;
     } catch (_) {
@@ -492,28 +756,59 @@ class LinkEscrow implements LinkLockedAccess {
     }
   }
 
-  bool _expired(int? at) => at != null && at <= _now;
+  /// An older record than the last one written: someone restored files.
+  Future<bool> _rolledBack(String id, _Record r, String browserName) async {
+    if (r.version < 2 || r.seq >= await _hi(id)) return false;
+    await log.add(browserName, 'An older copy was restored: Use while locked turned off');
+    unawaited(notify('Browser access while locked turned off',
+        'Its stored copy was replaced with an older one. Turn it on again in Browser link.'));
+    return true;
+  }
 
-  LinkEscrowInfo _info(_Record r) => LinkEscrowInfo(
+  /// Wrong PINs in a row: the record's count, or what the Keystore says was
+  /// used of the PIN key's limit, whichever is more (restoring an older
+  /// record cannot lower it). Null when the PIN key is gone.
+  Future<int?> _failures(String id, _Record r) async {
+    if (r.version < 2) return r.failures;
+    final LinkEscrowKeyInfo? ki;
+    try {
+      ki = await platform.keyInfo(id, r.gen);
+    } catch (_) {
+      return r.failures;
+    }
+    if (ki == null) return null;
+    final base = r.hwBase, left = ki.remaining;
+    if (base == null || left == null || left < 0) return r.failures;
+    return math.max(r.failures, base - left);
+  }
+
+  bool _expiredAt(int? at, int now) => at != null && at <= now;
+  bool _expired(int? at) => _expiredAt(at, _now);
+
+  LinkEscrowInfo _info(_Record r, [int? failures]) => LinkEscrowInfo(
         browserId: r.browserId,
         created: r.created,
         expiresAt: r.expiresAt,
-        failures: r.failures,
+        failures: failures ?? r.failures,
         remembered: r.tickets.where((t) => !_expired(t.expiresAt)).length,
+        level: r.level,
+        hardwareLimit: r.version >= 2 && r.hwBase != null,
+        weakPin: r.weak,
       );
 
-  void _publish(String browserId, _Record? r) {
+  void _publish(String browserId, _Record? r, [int? failures]) {
     final m = Map.of(browsers.value);
     if (r == null) {
       m.remove(browserId);
     } else {
-      m[browserId] = _info(r);
+      m[browserId] = _info(r, failures);
     }
     browsers.value = Map.unmodifiable(m);
   }
 
-  /// Reads all records: drops expired or damaged ones and those of browsers
-  /// that are no longer paired ([paired], when given).
+  /// Reads all records: drops expired, damaged or restored ones, those whose
+  /// PIN key is gone and those of browsers that are no longer paired
+  /// ([paired], when given).
   Future<void> load({Set<String>? paired}) async {
     final m = <String, LinkEscrowInfo>{};
     final Map<String, String?> all;
@@ -522,14 +817,28 @@ class LinkEscrow implements LinkLockedAccess {
     } catch (_) {
       return;
     }
+    final now = (await _time()).now;
     for (final e in all.entries) {
       final r = await _parse(e.key, e.value);
-      if (r == null || linkEscrowId(r.browserId) != e.key || _expired(r.expiresAt) ||
-          (paired != null && !paired.contains(r.browserId))) {
+      if (r == null ||
+          linkEscrowId(r.browserId) != e.key ||
+          _expiredAt(r.expiresAt, now) ||
+          (paired != null && !paired.contains(r.browserId)) ||
+          await _rolledBack(e.key, r, 'A browser')) {
         await platform.delete(e.key);
         continue;
       }
-      m[r.browserId] = _info(r);
+      final failures = await _failures(e.key, r);
+      if (failures == null || failures >= linkEscrowMaxFailures) {
+        await platform.delete(e.key);
+        continue;
+      }
+      if (r.version >= 2) {
+        try {
+          await platform.prune(e.key, r.gen); // keys left by an interrupted re-seal
+        } catch (_) {}
+      }
+      m[r.browserId] = _info(r, failures);
     }
     browsers.value = Map.unmodifiable(m);
   }
@@ -537,10 +846,11 @@ class LinkEscrow implements LinkLockedAccess {
   // ---- turning it on and off ----
 
   /// Turns "Use while locked" on for [browserId]: seals [dbKey] under [pin]
-  /// and a new Keystore key, and proves the copy opens. [lifetime] null:
-  /// never expires. Replaces an earlier copy (new PIN). Wipes [dbKey].
-  /// Returns where the key lives ("strongbox", "tee", "software").
-  Future<String?> enable({
+  /// and a new use-limited Keystore key, and proves the copy opens.
+  /// [lifetime] null: never expires. Replaces an earlier copy (new PIN).
+  /// Wipes [dbKey]. Returns what was set up (where the key lives, whether
+  /// the try limit is enforced by the Keystore).
+  Future<LinkEscrowInfo> enable({
     required String browserId,
     required String browserName,
     required String pin,
@@ -548,15 +858,20 @@ class LinkEscrow implements LinkLockedAccess {
     Duration? lifetime,
   }) =>
       _one(browserId, () async {
-        final problem = linkPinProblem(pin);
-        if (problem != null) throw ArgumentError(problem);
+        final problem = pinProblem(pin);
+        if (problem != null) {
+          _wipe(dbKey);
+          throw ArgumentError(problem);
+        }
         final id = linkEscrowId(browserId);
         Uint8List? a, kek, check;
         try {
-          await platform.delete(id); // a new PIN means a new Keystore key, too
+          await platform.delete(id); // a new PIN means new Keystore keys, too
+          final now = (await _time()).now;
           final salt = linkRandomBytes(32);
           a = await _argon2(pin, salt, kdf);
-          final h = await platform.hmac(id, _cat([utf8.encode(_pinLabel), a]), create: true);
+          final h = await platform.hmac(id, _cat([utf8.encode(_pinLabel), a]),
+              key: LinkEscrowKey.pin, gen: 1, create: true, maxUses: linkEscrowPinKeyUses);
           final aad = _cat([utf8.encode(_escrowLabel), utf8.encode(browserId)]);
           kek = await _hkdf(_cat([h, a]), salt, aad);
           final copy = await _seal(kek, dbKey, aad);
@@ -564,19 +879,26 @@ class LinkEscrow implements LinkLockedAccess {
           if (check == null || !constantTimeEquals(check, dbKey)) {
             throw StateError('The protected copy did not open; nothing was changed');
           }
-          final now = _now;
-          final r = _Record(
+          final ki = await platform.keyInfo(id, 1);
+          try {
+            await platform.guard(id);
+          } catch (_) {}
+          final r = await _write(_Record(
+            version: 2,
             browserId: browserId,
             created: now,
             expiresAt: lifetime == null ? null : now + lifetime.inMilliseconds,
             salt: salt,
             copy: copy,
             kdf: kdf,
-          );
-          await _write(r);
+            gen: 1,
+            hwBase: ki != null && ki.limited ? ki.remaining : null,
+            level: ki?.level,
+            weak: false,
+          ));
           _publish(browserId, r);
           await log.add(browserName, 'Use while locked turned on');
-          return await platform.keyLevel(id);
+          return _info(r);
         } catch (_) {
           await platform.delete(id);
           _publish(browserId, null);
@@ -590,7 +912,7 @@ class LinkEscrow implements LinkLockedAccess {
       });
 
   /// Turns it off for [browserId]: deletes the copy, its tickets and its
-  /// Keystore key ([why] goes to the access log).
+  /// Keystore keys ([why] goes to the access log).
   Future<void> disable(String browserId, {String? browserName, String why = 'Use while locked turned off'}) =>
       _one(browserId, () async {
         final had = browsers.value.containsKey(browserId);
@@ -610,9 +932,8 @@ class LinkEscrow implements LinkLockedAccess {
   Future<void> forgetRemembered(String browserId) => _one(browserId, () async {
         final r = await _read(browserId);
         if (r == null) return _publish(browserId, null);
-        final next = r.copyWith(tickets: const []);
-        await _write(next);
-        _publish(browserId, next);
+        final next = await _write(r.copyWith(tickets: const []));
+        _publish(browserId, next, browsers.value[browserId]?.failures);
       });
 
   // ---- LinkLockedAccess ----
@@ -635,6 +956,75 @@ class LinkEscrow implements LinkLockedAccess {
   int attemptsLeft(String browserId) =>
       linkEscrowMaxFailures - (browsers.value[browserId]?.failures ?? linkEscrowMaxFailures);
 
+  Future<LinkUnlockRefused> _gone(String id, String browserId) async {
+    await platform.delete(id);
+    _publish(browserId, null);
+    return const LinkUnlockRefused('not_enabled', fatal: true);
+  }
+
+  Future<LinkUnlockRefused> _locked(String id, String browserId, String browserName) async {
+    await platform.delete(id);
+    _publish(browserId, null);
+    await log.add(browserName, 'Too many wrong PINs: Use while locked turned off');
+    unawaited(notify('Browser access while locked turned off',
+        '$browserName entered a wrong PIN $linkEscrowMaxFailures times. Turn it on again in Browser link.'));
+    return const LinkUnlockRefused('pin_locked', fatal: true);
+  }
+
+  /// Milliseconds until the next PIN try is allowed. Within one boot by the
+  /// uptime (the clock cannot shorten it), else by the trusted clock.
+  int _wait(_Record r, int failures, int now, LinkUptime? up) {
+    if (failures <= 0) return 0;
+    final b = linkEscrowBackoff(failures).inMilliseconds;
+    final el = r.lastElapsed;
+    final sameBoot = up != null &&
+        el != null &&
+        up.elapsed >= el &&
+        (up.boot == null || r.lastBoot == null || up.boot == r.lastBoot);
+    if (sameBoot) return el + b - up.elapsed;
+    return (r.lastAttempt ?? 0) + b - now;
+  }
+
+  /// After a right PIN: the same copy under a new PIN key (next generation,
+  /// fresh use limit), so the used-up tries do not carry over and older
+  /// records name a key that no longer exists. Null if that failed (the old
+  /// key stays).
+  Future<_Record?> _reseal(String id, _Record r, Uint8List a, Uint8List dbKey, List<int> aad) async {
+    final gen = r.gen + 1;
+    Uint8List? kek, check;
+    try {
+      final h = await platform.hmac(id, _cat([utf8.encode(_pinLabel), a]),
+          key: LinkEscrowKey.pin, gen: gen, create: true, maxUses: linkEscrowPinKeyUses);
+      kek = await _hkdf(_cat([h, a]), r.salt, aad);
+      final copy = await _seal(kek, dbKey, aad);
+      check = await _open(kek, copy, aad);
+      if (check == null || !constantTimeEquals(check, dbKey)) throw StateError('re-seal');
+      final ki = await platform.keyInfo(id, gen);
+      if (r.version < 2) {
+        try {
+          await platform.guard(id);
+        } catch (_) {}
+      }
+      return r.copyWith(
+        version: 2,
+        gen: gen,
+        copy: copy,
+        hwBase: ki != null && ki.limited ? ki.remaining : null,
+        level: ki?.level,
+        // Tickets of a legacy record hang off the legacy key, deleted next.
+        tickets: r.version < 2 ? const [] : null,
+      );
+    } catch (_) {
+      try {
+        await platform.prune(id, r.gen);
+      } catch (_) {}
+      return null;
+    } finally {
+      _wipe(kek);
+      _wipe(check);
+    }
+  }
+
   @override
   Future<LinkUnlockResult> unlock(
     String browserId,
@@ -644,12 +1034,14 @@ class LinkEscrow implements LinkLockedAccess {
     int remember = 0,
   }) =>
       _one(browserId, () async {
-        final r = await _read(browserId);
+        final r = await _read(browserId, browserName: browserName);
         if (r == null) {
           _publish(browserId, null);
           return const LinkUnlockRefused('not_enabled', fatal: true);
         }
-        if (_expired(r.expiresAt)) {
+        final t = await _time();
+        final now = t.now;
+        if (_expiredAt(r.expiresAt, now)) {
           await platform.delete(linkEscrowId(browserId));
           _publish(browserId, null);
           await log.add(browserName, 'Use while locked expired');
@@ -660,24 +1052,27 @@ class LinkEscrow implements LinkLockedAccess {
         final id = linkEscrowId(browserId);
 
         if (ticket != null) {
-          final live = r.tickets.where((t) => !_expired(t.expiresAt)).toList();
-          for (final t in live) {
-            Uint8List? kek;
+          final live = r.tickets.where((x) => !_expiredAt(x.expiresAt, now)).toList();
+          if (live.isNotEmpty) {
+            final Uint8List h;
             try {
-              final h = await platform.hmac(id, _cat([utf8.encode(_ticketLabel), ticket]));
-              kek = await _hkdf(_cat([h, ticket]), t.salt, aadTicket);
-              final key = await _open(kek, t.copy, aadTicket);
-              if (key != null) {
-                if (live.length != r.tickets.length) await _write(r.copyWith(tickets: live));
-                await log.add(browserName, 'Connected while locked (remembered)');
-                return LinkUnlocked(sourceFor(key), ticketExpires: t.expiresAt, accessExpires: r.expiresAt);
-              }
+              h = await platform.hmac(id, _cat([utf8.encode(_ticketLabel), ticket]), key: r.auxKey);
             } on LinkEscrowGone {
-              await platform.delete(id);
-              _publish(browserId, null);
-              return const LinkUnlockRefused('not_enabled', fatal: true);
-            } finally {
-              _wipe(kek);
+              return _gone(id, browserId);
+            }
+            for (final x in live) {
+              Uint8List? kek;
+              try {
+                kek = await _hkdf(_cat([h, ticket]), x.salt, aadTicket);
+                final key = await _open(kek, x.copy, aadTicket);
+                if (key != null) {
+                  if (live.length != r.tickets.length) await _write(r.copyWith(tickets: live));
+                  await log.add(browserName, 'Connected while locked (remembered)');
+                  return LinkUnlocked(sourceFor(key), ticketExpires: x.expiresAt, accessExpires: r.expiresAt);
+                }
+              } finally {
+                _wipe(kek);
+              }
             }
           }
           // Not ours (forgotten, expired, or from an earlier copy): the
@@ -685,18 +1080,26 @@ class LinkEscrow implements LinkLockedAccess {
           return LinkUnlockRefused('bad_ticket', left: linkEscrowMaxFailures - r.failures);
         }
 
+        final failures = await _failures(id, r);
+        if (failures == null) return _gone(id, browserId);
+        if (failures >= linkEscrowMaxFailures) return _locked(id, browserId, browserName);
         if (pin == null || pin.isEmpty || pin.length > 64) {
-          return LinkUnlockRefused('bad_request', left: linkEscrowMaxFailures - r.failures);
+          return LinkUnlockRefused('bad_request', left: linkEscrowMaxFailures - failures);
         }
-        final now = _now;
-        final wait = (r.lastAttempt ?? 0) + linkEscrowBackoff(r.failures).inMilliseconds - now;
-        if (r.failures > 0 && wait > 0) {
-          return LinkUnlockRefused('try_later', left: linkEscrowMaxFailures - r.failures, waitMs: wait);
+        final wait = _wait(r, failures, now, t.up);
+        if (wait > 0) {
+          _publish(browserId, r, failures);
+          return LinkUnlockRefused('try_later', left: linkEscrowMaxFailures - failures, waitMs: wait);
         }
         // Count the attempt before trying it, so killing the app mid-way
-        // cannot give free guesses; a right PIN resets it below.
-        final counted = r.copyWith(failures: r.failures + 1, lastAttempt: now);
-        await _write(counted);
+        // cannot give free guesses; a right PIN resets it below. (The
+        // Keystore's own use count backs this up on Android 12+.)
+        final counted = await _write(r.copyWith(
+          failures: failures + 1,
+          lastAttempt: now,
+          lastElapsed: t.up?.elapsed,
+          lastBoot: t.up?.boot,
+        ));
         _publish(browserId, counted);
 
         Uint8List? a, kek, key;
@@ -704,65 +1107,70 @@ class LinkEscrow implements LinkLockedAccess {
           a = await _argon2(pin, r.salt, r.kdf);
           final Uint8List h;
           try {
-            h = await platform.hmac(id, _cat([utf8.encode(_pinLabel), a]));
+            h = await platform.hmac(id, _cat([utf8.encode(_pinLabel), a]), key: r.pinKey, gen: r.gen);
           } on LinkEscrowGone {
-            await platform.delete(id);
-            _publish(browserId, null);
-            return const LinkUnlockRefused('not_enabled', fatal: true);
+            return await _gone(id, browserId);
           }
           kek = await _hkdf(_cat([h, a]), r.salt, aadEscrow);
           key = await _open(kek, r.copy, aadEscrow);
+          _wipe(kek);
+
+          if (key == null) {
+            final n = counted.failures;
+            if (n >= linkEscrowMaxFailures) return await _locked(id, browserId, browserName);
+            await log.add(browserName, 'Wrong PIN');
+            unawaited(notify('Wrong PIN from $browserName',
+                '${linkEscrowMaxFailures - n} tries left before browser access while locked turns off'));
+            return LinkUnlockRefused('wrong_pin',
+                left: linkEscrowMaxFailures - n, waitMs: linkEscrowBackoff(n).inMilliseconds);
+          }
+
+          // Right PIN: a fresh PIN key (and the record moves to version 2).
+          final resealed = await _reseal(id, counted, a, key, aadEscrow);
+          var next = (resealed ?? counted).copyWith(failures: 0, weak: pinProblem(pin) != null);
+          Uint8List? newTicket;
+          int? ticketExpires;
+          if (remember != 0) {
+            final want = remember < 0 ? null : now + remember * 1000;
+            // Never longer than the access itself.
+            ticketExpires =
+                r.expiresAt == null ? want : (want == null || want > r.expiresAt! ? r.expiresAt : want);
+            newTicket = linkRandomBytes(32);
+            final salt = linkRandomBytes(32);
+            final th = await platform.hmac(id, _cat([utf8.encode(_ticketLabel), newTicket]),
+                key: next.auxKey, create: next.version >= 2);
+            final tkek = await _hkdf(_cat([th, newTicket]), salt, aadTicket);
+            final copy = await _seal(tkek, key, aadTicket);
+            _wipe(tkek);
+            final keep = [
+              ...next.tickets.where((x) => !_expiredAt(x.expiresAt, now)),
+              _Ticket(salt, copy, now, ticketExpires),
+            ];
+            next = next.copyWith(
+                tickets: keep.sublist(keep.length > linkEscrowMaxTickets ? keep.length - linkEscrowMaxTickets : 0));
+          }
+          next = await _write(next);
+          if (resealed != null) {
+            try {
+              await platform.prune(id, next.gen); // the old PIN key (or the legacy one)
+            } catch (_) {}
+          }
+          _publish(browserId, next);
+          await log.add(
+              browserName, newTicket == null ? 'Connected while locked (PIN)' : 'Connected while locked (PIN, remembered)');
+          final source = sourceFor(key);
+          key = null; // owned by the source now
+          return LinkUnlocked(
+            source,
+            ticket: newTicket,
+            ticketExpires: ticketExpires,
+            accessExpires: r.expiresAt,
+          );
         } finally {
           _wipe(a);
           _wipe(kek);
+          _wipe(key);
         }
-
-        if (key == null) {
-          final failures = counted.failures;
-          if (failures >= linkEscrowMaxFailures) {
-            await platform.delete(id);
-            _publish(browserId, null);
-            await log.add(browserName, 'Too many wrong PINs: Use while locked turned off');
-            unawaited(notify('Browser access while locked turned off',
-                '$browserName entered a wrong PIN $linkEscrowMaxFailures times. Turn it on again in Browser link.'));
-            return const LinkUnlockRefused('pin_locked', fatal: true);
-          }
-          await log.add(browserName, 'Wrong PIN');
-          unawaited(notify('Wrong PIN from $browserName',
-              '${linkEscrowMaxFailures - failures} tries left before browser access while locked turns off'));
-          return LinkUnlockRefused('wrong_pin',
-              left: linkEscrowMaxFailures - failures, waitMs: linkEscrowBackoff(failures).inMilliseconds);
-        }
-
-        // Right PIN.
-        var next = counted.copyWith(failures: 0);
-        Uint8List? newTicket;
-        int? ticketExpires;
-        if (remember != 0) {
-          final want = remember < 0 ? null : now + remember * 1000;
-          // Never longer than the access itself.
-          ticketExpires = r.expiresAt == null ? want : (want == null || want > r.expiresAt! ? r.expiresAt : want);
-          newTicket = linkRandomBytes(32);
-          final salt = linkRandomBytes(32);
-          final h = await platform.hmac(id, _cat([utf8.encode(_ticketLabel), newTicket]));
-          final tkek = await _hkdf(_cat([h, newTicket]), salt, aadTicket);
-          final copy = await _seal(tkek, key, aadTicket);
-          _wipe(tkek);
-          final keep = [
-            ...r.tickets.where((t) => !_expired(t.expiresAt)),
-            _Ticket(salt, copy, now, ticketExpires),
-          ];
-          next = next.copyWith(tickets: keep.sublist(keep.length > linkEscrowMaxTickets ? keep.length - linkEscrowMaxTickets : 0));
-        }
-        await _write(next);
-        _publish(browserId, next);
-        await log.add(browserName, newTicket == null ? 'Connected while locked (PIN)' : 'Connected while locked (PIN, remembered)');
-        return LinkUnlocked(
-          sourceFor(key),
-          ticket: newTicket,
-          ticketExpires: ticketExpires,
-          accessExpires: r.expiresAt,
-        );
       });
 
   @override

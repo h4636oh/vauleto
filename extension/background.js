@@ -6,6 +6,7 @@
 //    window that is already open).
 // There is at most one such window: its id is kept in storage.session (memory
 // only) and the window is focused instead of opening another.
+globalThis.importScripts?.('clipboard_clear.js'); // Chrome; Firefox lists it in manifest background.scripts
 const ext = globalThis.browser ?? globalThis.chrome;
 const WINDOW_PAGE = 'popup.html?window';
 const SIZE = { width: 420, height: 640 };

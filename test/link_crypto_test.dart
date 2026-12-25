@@ -23,32 +23,34 @@ void main() {
       extLong: seq(32, 10),
       extEph: seq(32, 20),
       extNonce: seq(32, 30),
+      phoneStatic: seq(32, 60),
       phoneEph: seq(32, 40),
       phoneNonce: seq(32, 50),
     );
 
     test('HKDF session keys and confirmations', () async {
-      final k = await deriveSessionKeys(seq(32, 1), seq(32, 100), seq(32, 200), t);
-      expect(toHex(k.e2p), '30cf30c98c80f447d54ad800581f5c826af27c0ba4cd688a98f9ff1426013706');
-      expect(toHex(k.p2e), 'f4fe37904dc563a947c47fa4cb4768e9d8db04d0d25aea734800d677d1bbeea0');
-      expect(toHex(k.macExt), '025a6823818a6f12c36d34f21cac2e736d16c1e9196092ee5e70f0e2b9770f78');
-      expect(toHex(k.macPhone), '31bfdf98aef1df8dc7fc46ed74471faf95c265c132b55165c6637c796ec16aed');
-      expect(toHex(await confirmExt(k, t)), '7b3ae9277947237476d0df57536e48bb55af7d18daa7b8b39bace1c652bb702a');
-      expect(toHex(await confirmPhone(k, t)), '1fcb951f316ebdee7a420a192169029bfd168e28957d097fc42ef04050188d1e');
+      final k = await deriveSessionKeys(seq(32, 1), seq(32, 100), seq(32, 150), seq(32, 200), t);
+      expect(toHex(k.e2p), 'd3b75b9b0263b55101453aab0ded3ea7e1e9de7f2a646cc3193b70b640061e25');
+      expect(toHex(k.p2e), 'cd47b670f24214446afb10863a5a21b8deb818e859ed211fc026b2680f249acc');
+      expect(toHex(k.macExt), '154b7a662eaae43cbaaa70ca418fd41f7f5d0e6ddddfa51c558e3fc37b2d096f');
+      expect(toHex(k.macPhone), '3c8b7900b600c0b80541d5060dc2e28a2eda9514708590d023eee06cb10155be');
+      expect(toHex(await confirmExt(k, t)), '9280820b6ff18e13886743c384bf9f9091449916168b41af6fdf58347a81cd92');
+      expect(toHex(await confirmPhone(k, t)), '740ca9bbcaaeaffb65a417374a0d7667cafcff86eb772fce96772fe48f6cc052');
     });
 
     test('frame produced by the extension opens on the phone', () async {
-      final k = await deriveSessionKeys(seq(32, 1), seq(32, 100), seq(32, 200), t);
+      final k = await deriveSessionKeys(seq(32, 1), seq(32, 100), seq(32, 150), seq(32, 200), t);
       final phone = FrameCipher(sendKey: k.p2e, recvKey: k.e2p);
-      final frame = hex('00000000000000003cb6590be20e8a2619e886019c53e80ce08b592f1a674491bb6c85b968c690af4ed90130c7b327');
+      final frame = hex('00000000000000005424dde13a9b0b17881d68fe6fe53c169af231c65de87b90e2cbdca7f667cda681a2c21dfb098a');
       expect(await phone.open(frame), {'type': 'ping', 'rid': 1});
       // And the phone's own seal with the extension's key reproduces it.
       final ext = FrameCipher(sendKey: k.e2p, recvKey: k.p2e);
       expect(toHex(await ext.sealBytes(utf8.encode('{"type":"ping","rid":1}'))), toHex(frame));
     });
 
-    test('discovery tag and probe proof', () async {
-      expect(b64uEncode(await probeTag(seq(32, 200))), '-bi9oSUTRA2uH6OxJkIjvg');
+    test('discovery tag, mDNS label and probe proof', () async {
+      expect(b64uEncode(await probeTag(seq(32, 200), seq(16, 0), 1700000000)), 'tgi3jLlqOnTAdEHBXnBuWg');
+      expect(await mdnsLabel(seq(32, 200), 472222), '784c4bcadeafcee2');
       expect(toHex(await probeProof(seq(32, 200), seq(16, 0))),
           'f4ab768dd39bd604bf91762b954b900106231c7c1698f796b5cfb73031a8e590');
     });
@@ -67,24 +69,30 @@ void main() {
   });
 
   group('handshake', () {
-    test('both sides derive the same keys; wrong secret gives different keys', () async {
+    test('both sides derive the same keys; wrong secret or static key gives different keys', () async {
       final extLong = await newX25519KeyPair();
       final extEph = await newX25519KeyPair();
       final phoneEph = await newX25519KeyPair();
+      final phoneStatic = await MemoryPhoneIdentity().keyFor('browser');
+      final ps = await x25519PublicBytes(phoneStatic);
       final secret = linkRandomBytes(32);
       final nE = linkRandomBytes(32), nP = linkRandomBytes(32);
       final t = buildTranscript(
         extLong: await x25519PublicBytes(extLong),
         extEph: await x25519PublicBytes(extEph),
         extNonce: nE,
+        phoneStatic: ps,
         phoneEph: await x25519PublicBytes(phoneEph),
         phoneNonce: nP,
       );
       final pe = await x25519PublicBytes(phoneEph);
-      final extKeys = await deriveSessionKeys(await x25519(extEph, pe), await x25519(extLong, pe), secret, t);
+      final extKeys =
+          await deriveSessionKeys(await x25519(extEph, pe), await x25519(extLong, pe), await x25519(extEph, ps), secret, t);
+      final phoneDh3 = await x25519(phoneStatic, await x25519PublicBytes(extEph));
       final phoneKeys = await deriveSessionKeys(
         await x25519(phoneEph, await x25519PublicBytes(extEph)),
         await x25519(phoneEph, await x25519PublicBytes(extLong)),
+        phoneDh3,
         secret,
         t,
       );
@@ -96,6 +104,7 @@ void main() {
       final wrong = await deriveSessionKeys(
         await x25519(phoneEph, await x25519PublicBytes(extEph)),
         await x25519(phoneEph, await x25519PublicBytes(extLong)),
+        phoneDh3,
         linkRandomBytes(32),
         t,
       );
@@ -105,10 +114,30 @@ void main() {
       final other = await deriveSessionKeys(
         await x25519(phoneEph, await x25519PublicBytes(extEph)),
         await x25519(phoneEph, await x25519PublicBytes(extLong)),
+        phoneDh3,
         secret,
         t2,
       );
       expect(other.e2p, isNot(extKeys.e2p));
+      // An impostor with the secret but another static key cannot match.
+      final impostor = await MemoryPhoneIdentity().keyFor('browser');
+      final fake = await deriveSessionKeys(
+        await x25519(phoneEph, await x25519PublicBytes(extEph)),
+        await x25519(phoneEph, await x25519PublicBytes(extLong)),
+        await x25519(impostor, await x25519PublicBytes(extEph)),
+        secret,
+        t,
+      );
+      expect(constantTimeEquals(await confirmPhone(fake, t), await confirmPhone(extKeys, t)), isFalse);
+    });
+
+    test('phone identity: stable per browser, different across browsers', () async {
+      final id = MemoryPhoneIdentity();
+      final a1 = await x25519PublicBytes(await id.keyFor('a'));
+      final a2 = await x25519PublicBytes(await MemoryPhoneIdentity(await id.masterSecret()).keyFor('a'));
+      final b = await x25519PublicBytes(await id.keyFor('b'));
+      expect(a1, a2);
+      expect(a1, isNot(b));
     });
   });
 
@@ -172,7 +201,7 @@ void main() {
   group('pairing code', () {
     final pub = b64uEncode(seq(32, 1)), sec = b64uEncode(seq(32, 2));
     test('parses the extension QR text', () {
-      final c = LinkPairingCode.tryParse('vauleto-pair:1:$pub:$sec:Firefox%20on%20Linux')!;
+      final c = LinkPairingCode.tryParse('vauleto-pair:2:$pub:$sec:Firefox%20on%20Linux')!;
       expect(c.name, 'Firefox on Linux');
       expect(c.extPub, seq(32, 1));
       expect(c.secret, seq(32, 2));
@@ -183,20 +212,33 @@ void main() {
         null,
         '',
         'https://example.com',
-        'vauleto-pair:2:$pub:$sec:x',
-        'vauleto-pair:1:$pub:$sec',
-        'vauleto-pair:1:${pub}A:$sec:x',
-        'vauleto-pair:1:$pub:${b64uEncode(seq(16, 0))}:x',
-        'vauleto-pair:1:$pub=:$sec:x',
-        'vauleto-pair:1:$pub:$sec:%E0%A4%A',
+        'vauleto-pair:1:$pub:$sec:x',
+        'vauleto-pair:3:$pub:$sec:x',
+        'vauleto-pair:2:$pub:$sec',
+        'vauleto-pair:2:${pub}A:$sec:x',
+        'vauleto-pair:2:$pub:${b64uEncode(seq(16, 0))}:x',
+        'vauleto-pair:2:$pub=:$sec:x',
+        'vauleto-pair:2:$pub:$sec:%E0%A4%A',
       ]) {
         expect(LinkPairingCode.tryParse(s), isNull, reason: '$s');
       }
+      expect(LinkPairingCode.isOutdated('vauleto-pair:1:$pub:$sec:x'), isTrue);
+      expect(LinkPairingCode.isOutdated('vauleto-pair:2:$pub:$sec:x'), isFalse);
+    });
+    test('a scanned browser asks before connecting (after its first connection)', () {
+      final b = PairedBrowser.fromCode(LinkPairingCode.tryParse('vauleto-pair:2:$pub:$sec:x')!);
+      expect(b.ask, isTrue);
+      expect(b.justPaired, isTrue);
+      expect(b.copyWith(lastUsed: 1).justPaired, isFalse);
+      expect(b.v, linkProtocolVersion);
+      final old = PairedBrowser.tryFromJson({'id': 'x', 'secret': sec, 'name': 'n', 'created': 1})!;
+      expect(old.outdated, isTrue);
+      expect(PairedBrowser.tryFromJson(b.toJson())!.outdated, isFalse);
     });
     test('cleans and limits the name', () {
       final long = Uri.encodeComponent('A\u0007${'b' * 60}');
-      expect(LinkPairingCode.tryParse('vauleto-pair:1:$pub:$sec:$long')!.name, 'A${'b' * 39}');
-      expect(LinkPairingCode.tryParse('vauleto-pair:1:$pub:$sec:')!.name, 'Browser');
+      expect(LinkPairingCode.tryParse('vauleto-pair:2:$pub:$sec:$long')!.name, 'A${'b' * 39}');
+      expect(LinkPairingCode.tryParse('vauleto-pair:2:$pub:$sec:')!.name, 'Browser');
     });
     test('store replaces re-pairs and caps the list', () async {
       final store = MemoryPairingStore();

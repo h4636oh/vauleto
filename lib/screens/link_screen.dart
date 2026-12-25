@@ -152,7 +152,9 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
               title: 'Choose a picture of the code',
               onTap: () => Navigator.pop(ctx, false),
             ),
-            const SettingsFooter('Only scan a code from your own browser. Once paired, it connects by itself.'),
+            const SettingsFooter(
+                'Only scan a code from your own browser. It connects right away; later connections ask you first '
+                '(you can turn that off for the browser).'),
           ],
         ),
       ),
@@ -172,9 +174,14 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       case PairingScanNoCode():
         _snack('No Vauleto pairing code found. Hold the phone steady and fill the frame with the code.');
         return;
+      case PairingScanOutdated():
+        _snack('This browser extension is out of date. Update Vauleto Link in the browser, then pair again.');
+        return;
       case PairingScanFound(:final code):
         // Scanning the code is the approval: no extra dialog, and the
         // browser's first connection goes through without an Allow tap.
+        // Later connections ask first ("Ask before connecting", on by
+        // default; the user can turn it off per browser).
         await LinkController.pairBrowser(PairedBrowser.fromCode(code));
         await _loadPaired();
         _snack('Paired with ${code.name}. It connects in a moment.');
@@ -205,6 +212,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
   /// "Connected · Use while locked until 3 Jan" or "Last used 2 h ago".
   String _browserSubtitle(PairedBrowser b, bool connected) {
     final used = b.lastUsed;
+    if (b.outdated) return 'Update needed: remove it and pair the browser again';
     final parts = <String>[
       if (connected) 'Connected' else if (used != null) 'Last used ${linkAgo(used)}' else 'Not used yet',
       if (_escrow.browsers.value[b.id] case final info?) lockedShort(info),

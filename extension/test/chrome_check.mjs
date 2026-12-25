@@ -89,7 +89,7 @@ listeners.push((m) => {
     const e = m.params.entry;
     logs.push(`log ${e.level}: ${e.text}`);
     // Failed discovery probes (nobody there) are expected network noise.
-    const probeNoise = e.source === 'network' && /\/v1\/probe\?/.test(e.url || '');
+    const probeNoise = e.source === 'network' && /\/v2\/probe\?/.test(e.url || '');
     if (e.level === 'error' && !probeNoise) problems.push(`log: ${e.text} ${e.url || ''}`);
   }
 });
@@ -151,6 +151,18 @@ async function main() {
   assert(/var\(--outline\) transparent/.test(bars.ffColor) && bars.ffWidth === 'thin' && /not selector\(::-webkit-scrollbar\)/.test(bars.ffBlock) &&
     bars.mainColor === 'auto', 'Firefox scrollbar: thin, outline colour, only where ::-webkit-scrollbar is unknown (Chrome keeps the rounded one)');
 
+  step = 'clipboard clear from the background';
+  // The popup asks the background (clipboard_clear.js) to clear in 30 s; it
+  // writes through an offscreen document, so no page needs to stay open.
+  await send('Browser.grantPermissions', { permissions: ['clipboardReadWrite', 'clipboardSanitizedWrite'],
+    origin: `chrome-extension://${id}` }).catch(() => {});
+  await evaluate('navigator.clipboard.writeText("vauleto-clear-test")');
+  assert(await evaluate('navigator.clipboard.readText()') === 'vauleto-clear-test', 'test value on the clipboard');
+  const armed = await evaluate('chrome.runtime.sendMessage({ type: "vauleto-clipboard-arm", delayMs: 1000 })');
+  assert(armed?.armed === true, 'background scheduled the clear (alarm)');
+  await waitFor('navigator.clipboard.readText().then(t => t === "")', 8000);
+  assert(await evaluate('chrome.offscreen.hasDocument()') === false, 'clipboard cleared by the background; offscreen document closed again');
+
   step = 'pop-out window';
   assert(await evaluate('!document.getElementById("popout-button").hidden && document.getElementById("popout-button").getAttribute("aria-label") === "Open in window"'),
     '"Open in window" button in the popup header');
@@ -195,15 +207,23 @@ async function main() {
   await waitFor('!!document.querySelector(".qr-card svg path")');
   ok('QR code rendered');
   await snap('2-pairing');
-  const stored = await evaluate('chrome.storage.local.get("pairing").then(r => r.pairing && { state: r.pairing.state, kty: r.pairing.extPrivJwk.kty, crv: r.pairing.extPrivJwk.crv, name: r.pairing.name })');
-  assert(stored && stored.state === 'pending' && stored.crv === 'X25519', `pairing stored (${JSON.stringify(stored)})`);
+  const stored = await evaluate('chrome.storage.local.get("pairing").then(r => r.pairing && { state: r.pairing.state, v: r.pairing.v, jwk: "extPrivJwk" in r.pairing, priv: "extPriv" in r.pairing, name: r.pairing.name })');
+  assert(stored && stored.state === 'pending' && stored.v === 2 && !stored.jwk && !stored.priv,
+    `pairing stored without the private key in storage.local (${JSON.stringify(stored)})`);
+  const pk = await evaluate(`new Promise(res => { const r = indexedDB.open('vauleto', 1); r.onsuccess = () => {
+    const g = r.result.transaction('keys').objectStore('keys').get('pairingKey'); g.onsuccess = () => res(g.result && { extractable: g.result.extractable, alg: g.result.algorithm.name, type: g.result.type }); }; })`);
+  assert(pk && pk.extractable === false && pk.alg === 'X25519' && pk.type === 'private', `pairing key is a non-extractable X25519 CryptoKey in IndexedDB (${JSON.stringify(pk)})`);
+  assert(await evaluate('getComputedStyle(document.querySelector(".qr-card svg")).filter.includes("blur")'), 'QR is blurred until clicked');
+  await evaluate('document.querySelector(".qr-reveal").click()');
+  await waitFor('getComputedStyle(document.querySelector(".qr-card svg")).filter === "none"');
+  await sleep(250);
 
   const rect = await evaluate('(() => { const r = document.querySelector(".qr-card").getBoundingClientRect(); return {x:r.x,y:r.y,w:r.width,h:r.height}; })()');
   const shot = await s('Page.captureScreenshot', { format: 'png', clip: { x: rect.x - 20, y: rect.y - 20, width: rect.w + 40, height: rect.h + 40, scale: 2 } });
   const png = join(profile, 'qr.png');
   writeFileSync(png, Buffer.from(shot.data, 'base64'));
   const qrText = execFileSync('zbarimg', ['--raw', '-q', png]).toString('utf8').trim();
-  assert(qrText.startsWith('vauleto-pair:1:'), 'QR from the real popup decodes with zbarimg');
+  assert(qrText.startsWith('vauleto-pair:2:'), 'QR from the real popup (after a click shows it) decodes with zbarimg');
   const pairingText = await evaluate('document.querySelector("main").innerText');
   assert(pairingText.includes('Looking for your phone') && !/type|address the phone shows/i.test(pairingText.split('Can’t find')[0]),
     'pairing view searches by itself and asks for no address');
@@ -251,6 +271,7 @@ async function drive(evaluate, waitFor, qrText, s) {
   await evaluate(`(() => { const s = document.querySelector('input[type=search]'); s.value = 'asha'; s.dispatchEvent(new Event('input')); })()`);
   assert((await evaluate('document.querySelectorAll("li.doc").length')) === 1, 'search filters by person');
   assert(await evaluate('document.querySelectorAll(".field").length === 4'), 'single match expands to its fields');
+  await checkIconButtons(evaluate, 'popup', 160);
   await evaluate('document.querySelector(".field").click()');
   await waitFor('!document.getElementById("toast").hidden');
   const toastText = await evaluate('document.getElementById("toast").textContent');
@@ -273,7 +294,7 @@ async function drive(evaluate, waitFor, qrText, s) {
   assert(fileNames.join('|') === 'Passport 1.jpg|Passport scan.pdf', `scans listed under the document: ${fileNames.join(', ')}`);
   const clickFileAction = (name, label) => evaluate(`(() => { const row = [...document.querySelectorAll('li.file')]
     .find(r => r.querySelector('.file-name').textContent === ${JSON.stringify(name)});
-    [...row.querySelectorAll('button')].find(b => b.textContent === ${JSON.stringify(label)}).click(); })()`);
+    row.querySelector(${JSON.stringify(`button[aria-label="${label} ${name}"]`)}).click(); })()`);
   await evaluate('document.getElementById("toast").hidden = true');
   await clickFileAction('Passport scan.pdf', 'Download');
   const pdfBytes = await waitForDownload('Passport scan.pdf', 136);
@@ -312,10 +333,18 @@ async function drive(evaluate, waitFor, qrText, s) {
   await waitFor('!document.getElementById("incoming").hidden && document.getElementById("incoming").textContent.includes("Pushed.jpg")');
   ok('pushed scan offered in the popup');
   await snap('5-pushed-scan');
-  await evaluate(`[...document.querySelectorAll('#incoming button')].find(b => b.textContent === 'Download').click()`);
+  await evaluate(`document.querySelector('#incoming button[data-action=download]').click()`);
   reportFile('Pushed.jpg', await waitForDownload('Pushed.jpg', 694));
   ok('pushed scan downloaded');
   step = 'reconnect';
+  assert(await evaluate('chrome.storage.local.get("pairing").then(r => typeof r.pairing.phoneKey === "string" && r.pairing.state === "paired")'),
+    "the phone's static key is pinned with the pairing");
+  await reloadPopup();
+  await waitFor('(document.getElementById("connect-text")?.textContent || "").includes("Allow")', 10000);
+  ok('"Ask before connecting" is on by default after the first connection');
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  console.log(`NOASK ${await evaluate('chrome.storage.local.get("pairing").then(r => r.pairing.extPub)')}`);
+  await sleep(300);
   await reloadPopup();
   await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
   assert(await evaluate('window.vauletoTestDiscovery === undefined'), 'reopened popup reconnected by itself (real discovery, no test list)');
@@ -347,7 +376,7 @@ async function drive(evaluate, waitFor, qrText, s) {
   ok('popup reconnected by itself after the phone unlocked');
 
   step = 'use while locked';
-  assert((await ask(`ENABLE ${extPub} 493817`)) === 'ENABLED', 'Use while locked on for this browser');
+  assert((await ask(`ENABLE ${extPub} Kiwi-4938`)) === 'ENABLED', 'Use while locked on for this browser');
   assert((await ask('LOCK')) === 'LOCKED 1', 'vault locked, server keeps serving this browser');
   await waitFor('!!document.querySelector(".pin-input")', 15000);
   ok('popup asks for the PIN when the phone is locked');
@@ -376,7 +405,7 @@ async function drive(evaluate, waitFor, qrText, s) {
   await snap('8-wrong-pin');
   assert(await evaluate('document.activeElement === document.querySelector(".pin-input") && document.querySelector(".pin-input").value === ""'),
     'after a wrong PIN the field is empty and focused again');
-  await s('Input.insertText', { text: '493817' });
+  await s('Input.insertText', { text: 'Kiwi-4938' });
   await evaluate('document.querySelector("select.remember").value = "day"');
   await waitFor('!document.querySelector(".pin-form button[type=submit]").disabled', 10000);
   await evaluate('document.querySelector(".pin-input").focus()');
@@ -410,18 +439,19 @@ async function drive(evaluate, waitFor, qrText, s) {
   await win.evaluate('navigator.clipboard.writeText("")');
   const wl = await win.evaluate('[...document.querySelectorAll(".field .label")].map(e => getComputedStyle(e).whiteSpace)');
   assert(wl.every((w) => w === 'normal'), 'field labels wrap in the window (nothing cut short)');
+  await checkIconButtons(win.evaluate, 'window', 140);
 
   const dl2 = join(profile, 'downloads-window');
   mkdirSync(dl2, { recursive: true });
   await send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: dl2, eventsEnabled: true });
-  await win.evaluate(`[...[...document.querySelectorAll('li.file')].find(r => r.textContent.includes('Passport scan.pdf'))
-    .querySelectorAll('button')].find(b => b.textContent === 'Download').click()`);
+  await win.evaluate(`[...document.querySelectorAll('li.file')].find(r => r.textContent.includes('Passport scan.pdf'))
+    .querySelector('button[data-action=download]').click()`);
   const f2 = join(dl2, 'Passport scan.pdf');
   for (let t = 0; t < 15000 && !(existsSync(f2) && statSync(f2).size === 136); t += 100) await sleep(100);
   assert(existsSync(f2) && statSync(f2).size === 136, 'scan downloaded from the window (blob: link)');
 
-  await win.evaluate(`[...[...document.querySelectorAll('li.file')].find(r => r.textContent.includes('Passport 1.jpg'))
-    .querySelectorAll('button')].find(b => b.textContent === 'Preview').click()`);
+  await win.evaluate(`[...document.querySelectorAll('li.file')].find(r => r.textContent.includes('Passport 1.jpg'))
+    .querySelector('button[data-action=preview]').click()`);
   await win.waitFor('[...document.querySelectorAll("li.file .file-thumb img")].some(i => i.complete && i.naturalWidth === 64)', 15000);
   ok('photo preview shown as a thumbnail in the window');
   await evaluate(`chrome.windows.update(${win.windowId}, { width: 900, height: 720 })`);
@@ -444,8 +474,33 @@ async function drive(evaluate, waitFor, qrText, s) {
   ok('window closed: the popup connects on its own again');
 
   const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
-  assert(!leaked.includes('P1234567') && !leaked.includes('424242') && !leaked.includes('493817') && leaked.length < 2000,
+  assert(!leaked.includes('P1234567') && !leaked.includes('424242') && !leaked.includes('Kiwi-4938') && leaked.length < 2000,
     'no values, file bytes or PIN in extension storage');
+}
+
+/**
+ * Copy / preview / download are round icon-only buttons named by aria-label
+ * and tooltip; scan names keep the rest of the row on one line (at least
+ * [minName] px wide, ellipsis if longer).
+ */
+async function checkIconButtons(evaluate, where, minName) {
+  const ui = await evaluate(`(() => {
+    const box = (e) => e.getBoundingClientRect();
+    const buttons = [...document.querySelectorAll('li.doc .act')];
+    return {
+      buttons: buttons.map(b => ({ label: b.getAttribute('aria-label'), title: b.title, text: b.textContent.trim(), w: box(b).width, h: box(b).height })),
+      fieldChips: [...document.querySelectorAll('li.doc .field')].map(f => ({ label: f.getAttribute('aria-label'), text: f.querySelector('.copy').textContent.trim() })),
+      names: [...document.querySelectorAll('li.file .file-name, li.file .file-meta')].map(e => ({ text: e.textContent, w: box(e).width, h: box(e).height,
+        lh: parseFloat(getComputedStyle(e).lineHeight), ws: getComputedStyle(e).whiteSpace, to: getComputedStyle(e).textOverflow })),
+    }; })()`);
+  assert(ui.buttons.length >= 3 && ui.buttons.every((b) => b.text === '' && b.label && b.title === b.label && b.w >= 36 && b.w <= 40 && b.w === b.h),
+    `${where}: icon-only round buttons with tooltip and aria-label (${ui.buttons.map((b) => `${b.label} ${b.w}px`).join(', ')})`);
+  const labels = ui.buttons.map((b) => b.label);
+  assert(labels.includes('Copy Passport 1.jpg') && labels.includes('Download Passport 1.jpg') && labels.includes('Download Passport scan.pdf'),
+    `${where}: scan buttons name their action and file`);
+  assert(ui.fieldChips.every((f) => f.text === '' && /^Copy /.test(f.label)), `${where}: field rows show a copy icon only ("${ui.fieldChips[0]?.label}")`);
+  assert(ui.names.every((n) => n.w >= minName && n.h < n.lh * 1.5 && n.ws === 'nowrap' && n.to === 'ellipsis'),
+    `${where}: scan name and size on one line each, ${Math.round(Math.min(...ui.names.map((n) => n.w)))} px wide or more`);
 }
 
 let extId = null;

@@ -1,7 +1,6 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import 'palettes.dart';
 
 class AppTheme {
@@ -92,7 +91,7 @@ class AppTheme {
       colorScheme: colorScheme,
       brightness: colorScheme.brightness,
       scaffoldBackgroundColor: colorScheme.surface,
-      fontFamily: GoogleFonts.outfit().fontFamily,
+      fontFamily: 'Outfit', // bundled in assets/fonts (no runtime download)
       pageTransitionsTheme: _transitions,
       cardTheme: CardThemeData(
         elevation: 0,

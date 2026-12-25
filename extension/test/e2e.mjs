@@ -4,7 +4,10 @@
 //
 // Line protocol on stdio with the Dart test:
 //   node -> dart  "PAIR <qr text>"   register this pairing on the phone
-//   node -> dart  "ASK <extPub>"     turn on "Ask before connecting" for that pairing
+//   node -> dart  "ASK <extPub>"     turn on "Ask before connecting" for that pairing (and mark it used)
+//   node -> dart  "NOASK <extPub>"   turn it off (it is on by default for a scanned browser)
+//   node -> dart  "IMPOSTOR"         dart starts a second server that knows every pairing secret
+//                                    but not the phone's static key; answers "IMPOSTOR <port>"
 //   node -> dart  "PAIRS_DONE"       dart answers "GO" once all are stored
 //   node -> dart  "WAITPUSH"         dart calls pushValue('OTP','424242'), answers "PUSHED"
 //   node -> dart  "WAITPUSHFILE"     dart calls pushFile(photo), answers "PUSHED"
@@ -14,9 +17,9 @@ import { createServer } from 'node:http';
 import { connect as tcpConnect } from 'node:net';
 import { createInterface } from 'node:readline';
 import {
-  LinkError, addressToUrl, b64uDecode, b64uEncode, buildTranscript, confirmExt, connect, createPairing,
-  deriveSessionKeys, deviceNameOf, discover, findPhone, generateX25519, pairingQrText, phoneLabel, probe, probeOnce, probeTag,
-  randomBytes, x25519,
+  LinkError, PROTOCOL_VERSION, addressToUrl, b64uDecode, b64uEncode, buildTranscript, confirmExt, confirmPhone,
+  connect, createPairing, deriveSessionKeys, deviceNameOf, discover, findPhone, generateX25519, isCurrentPairing,
+  pairingQrText, phoneLabel, probe, probeOnce, probeTag, randomBytes, tagQuery, x25519,
 } from '../src/protocol.js';
 
 const port = Number(process.argv[2]);
@@ -60,26 +63,41 @@ function rawRequest(text) {
 const httpGet = (path, headers = '') => rawRequest(`GET ${path} HTTP/1.1\r\nHost: x\r\n${headers}\r\n`);
 
 async function strangerChecks(good, unknown) {
-  const tag = await probeTag(good);
+  const now = Math.floor(Date.now() / 1000);
+  // A fresh, valid query each time (each nonce works once).
+  const fresh = () => tagQuery(good);
+  const parts = async (t = now) => {
+    const nonce = randomBytes(16);
+    return { k: await probeTag(good, nonce, t), n: b64uEncode(nonce), t };
+  };
+  const p1 = await parts(), p2 = await parts();
   const n = b64uEncode(randomBytes(16));
+  const unknownNonce = randomBytes(16);
+  // What protocol 1 sent: a static tag, HMAC(S, "vauleto-link probe v1")[0..16].
+  const k = await crypto.subtle.importKey('raw', b64uDecode(good.secret, 32), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const v1Tag = b64uEncode(new Uint8Array(await crypto.subtle.sign('HMAC', k, new TextEncoder().encode('vauleto-link probe v1'))).subarray(0, 16));
   const silent = [
     ['/', 'plain GET /'],
-    ['/v1', 'GET /v1 without a tag'],
-    [`/v1/probe?n=${n}`, 'probe without a tag'],
-    [`/v1/probe?k=${b64uEncode(randomBytes(16))}&n=${n}`, 'probe with a random tag'],
-    [`/v1/probe?k=${await probeTag(unknown)}&n=${n}`, 'probe with the tag of a pairing the phone never scanned'],
-    [`/v1/probe?k=${tag}`, 'probe with the right tag but no nonce'],
-    [`/v1/probe?k=${tag}&n=${n}`, 'right tag from a web page origin', 'Origin: https://evil.example\r\n'],
-    [`/v2/probe?k=${tag}&n=${n}`, 'right tag on another path'],
+    ['/v2', 'GET /v2 without a tag'],
+    [`/v2/probe?n=${n}&t=${now}`, 'probe without a tag'],
+    [`/v2/probe?k=${b64uEncode(randomBytes(16))}&n=${n}&t=${now}`, 'probe with a random tag'],
+    [`/v2/probe?k=${await probeTag(unknown, unknownNonce, now)}&n=${b64uEncode(unknownNonce)}&t=${now}`,
+      'probe with the tag of a pairing the phone never scanned'],
+    [`/v2/probe?k=${p1.k}&t=${now}`, 'probe with the right tag but no nonce'],
+    [`/v2/probe?k=${p1.k}&n=${p1.n}`, 'probe with the right tag but no time'],
+    [`/v2/probe?k=${p1.k}&n=${b64uEncode(randomBytes(16))}&t=${now}`, 'probe whose tag belongs to another nonce'],
+    [`/v2/probe?${await fresh()}`, 'right tag from a web page origin', 'Origin: https://evil.example\r\n'],
+    [`/v1/probe?${await fresh()}`, 'right tag on another path'],
+    [`/v1/probe?k=${v1Tag}&n=${n}`, 'protocol 1 static tag'],
   ];
   for (const [path, what, headers] of silent) {
     const got = await httpGet(path, headers);
     assert(got.length === 0, `${what}: no answer at all (connection dropped, 0 bytes)`);
   }
-  const post = await rawRequest(`POST /v1/probe?k=${tag}&n=${n} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n`);
+  const post = await rawRequest(`POST /v2/probe?k=${p2.k}&n=${p2.n}&t=${p2.t} HTTP/1.1\r\nHost: x\r\nContent-Length: 0\r\n\r\n`);
   assert(post.length === 0, 'POST with the right tag: no answer');
   const wsNoTag = await new Promise((r) => {
-    const ws = new WebSocket(`ws://${phone}/v1`);
+    const ws = new WebSocket(`ws://${phone}/v2`);
     ws.onopen = () => { ws.close(); r('open'); };
     ws.onerror = () => r('error');
   });
@@ -100,6 +118,9 @@ async function main() {
   console.log(`PAIR ${pairingQrText(good)}`);
   console.log(`PAIR ${pairingQrText(denied)}`);
   console.log(`PAIR ${pairingQrText(asking)}`);
+  assert(isCurrentPairing(good) && good.v === PROTOCOL_VERSION && !('extPrivJwk' in good) && good.extPriv.extractable === false,
+    'pairing key is a non-extractable CryptoKey');
+  assert(pairingQrText(good).startsWith(`vauleto-pair:${PROTOCOL_VERSION}:`), 'QR carries the protocol version');
   console.log(`ASK ${denied.extPub}`);
   console.log(`ASK ${asking.extPub}`);
   console.log('PAIRS_DONE');
@@ -107,12 +128,16 @@ async function main() {
 
   step = 'stranger probes';
   await strangerChecks(good, unknown);
-  const ok200 = await httpGet(`/v1/probe?k=${await probeTag(good)}&n=${b64uEncode(randomBytes(16))}`,
-    'Origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n');
+  const q = await tagQuery(good);
+  const ok200 = await httpGet(`/v2/probe?${q}`, 'Origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n');
   const head = ok200.toString('latin1');
   assert(/^HTTP\/1\.1 200/.test(head) && /access-control-allow-origin: chrome-extension:\/\/abcdefghijklmnop/i.test(head),
     'right tag + nonce from an extension origin: 200 with CORS for that origin');
   assert(!/vauleto|dart/i.test(head.split('\r\n\r\n')[0]), 'reply headers carry no product banner');
+  const replayed = await httpGet(`/v2/probe?${q}`, 'Origin: chrome-extension://abcdefghijklmnopabcdefghijklmnop\r\n');
+  assert(replayed.length === 0, 'the same tag again (a recorded probe replayed): no answer');
+  const skewed = await probeOnce(phone, { ...good, clockOffset: 30 * 60 * 1000 });
+  assert(skewed.hit, 'a browser clock 30 minutes off still finds the phone');
 
   step = 'discovery';
   // A decoy HTTP server that answers every probe with a made-up proof.
@@ -120,7 +145,7 @@ async function main() {
   const decoy = createServer((req, res) => {
     decoyHits++;
     res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ v: 1, p: b64uEncode(randomBytes(32)) }));
+    res.end(JSON.stringify({ v: PROTOCOL_VERSION, p: b64uEncode(randomBytes(32)) }));
   });
   await new Promise((r) => decoy.listen(0, '127.0.0.1', r));
   const decoyAddr = `127.0.0.1:${decoy.address().port}`;
@@ -166,6 +191,18 @@ async function main() {
   });
   assert(!statuses.includes('awaiting_approval') && !statuses.includes('waiting'),
     `auto-pair: freshly paired browser connected (handshake ${Date.now() - tConnect} ms) with no Allow tap (statuses: ${statuses.join(',')})`);
+  assert(typeof session.phoneKey === 'string' && b64uDecode(session.phoneKey, 32).length === 32,
+    'the phone presented its static key (pinned with the pairing from now on)');
+  good.phoneKey = session.phoneKey;
+  good.state = 'paired';
+  assert(Number.isSafeInteger(session.clockOffset) && Math.abs(session.clockOffset) < 5000, 'ready carries the phone clock');
+  // Now that it has connected once, tags must be within an hour of the phone's clock.
+  for (const [d, what] of [[-2 * 3600, 'made 2 hours ago'], [2 * 3600, 'for 2 hours ahead']]) {
+    const nonce = randomBytes(16);
+    const t = Math.floor(Date.now() / 1000) + d;
+    const got = await httpGet(`/v2/probe?k=${await probeTag(good, nonce, t)}&n=${b64uEncode(nonce)}&t=${t}`);
+    assert(got.length === 0, `probe with a valid tag ${what}: no answer`);
+  }
   assert(session.phoneName === 'Vauleto Test Phone', 'ready message names the phone');
   // This server has no device name (an older phone, or none known): the
   // extension falls back to "your phone".
@@ -257,6 +294,48 @@ async function main() {
   for (let i = 0; i < 60 && !closedWith; i++) await sleep(50);
   assert(closedWith !== null, 'phone closes the connection on a replayed frame');
 
+  step = 'ask before connecting is the default';
+  {
+    const st = [];
+    const again = await connect({ url, pairing: good, requirePinned: true, onStatus: (x) => st.push(x) });
+    assert(st.includes('awaiting_approval') && again.phoneKey === good.phoneKey,
+      'a scanned browser asks before connecting by default (only its first connection after the scan did not)');
+    again.close();
+    console.log(`NOASK ${good.extPub}`);
+    await sleep(200);
+  }
+
+  step = 'phone identity';
+  await expectError(connect({ url, pairing: { ...good, phoneKey: b64uEncode(randomBytes(32)) } }), 'phone_changed',
+    'a phone with another static key than the pinned one is refused');
+  await expectError(connect({ url, pairing: { ...good, phoneKey: undefined }, requirePinned: true }), 'phone_changed',
+    'a paired browser without a pinned key accepts no phone');
+  console.log('IMPOSTOR');
+  const impostorLine = await nextLine();
+  assert(impostorLine.startsWith('IMPOSTOR '), 'impostor phone started');
+  const impostorAddr = `127.0.0.1:${impostorLine.split(' ')[1]}`;
+  assert(await probe(impostorAddr, good), 'the impostor (it knows the pairing secret, e.g. from a photo of the QR) passes the probe');
+  await expectError(connect({ url: addressToUrl(impostorAddr).url, pairing: good, requirePinned: true }), 'phone_changed',
+    'but cannot pose as the phone: its static key is not the pinned one');
+  await expectError(fakeStaticHello(good, impostorAddr), 'phone_auth_failed',
+    'nor by sending the real phone\'s static key (it cannot compute DH with it)');
+
+  step = 'frame limits';
+  {
+    // Before the handshake: a big frame closes the socket at once.
+    const ws = new WebSocket(`ws://${phone}/v2?${await tagQuery(good)}`);
+    await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+    const closed = new Promise((r) => ws.addEventListener('close', (e) => r(e.code)));
+    ws.send('x'.repeat(100 * 1024));
+    const code = await Promise.race([closed, sleep(3000).then(() => 'open')]);
+    assert(code !== 'open', `100 KiB frame before the handshake: connection closed (${code})`);
+    // After it: a large request (far above the pre-handshake limit) is fine.
+    const s5 = await connect({ url, pairing: good, requirePinned: true });
+    const big = await s5._request({ type: 'ping', pad: 'p'.repeat(300 * 1024) });
+    assert(big.type === 'pong', 'a 300 KiB request after the handshake is accepted');
+    s5.close();
+  }
+
   step = 'tampered frame';
   {
     const s2 = await connect({ url, pairing: good });
@@ -294,7 +373,7 @@ async function main() {
   step = 'negative handshakes';
   await expectError(connect({ url, pairing: unknown }), 'unreachable', 'unpaired browser cannot even open a socket');
   await expectError(mismatchedHello(good, denied), 'unknown_browser', 'tag of one browser with the key of another rejected');
-  await expectError(connect({ url, pairing: { ...good, secret: b64uEncode(randomBytes(32)) }, tag: await probeTag(good) }),
+  await expectError(connect({ url, pairing: { ...good, secret: b64uEncode(randomBytes(32)) }, tagPairing: good }),
     'phone_auth_failed',
     'wrong pairing secret rejected by the extension');
   await expectError(connect({ url, pairing: denied }), 'denied', '"Ask before connecting" + Deny: denial reported');
@@ -307,24 +386,25 @@ async function main() {
 // A client that knows the extension key but not the pairing secret, and
 // ignores the phone's (failing) confirmation to see if the phone lets it in.
 async function maliciousConfirm(pairing) {
-  const ws = new WebSocket(`ws://${phone}/v1?k=${await probeTag(pairing)}`);
+  const ws = new WebSocket(`ws://${phone}/v2?${await tagQuery(pairing)}`);
   ws.binaryType = 'arraybuffer';
   const msgs = [];
   let closed = false;
   ws.addEventListener('message', (e) => msgs.push(e.data));
   ws.addEventListener('close', () => (closed = true));
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
-  const priv = await crypto.subtle.importKey('jwk', pairing.extPrivJwk, { name: 'X25519' }, false, ['deriveBits']);
+  const priv = pairing.extPriv;
   const eph = await generateX25519();
   const extNonce = randomBytes(32);
-  ws.send(JSON.stringify({ t: 'hello', v: 1, id: pairing.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(extNonce) }));
+  ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, id: pairing.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(extNonce) }));
   while (!msgs.length) await sleep(10);
   const h = JSON.parse(msgs.shift());
   const phoneEph = b64uDecode(h.e, 32);
-  const transcript = buildTranscript({ extLong: b64uDecode(pairing.extPub), extEph: eph.publicKey, extNonce, phoneEph,
+  const phoneStatic = b64uDecode(h.s, 32);
+  const transcript = buildTranscript({ extLong: b64uDecode(pairing.extPub), extEph: eph.publicKey, extNonce, phoneStatic, phoneEph,
     phoneNonce: b64uDecode(h.n, 32) });
   const keys = await deriveSessionKeys(await x25519(eph.privateKey, phoneEph), await x25519(priv, phoneEph),
-    randomBytes(32), transcript);
+    await x25519(eph.privateKey, phoneStatic), randomBytes(32), transcript);
   ws.send(JSON.stringify({ t: 'confirm', c: b64uEncode(await confirmExt(keys, transcript)) }));
   for (let i = 0; i < 100 && !msgs.length && !closed; i++) await sleep(20);
   const reply = msgs.length && typeof msgs[0] === 'string' ? JSON.parse(msgs[0]) : null;
@@ -335,17 +415,44 @@ async function maliciousConfirm(pairing) {
 
 // Opens the door with one pairing's tag, then says hello as another browser.
 async function mismatchedHello(tagOf, helloAs) {
-  const ws = new WebSocket(`ws://${phone}/v1?k=${await probeTag(tagOf)}`);
+  const ws = new WebSocket(`ws://${phone}/v2?${await tagQuery(tagOf)}`);
   const msgs = [];
   ws.addEventListener('message', (e) => msgs.push(e.data));
   await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
   const eph = await generateX25519();
-  ws.send(JSON.stringify({ t: 'hello', v: 1, id: helloAs.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(randomBytes(32)) }));
+  ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, id: helloAs.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(randomBytes(32)) }));
   for (let i = 0; i < 100 && !msgs.length; i++) await sleep(20);
   ws.close();
   const reply = msgs.length ? JSON.parse(msgs[0]) : null;
   if (reply && reply.t === 'error') throw new LinkError(reply.code);
   throw new Error(`phone answered ${JSON.stringify(reply)}`);
+}
+
+// The impostor's view: it knows S (and so the keys of dh1/dh2) and the real
+// phone's static public key, but not its private key. Checks that the
+// extension's confirmPhone check fails when the impostor claims that key:
+// here we play the extension side against the impostor and compute what the
+// impostor could, to show its confirmation cannot match.
+async function fakeStaticHello(pairing, impostorAddr) {
+  const ws = new WebSocket(`ws://${impostorAddr}/v2?${await tagQuery(pairing)}`);
+  const msgs = [];
+  ws.addEventListener('message', (e) => msgs.push(e.data));
+  await new Promise((r, j) => { ws.onopen = r; ws.onerror = j; });
+  const eph = await generateX25519();
+  const extNonce = randomBytes(32);
+  ws.send(JSON.stringify({ t: 'hello', v: PROTOCOL_VERSION, id: pairing.extPub, e: b64uEncode(eph.publicKey), n: b64uEncode(extNonce) }));
+  for (let i = 0; i < 100 && !msgs.length; i++) await sleep(20);
+  ws.close();
+  const h = JSON.parse(msgs[0]);
+  // Swap in the pinned (real) static key, as an impostor would have to.
+  const phoneStatic = b64uDecode(pairing.phoneKey, 32);
+  const phoneEph = b64uDecode(h.e, 32);
+  const transcript = buildTranscript({ extLong: b64uDecode(pairing.extPub), extEph: eph.publicKey, extNonce, phoneStatic, phoneEph,
+    phoneNonce: b64uDecode(h.n, 32) });
+  const keys = await deriveSessionKeys(await x25519(eph.privateKey, phoneEph), await x25519(pairing.extPriv, phoneEph),
+    await x25519(eph.privateKey, phoneStatic), b64uDecode(pairing.secret, 32), transcript);
+  if (b64uEncode(await confirmPhone(keys, transcript)) !== h.c) throw new LinkError('phone_auth_failed');
+  throw new Error('impostor produced a valid confirmation');
 }
 
 const timer = setTimeout(() => {

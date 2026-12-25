@@ -5,7 +5,8 @@
 // background.js): then it uses the room it has, and the toolbar popup defers
 // to it, so only one page at a time holds a connection to the phone.
 import {
-  LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, pairingQrText, phoneLabel,
+  LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, isCurrentPairing, pairingQrText,
+  phoneLabel,
 } from './src/protocol.js';
 import { encodeQr, qrPath } from './src/qr.js';
 
@@ -83,13 +84,37 @@ function toast(text) {
   toastTimer = setTimeout(() => (toastEl.hidden = true), 2200);
 }
 
+/**
+ * Stored state. The pairing's private key is a non-extractable CryptoKey in
+ * IndexedDB (`pairingKey`); storage.local holds the rest. A pairing from an
+ * older version (protocol 1, its key an extractable JWK in storage.local) is
+ * reduced to `{outdated: true}` at once: it must be paired again.
+ */
 async function load() {
   if (!storage) return {};
-  return storage.get(['pairing', 'addresses', 'lastAddress']);
+  const saved = await storage.get(['pairing', 'addresses', 'lastAddress']);
+  const p = saved.pairing;
+  if (p && !p.outdated) {
+    const extPriv = await idbDo('readonly', (st) => st.get('pairingKey')).catch(() => null);
+    const full = { ...p, extPriv: extPriv || undefined };
+    if (isCurrentPairing(full)) {
+      saved.pairing = full;
+    } else {
+      saved.pairing = { outdated: true, phoneName: p.phoneName };
+      await storage.set({ pairing: saved.pairing });
+      await idbDo('readwrite', (st) => st.delete('pairingKey')).catch(() => {});
+    }
+  }
+  return saved;
 }
 
 async function save(patch) {
-  if (storage) await storage.set(patch);
+  if (!storage) return;
+  if (patch.pairing?.extPriv) {
+    const { extPriv: _key, ...rest } = patch.pairing;
+    patch = { ...patch, pairing: rest };
+  }
+  await storage.set(patch);
 }
 
 // ----------------------------------------------- remembered PIN (tickets) ----
@@ -103,12 +128,15 @@ async function save(patch) {
 // who copies the whole browser profile (or malware running as you) can still
 // use it until it expires; the phone shows every use.
 
+// A remembered ticket lasts at most 7 days (the phone caps it too), even when
+// the access on the phone never expires: the PIN is asked at least weekly.
+const MAX_TICKET_MS = 7 * 86400 * 1000;
 const REMEMBER = {
   none: { label: 'Don’t remember', seconds: 0 },
   session: { label: 'Until I close the browser', seconds: 86400 },
   day: { label: '1 day', seconds: 86400 },
   week: { label: '7 days', seconds: 7 * 86400 },
-  expiry: { label: 'Until access ends on the phone', seconds: -1 },
+  expiry: { label: 'Until access ends (at most 7 days)', seconds: -1 },
 };
 
 function idb() {
@@ -150,7 +178,8 @@ const unb64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
 async function storeTicket(ticket, expires, choice) {
   await forgetTicket();
   if (!ticket || choice === 'none') return;
-  const exp = Number.isSafeInteger(expires) ? expires : null;
+  const cap = Date.now() + MAX_TICKET_MS;
+  const exp = Number.isSafeInteger(expires) ? Math.min(expires, cap) : cap;
   if (choice === 'session') {
     if (sessionStore) await sessionStore.set({ ticket: { t: b64(ticket), exp } });
     return;
@@ -164,10 +193,11 @@ async function storeTicket(ticket, expires, choice) {
 async function loadTicket() {
   try {
     const now = Date.now();
+    const live = (exp) => Number.isSafeInteger(exp) && exp > now && exp <= now + MAX_TICKET_MS;
     const s = sessionStore ? (await sessionStore.get('ticket')).ticket : null;
-    if (s && (s.exp === null || s.exp > now)) return unb64(s.t);
+    if (s && live(s.exp)) return unb64(s.t);
     const l = storage ? (await storage.get('ticket')).ticket : null;
-    if (!l || (l.exp !== null && l.exp <= now)) return null;
+    if (!l || !live(l.exp)) return null;
     const key = await ticketKey(false);
     if (!key) return null;
     return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(l.iv) }, key, unb64(l.data)));
@@ -184,15 +214,12 @@ async function forgetTicket() {
 }
 
 // ---------------------------------------------------------- clipboard ----
-// Best effort: values are cleared after 30 s only while this popup is still
-// open and has kept focus (so nothing else can have been copied since). The
-// popup closes when you click into a page to paste, which ends the timer; we
-// cannot read the clipboard without the extra clipboardRead permission.
+// Copied values are cleared 30 s later by the background (clipboard_clear.js),
+// so the clear still happens after this popup closes, which it does when you
+// click into a page to paste. The toast promises the clear only when the
+// background has confirmed it is scheduled.
 
-let clearTimer = null;
-let focusLostSinceCopy = false;
-window.addEventListener('blur', () => (focusLostSinceCopy = true));
-document.addEventListener('copy', () => (focusLostSinceCopy = true));
+let clearArmed = false; // the last copy's clear is scheduled
 
 async function writeClipboard(text) {
   try {
@@ -210,17 +237,23 @@ async function writeClipboard(text) {
   }
 }
 
-function armClipboardClear() {
-  focusLostSinceCopy = false;
-  clearTimeout(clearTimer);
-  clearTimer = setTimeout(async () => {
-    if (!focusLostSinceCopy && document.hasFocus()) await writeClipboard('');
-  }, CLEAR_AFTER_MS);
+/** Asks the background to clear the clipboard in 30 s (restarting the wait). */
+async function armClipboardClear() {
+  try {
+    const r = await ext.runtime.sendMessage({ type: 'vauleto-clipboard-arm', delayMs: CLEAR_AFTER_MS });
+    clearArmed = r?.armed === true;
+  } catch {
+    clearArmed = false;
+  }
+  return clearArmed;
 }
+
+/** " · clears in 30 s" after a copy whose clear is scheduled, else nothing. */
+const clearNote = () => (clearArmed ? ` · clears in ${CLEAR_AFTER_MS / 1000} s` : '');
 
 async function copySecret(value) {
   const ok = await writeClipboard(value);
-  if (ok) armClipboardClear();
+  if (ok) await armClipboardClear();
   return ok;
 }
 
@@ -232,7 +265,7 @@ window.addEventListener('focus', async () => {
   const { label, value } = pendingCopy;
   pendingCopy = null;
   const ok = await copySecret(value);
-  toast(ok ? `${label || 'Value'} from ${phoneName()} copied · clears in 30 s` : `Could not copy the value from ${phoneName()}`);
+  toast(ok ? `${label || 'Value'} from ${phoneName()} copied${clearNote()}` : `Could not copy the value from ${phoneName()}`);
 });
 
 // -------------------------------------------------------------- scans ----
@@ -276,7 +309,7 @@ async function copyImage(file) {
     png = await canvas.convertToBlob({ type: 'image/png' });
   }
   await navigator.clipboard.write([new ClipboardItem({ 'image/png': png })]);
-  armClipboardClear();
+  await armClipboardClear();
 }
 
 /** Runs [action] ('copy' | 'download') on a fetched or pushed file, with toast. */
@@ -284,7 +317,7 @@ async function fileAction(file, action) {
   if (action === 'copy' && file.kind === 'image') {
     try {
       await copyImage(file);
-      toast(`Copied ${file.name} · clears in 30 s`);
+      toast(`Copied ${file.name}${clearNote()}`);
       return;
     } catch {
       downloadFile(file);
@@ -347,6 +380,7 @@ const ICONS = {
   more: '<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>',
   search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
   copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  download: '<path d="M12 15V3"/><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><path d="m7 10 5 5 5-5"/>',
   chevron: '<path d="m6 9 6 6 6-6"/>',
   lifeBuoy: '<circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/>',
   shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
@@ -371,6 +405,17 @@ function icon(name, cls = '') {
 const fileIcon = (kind) => icon(kind === 'pdf' ? 'pdf' : 'image', 'file-icon');
 const closeIcon = () => icon('x', 'sm');
 
+/**
+ * A round tonal icon-only button. [label] ("Copy PAN", "Download Page 1.jpg")
+ * is its accessible name and tooltip.
+ */
+function actButton(iconName, label, cls, attrs = {}) {
+  return h('button', { class: `act ${cls}`, type: 'button', title: label, 'aria-label': label, ...attrs }, icon(iconName, 'sm'));
+}
+const FILE_ACTIONS = { preview: ['eye', 'Preview'], copy: ['copy', 'Copy'], download: ['download', 'Download'] };
+const fileActionButton = (f, action, onclick) =>
+  actButton(FILE_ACTIONS[action][0], `${FILE_ACTIONS[action][1]} ${f.name}`, 'file-action', { 'data-action': action, onclick });
+
 function fileMeta(f) {
   const kind = f.kind === 'pdf' ? (f.pages > 1 ? `PDF · ${f.pages} pages` : 'PDF') : 'Photo';
   return `${kind} · ${formatSize(f.size || 0)}`;
@@ -379,17 +424,12 @@ function fileMeta(f) {
 function fileRow(doc, f) {
   const row = h('li', { class: 'file' });
   const thumb = windowMode ? thumbs.get(`${doc.id}/${f.id}`) : null;
-  const actions = f.kind === 'image'
-    ? [...(windowMode && !thumb ? [['Preview', 'preview']] : []), ['Copy', 'copy'], ['Download', 'download']]
-    : [['Download', 'download']];
+  const actions = f.kind === 'image' ? [...(windowMode && !thumb ? ['preview'] : []), 'copy', 'download'] : ['download'];
   row.append(
     windowMode ? h('span', { class: 'file-thumb' }, thumb ? h('img', { src: thumb, alt: '' }) : fileIcon(f.kind)) : fileIcon(f.kind),
     h('span', { class: 'file-text' }, h('span', { class: 'file-name', title: f.name }, f.name),
       h('span', { class: 'file-meta' }, fileMeta(f))),
-    h('span', { class: 'file-actions' }, actions.map(([label, action]) => h('button', {
-      class: 'file-action', type: 'button', title: `${label} ${f.name}`, 'data-action': action,
-      onclick: () => fetchAndAct(doc, f, action, row),
-    }, label))));
+    h('span', { class: 'file-actions' }, actions.map((action) => fileActionButton(f, action, () => fetchAndAct(doc, f, action, row)))));
   return row;
 }
 
@@ -416,9 +456,10 @@ function renderIncoming(progress) {
     fileIcon(f.kind),
     h('span', { class: 'file-text' }, h('span', { class: 'file-name', title: f.name }, f.name),
       h('span', { class: 'file-meta' }, `From ${phoneName()} · ${formatSize(f.bytes.length)}`)),
-    ...(f.kind === 'image' ? [h('button', { class: 'file-action', type: 'button', onclick: () => fileAction(f, 'copy') }, 'Copy')] : []),
-    h('button', { class: 'file-action', type: 'button', onclick: () => fileAction(f, 'download') }, 'Download'),
-    h('button', { class: 'icon-button', type: 'button', 'aria-label': 'Dismiss', onclick: () => { pushed = null; renderIncoming(); } },
+    h('span', { class: 'file-actions' },
+      f.kind === 'image' ? fileActionButton(f, 'copy', () => fileAction(f, 'copy')) : null,
+      fileActionButton(f, 'download', () => fileAction(f, 'download'))),
+    h('button', { class: 'icon-button', type: 'button', title: 'Dismiss', 'aria-label': 'Dismiss', onclick: () => { pushed = null; renderIncoming(); } },
       closeIcon()));
 }
 
@@ -493,6 +534,7 @@ async function unpair() {
   known = [];
   await forgetTicket();
   await idbDo('readwrite', (st) => st.delete('ticket')).catch(() => {});
+  await idbDo('readwrite', (st) => st.delete('pairingKey')).catch(() => {});
   if (storage) await storage.remove(['pairing', 'addresses', 'lastAddress']);
   showWelcome();
 }
@@ -518,7 +560,9 @@ function showWelcome() {
 async function startPairing(e) {
   e.target.disabled = true;
   try {
-    pairing = { ...(await createPairing(guessBrowserName())), state: 'pending' };
+    const fresh = { ...(await createPairing(guessBrowserName())), state: 'pending' };
+    await idbDo('readwrite', (st) => st.put(fresh.extPriv, 'pairingKey'));
+    pairing = fresh;
     await save({ pairing });
     showPairing();
   } catch (err) {
@@ -592,11 +636,65 @@ function searchingRow() {
     h('span', { id: 'search-text' }, 'Looking for your phone…'));
 }
 
+/**
+ * The pairing QR, blurred until clicked and blurred again after 60 s (or when
+ * the page is hidden): it holds the pairing secret, so it should not sit on
+ * screen for anyone (or any camera) to capture.
+ */
+function qrReveal(text) {
+  const svg = qrSvg(text);
+  svg.style.transition = 'filter 0.15s';
+  const hint = h('span', {
+    style: 'position:absolute;inset:0;display:flex;align-items:center;justify-content:center;text-align:center;' +
+      'padding:12px;font-weight:600;color:#111;text-shadow:0 0 6px #fff',
+  }, 'Click to show the code');
+  const box = h('button', {
+    type: 'button', class: 'qr-reveal', 'aria-label': 'Show the pairing code',
+    style: 'position:relative;display:block;width:100%;border:0;padding:0;margin:0;background:none;cursor:pointer',
+  }, svg, hint);
+  let timer = null;
+  const hide = () => {
+    clearTimeout(timer);
+    svg.style.filter = 'blur(12px)';
+    hint.style.display = 'flex';
+    box.setAttribute('aria-pressed', 'false');
+  };
+  const reveal = () => {
+    clearTimeout(timer);
+    svg.style.filter = '';
+    hint.style.display = 'none';
+    box.setAttribute('aria-pressed', 'true');
+    timer = setTimeout(hide, 60000);
+  };
+  box.addEventListener('click', () => (hint.style.display === 'none' ? hide() : reveal()));
+  document.addEventListener('visibilitychange', () => { if (document.hidden) hide(); });
+  hide();
+  return box;
+}
+
+/** A pairing from an older version of the extension: it must be paired again. */
+function showOutdated() {
+  setStatus('Pair again');
+  standardMenu();
+  const btn = h('button', { class: 'primary wide', type: 'button', onclick: async (e) => {
+    e.target.disabled = true;
+    await unpair();
+    startPairing({ target: e.target });
+  } }, 'Pair again');
+  show(h('div', { class: 'card stack' },
+    h('h1', {}, 'Pair this browser again'),
+    h('p', { class: 'muted' },
+      'Vauleto Link was updated with stronger security, and the old pairing no longer works. Pair again: ' +
+      'on the phone, remove this browser under Browser link, then scan the new code. Update Vauleto on the phone too.'),
+    btn));
+  btn.focus();
+}
+
 function showPairing(error) {
   setStatus('Not paired yet');
   standardMenu();
   show(h('div', { class: 'card' },
-    h('div', { class: 'qr-card' }, h('div', { class: 'qr' }, qrSvg(pairingQrText(pairing)))),
+    h('div', { class: 'qr-card' }, h('div', { class: 'qr' }, qrReveal(pairingQrText(pairing)))),
     h('ol', { class: 'steps' },
       h('li', {}, 'On your phone, open Vauleto › Settings › Browser link and turn it on.'),
       h('li', {}, 'Tap “Pair a browser” and scan this code.')),
@@ -780,6 +878,10 @@ const ERRORS = {
   timeout: () => `${phoneName(true)} did not answer in time.`,
   unknown_browser: () => 'The phone does not know this browser any more. Unpair (menu) and pair again.',
   phone_auth_failed: () => 'That phone does not hold this pairing. Unpair (menu) and pair again.',
+  phone_changed: () => 'This is not the phone this browser was paired with (its key changed). If you reinstalled Vauleto, ' +
+    'unpair (menu) and pair again.',
+  busy: () => `${phoneName(true)} has too many browsers connected. Close one and try again.`,
+  repair: () => 'This pairing is from an older version. Unpair (menu) and pair again.',
   bad_confirm: () => 'The phone rejected this browser’s keys. Unpair (menu) and pair again.',
   denied: () => `The connection was denied on ${phoneName()}.`,
   cancelled: () => `Cancelled. Unlock Vauleto on ${phoneName()}, or connect again to enter the PIN.`,
@@ -788,7 +890,7 @@ const ERRORS = {
   not_enabled: () => `Access while locked is off for this browser. Unlock Vauleto on ${phoneName()}.`,
   revoked: () => `Access while locked was turned off on ${phoneName()}.`,
   idle: () => `Closed after 5 minutes without use while ${phoneName()} is locked.`,
-  version: () => 'Update Vauleto on the phone and this extension.',
+  version: () => 'Update Vauleto on the phone and this extension, then pair again.',
   address: () => 'Enter the address shown on your phone, e.g. 192.168.1.23:47123',
   closed: () => `${phoneName(true)} closed the connection.`,
 };
@@ -814,6 +916,9 @@ async function startConnect(input, { fromSearch = false } = {}) {
     const s = await connect({
       url: target.url,
       pairing,
+      // The phone's key is pinned on the first connection after the scan;
+      // a paired browser accepts only that key.
+      requirePinned: pairing.state === 'paired',
       ticket,
       onTicketRejected: () => { forgetTicket(); },
       onPin: async (info) => {
@@ -857,7 +962,9 @@ async function startConnect(input, { fromSearch = false } = {}) {
     if (!/\.local:\d+$/i.test(target.address)) {
       known = [target.address, ...known.filter((a) => a !== target.address)].slice(0, 4);
     }
-    if (pairing.state !== 'paired') pairing = { ...pairing, state: 'paired' };
+    if (pairing.state !== 'paired') pairing = { ...pairing, state: 'paired', phoneKey: s.phoneKey };
+    // The phone's clock, for discovery tags (only when it is off noticeably).
+    if (s.clockOffset !== null) pairing = { ...pairing, clockOffset: Math.abs(s.clockOffset) > 5000 ? s.clockOffset : 0 };
     await save({ pairing, addresses: known });
     if (storage) await storage.remove('lastAddress');
     startKeepAlive();
@@ -911,7 +1018,7 @@ async function onPush({ label, value }) {
     toast(`${label || 'Value'} from ${phoneName()}: click this window to copy it`);
     return;
   }
-  toast(ok ? `${label || 'Value'} from ${phoneName()} copied` : `Could not copy the value from ${phoneName()}`);
+  toast(ok ? `${label || 'Value'} from ${phoneName()} copied${clearNote()}` : `Could not copy the value from ${phoneName()}`);
 }
 
 async function refreshDocs() {
@@ -946,7 +1053,7 @@ async function copyField(doc, field, button) {
   try {
     const { label, value } = await session.get(doc.id, field.path);
     const ok = await copySecret(value);
-    toast(ok ? `Copied ${label || field.label} · clears in 30 s` : 'Could not write to the clipboard');
+    toast(ok ? `Copied ${label || field.label}${clearNote()}` : 'Could not write to the clipboard');
   } catch (e) {
     const msg = { rate_limited: 'Too many requests, wait a moment', not_found: `That field changed on ${phoneName()}, refresh`,
       locked: `Vauleto is locked on ${phoneName()}` }[e.code] || 'Could not get the value';
@@ -974,13 +1081,11 @@ function renderList(listEl) {
       },
     }, h('span', { class: 'doc-text' }, h('span', { class: 'doc-title' }, d.title || 'Untitled'),
       meta ? h('span', { class: 'doc-meta' }, meta) : null), icon('chevron', 'sm chev'));
-    const quick = primary ? h('button', {
-      class: 'quick', type: 'button', title: `Copy ${primary.label}`, 'aria-label': `Copy ${primary.label}`,
-      onclick: (e) => copyField(d, primary, e.currentTarget),
-    }, icon('copy', 'sm'), primary.label) : null;
+    const quick = primary
+      ? actButton('copy', `Copy ${primary.label}`, 'quick', { onclick: (e) => copyField(d, primary, e.currentTarget) }) : null;
     const fields = open ? h('ul', { class: 'fields' }, (d.fields || []).map((f) => h('li', {},
-      h('button', { class: 'field', type: 'button', 'aria-label': `Copy ${f.label}`, onclick: (e) => copyField(d, f, e.currentTarget) },
-        h('span', { class: 'label' }, f.label), h('span', { class: 'copy' }, icon('copy', 'sm'), 'Copy'))))) : null;
+      h('button', { class: 'field', type: 'button', title: `Copy ${f.label}`, 'aria-label': `Copy ${f.label}`, onclick: (e) => copyField(d, f, e.currentTarget) },
+        h('span', { class: 'label' }, f.label), h('span', { class: 'copy' }, icon('copy', 'sm')))))) : null;
     const files = Array.isArray(d.files) ? d.files : [];
     const scans = open && (files.length || d.filesPending) ? h('ul', { class: 'files' },
       files.map((f) => fileRow(d, f)),
@@ -1107,6 +1212,7 @@ async function main() {
 
 function showStart() {
   if (!pairing) showWelcome();
+  else if (pairing.outdated) showOutdated();
   else if (pairing.state !== 'paired') showPairing();
   else showSearching();
 }

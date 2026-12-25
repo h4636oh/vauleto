@@ -6,9 +6,11 @@ import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 
-const int linkProtocolVersion = 1;
+/// Version 2 added the phone's static key to the handshake and per-request
+/// discovery tags; version 1 pairings must be paired again.
+const int linkProtocolVersion = 2;
 const int linkDefaultPort = 47123;
-const String linkLabel = 'vauleto-link v1';
+const String linkLabel = 'vauleto-link v2';
 const int linkKeyLength = 32;
 const int linkNonceLength = 32;
 
@@ -63,15 +65,16 @@ Uint8List _concat(List<List<int>> parts) {
   return b.toBytes();
 }
 
-/// label || 0x00 || extLong || extEph || extNonce || phoneEph || phoneNonce
+/// label || 0x00 || extLong || extEph || extNonce || phoneStatic || phoneEph || phoneNonce
 Uint8List buildTranscript({
   required List<int> extLong,
   required List<int> extEph,
   required List<int> extNonce,
+  required List<int> phoneStatic,
   required List<int> phoneEph,
   required List<int> phoneNonce,
 }) =>
-    _concat([utf8.encode(linkLabel), const [0], extLong, extEph, extNonce, phoneEph, phoneNonce]);
+    _concat([utf8.encode(linkLabel), const [0], extLong, extEph, extNonce, phoneStatic, phoneEph, phoneNonce]);
 
 class LinkSessionKeys {
   final Uint8List e2p; // extension -> phone AES key
@@ -101,16 +104,21 @@ Future<Uint8List> x25519(SimpleKeyPair own, List<int> peerPublic) async {
   return bytes;
 }
 
-/// HKDF-SHA256(ikm = dh1 || dh2, salt = pairing secret, info = transcript).
+/// HKDF-SHA256(ikm = dh1 || dh2 || dh3, salt = pairing secret, info = transcript).
+/// dh1 = X25519(eExt, ePhone), dh2 = X25519(extLong, ePhone),
+/// dh3 = X25519(eExt, phoneStatic): only the phone holding its static
+/// private key can compute dh3, so knowing the pairing secret (a photo of the
+/// QR) is not enough to pose as the phone.
 Future<LinkSessionKeys> deriveSessionKeys(
   List<int> dh1,
   List<int> dh2,
+  List<int> dh3,
   List<int> secret,
   List<int> transcript,
 ) async {
   final hkdf = Hkdf(hmac: Hmac.sha256(), outputLength: 128);
   final okm = Uint8List.fromList(await (await hkdf.deriveKey(
-    secretKey: SecretKey(_concat([dh1, dh2])),
+    secretKey: SecretKey(_concat([dh1, dh2, dh3])),
     nonce: secret,
     info: transcript,
   ))
@@ -128,14 +136,23 @@ Future<Uint8List> hmacSha256(List<int> key, List<int> data) async {
   return Uint8List.fromList(mac.bytes);
 }
 
-/// Bytes of the discovery tag (PROTOCOL.md section 2):
-/// HMAC-SHA256(S, "vauleto-link probe v1")[0..16]. Proves knowledge of the
-/// pairing secret without revealing it; the phone answers nothing else.
+/// Discovery tags (PROTOCOL.md section 2) are fresh per request:
+/// HMAC-SHA256(S, "vauleto-link probe v2" || nonce || u64be(t))[0..16], where
+/// `nonce` is 16 random bytes and `t` the asker's Unix time in seconds. They
+/// prove knowledge of the pairing secret without revealing it, and the phone
+/// accepts each nonce once and only while `t` is within [linkClockSkew] of
+/// its own clock, so a recorded tag cannot be replayed to find the phone.
 const int linkProbeTagLength = 16;
 const int linkProbeNonceLength = 16;
 
-Future<Uint8List> probeTag(List<int> secret) async =>
-    (await hmacSha256(secret, utf8.encode('vauleto-link probe v1'))).sublist(0, linkProbeTagLength);
+/// How far the browser's clock may be off the phone's (tags and mDNS names).
+const Duration linkClockSkew = Duration(hours: 1);
+
+Uint8List _u64(int v) => (ByteData(8)..setUint64(0, v)).buffer.asUint8List();
+
+Future<Uint8List> probeTag(List<int> secret, List<int> nonce, int unixSeconds) async =>
+    (await hmacSha256(secret, _concat([utf8.encode('vauleto-link probe v2'), nonce, _u64(unixSeconds)])))
+        .sublist(0, linkProbeTagLength);
 
 /// The phone's answer to a probe with [nonce]: HMAC-SHA256(S, "vauleto-link
 /// probe reply v1" || nonce). Lets the extension tell its phone from any
@@ -151,11 +168,16 @@ Future<Uint8List> probeAddressProof(List<int> secret, List<int> nonce, String ho
 /// Length in bytes of the mDNS name label (16 hex characters).
 const int linkMdnsLabelBytes = 8;
 
-/// The phone's mDNS host label for one pairing (PROTOCOL.md section 2):
-/// lowercase hex of HMAC-SHA256(S, "vauleto-link mdns v1")[0..8]. Meaningless
-/// to anyone without S; the extension looks up `<label>-<random>.local`.
-Future<String> mdnsLabel(List<int> secret) async {
-  final mac = await hmacSha256(secret, utf8.encode('vauleto-link mdns v1'));
+/// The mDNS label changes every hour (PROTOCOL.md section 2).
+const int linkMdnsPeriodSeconds = 3600;
+
+/// The phone's mDNS host label for one pairing in one hour (PROTOCOL.md
+/// section 2): lowercase hex of HMAC-SHA256(S, "vauleto-link mdns v2" ||
+/// u64be(period))[0..8], period = Unix seconds / 3600. Meaningless to anyone
+/// without S, and not a stable identifier across hours (or networks); the
+/// extension looks up `<label>-<random>.local`.
+Future<String> mdnsLabel(List<int> secret, int period) async {
+  final mac = await hmacSha256(secret, _concat([utf8.encode('vauleto-link mdns v2'), _u64(period)]));
   return mac.sublist(0, linkMdnsLabelBytes).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
 }
 
@@ -244,7 +266,15 @@ class LinkPairingCode {
 
   String get id => b64uEncode(extPub);
 
-  /// Parses `vauleto-pair:1:<b64u extPub>:<b64u secret>:<url-encoded name>`.
+  /// Whether [text] is a pairing code of an older protocol version (an
+  /// extension that needs updating).
+  static bool isOutdated(String? text) {
+    final parts = text?.trim().split(':') ?? const <String>[];
+    final v = parts.length > 1 && parts[0] == 'vauleto-pair' ? int.tryParse(parts[1]) : null;
+    return v != null && v < linkProtocolVersion;
+  }
+
+  /// Parses `vauleto-pair:2:<b64u extPub>:<b64u secret>:<url-encoded name>`.
   /// Returns null for anything else.
   static LinkPairingCode? tryParse(String? text) {
     if (text == null) return null;

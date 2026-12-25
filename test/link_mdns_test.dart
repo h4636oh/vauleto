@@ -118,7 +118,7 @@ void main() {
     final b = PairedBrowser(id: b64uEncode(linkRandomBytes(32)), secret: b64uEncode(secret), name: 'A', created: 1);
     await store.add(b);
     final locks = <bool>[];
-    final server = LinkServer(store: store)
+    final server = LinkServer(store: store, identity: MemoryPhoneIdentity())
       ..mdnsPortNumber = 0
       ..mdnsOnLoopback = true
       ..multicastLock = (hold) async => locks.add(hold);
@@ -126,7 +126,11 @@ void main() {
     expect(server.mdnsRunning, isTrue);
     expect(locks, [true]);
     final port = server.mdnsBoundPort!;
-    final label = await mdnsLabel(secret);
+    final period = DateTime.now().millisecondsSinceEpoch ~/ 1000 ~/ linkMdnsPeriodSeconds;
+    final label = await mdnsLabel(secret, period);
+    // Labels of other hours: the neighbours are answered (clock skew), older ones not.
+    expect(await ask(port, query('${await mdnsLabel(secret, period + 1)}-ab.local')), isNotNull);
+    expect(await ask(port, query('${await mdnsLabel(secret, period - 5)}-ab.local')), isNull);
 
     final sw = Stopwatch()..start();
     final hit = await ask(port, query('$label-k3j9qz.local'));
@@ -137,7 +141,7 @@ void main() {
     expect(answers((await ask(port, query('$label.local', type: 28)))!).single.$2, 47, reason: 'AAAA: NSEC only');
 
     // Strangers: other labels, names that merely look similar, "vauleto".
-    final other = await mdnsLabel(linkRandomBytes(32));
+    final other = await mdnsLabel(linkRandomBytes(32), period);
     for (final n in ['$other-k3j9qz.local', 'vauleto.local', '$label-k3j9qz.lan', 'x.$label.local']) {
       expect(await ask(port, query(n)), isNull, reason: n);
     }

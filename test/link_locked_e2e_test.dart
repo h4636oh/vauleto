@@ -54,6 +54,7 @@ void main() {
       clock: () => DateTime.now().add(offset),
       log: LinkAccessLog.memory(),
       notify: (t, x) async => notes.add(t),
+      pinProblem: (_) => null, // the script's 6-digit PINs predate today's PIN rules
       sourceFor: (k) {
         expect(k, dbKey, reason: 'the PIN / ticket opened the real database key');
         final s = _LockedSource(k);
@@ -62,7 +63,7 @@ void main() {
       },
     );
     final store = MemoryPairingStore();
-    final server = LinkServer(store: store)
+    final server = LinkServer(store: store, identity: MemoryPhoneIdentity())
       ..lockedAccess = escrow
       ..deviceName = 'Pixel 8';
     escrow.browsers.addListener(() => server.lockedAccessChanged()); // as LinkController does
@@ -83,7 +84,8 @@ void main() {
       final parts = line.split(' ');
       switch (parts.first) {
         case 'PAIR':
-          await store.add(PairedBrowser.fromCode(LinkPairingCode.tryParse(line.substring(5))!));
+          // "Ask before connecting" off (this test is about locked mode).
+          await store.add(PairedBrowser.fromCode(LinkPairingCode.tryParse(line.substring(5))!).copyWith(ask: false));
           server.pairingsChanged();
         case 'PAIRS_DONE':
           proc.stdin.writeln('GO');

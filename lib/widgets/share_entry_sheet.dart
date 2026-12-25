@@ -4,7 +4,6 @@ import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
-import 'package:path_provider/path_provider.dart';
 import 'package:share_plus/share_plus.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
 import '../link/link_actions.dart';
@@ -14,6 +13,7 @@ import '../services/share_service.dart';
 import 'app_snack.dart';
 import 'document_widgets.dart';
 import 'motion.dart';
+import '../services/temp_files.dart';
 
 /// What the sheet hands back: whether to include the text, which
 /// attachments, and masked copies to send instead of some photos.
@@ -65,10 +65,10 @@ class ShareEntrySheet extends StatefulWidget {
     final text = includeText ? ShareService.entryText(entry) : null;
     if (chosen.isEmpty) return false;
 
-    return AppLifecycleManager.runWithPickerIgnore(() async {
+    return AppLifecycleManager.runWithShareSheet(() async {
       Directory? dir;
       try {
-        final tempDir = await getTemporaryDirectory();
+        final tempDir = await TempFiles.shareDirectory();
         dir = await Directory('${tempDir.path}/share-${DateTime.now().microsecondsSinceEpoch}').create();
         final safe = entry.rootKey.replaceAll(RegExp(r'[^\w\s-]'), '').trim();
         final base = safe.isEmpty ? 'document' : safe;

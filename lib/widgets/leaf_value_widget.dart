@@ -1,7 +1,6 @@
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 import '../link/link_actions.dart';
 import 'package:flutter/material.dart';
-import 'package:google_fonts/google_fonts.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
 import 'app_snack.dart';
@@ -138,7 +137,8 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                     ],
                     Text(
                       widget.value,
-                      style: GoogleFonts.firaCode(
+                      style: TextStyle(
+                        fontFamily: 'FiraCode', // bundled in assets/fonts
                         fontSize: 16,
                         fontWeight: FontWeight.w500,
                         color: cs.onSurface,

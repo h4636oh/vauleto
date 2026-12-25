@@ -1,7 +1,10 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:package_info_plus/package_info_plus.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vauleto/screens/backup_screen.dart';
 import 'package:vauleto/screens/lock_settings_screen.dart';
@@ -19,8 +22,19 @@ Future<void> _pump(WidgetTester tester, Widget home) async {
   await tester.pumpAndSettle();
 }
 
+/// `version:` in pubspec.yaml without the build number: the single source of
+/// the version (Android's versionName and the extension's manifest follow it).
+String _pubspecVersion() {
+  final m = RegExp(r'^version:\s*([0-9.]+)', multiLine: true).firstMatch(File('pubspec.yaml').readAsStringSync());
+  return m!.group(1)!;
+}
+
 void main() {
   testWidgets('Settings: grouped sections with current values', (tester) async {
+    // What the platform reports on a build of this pubspec.
+    final version = _pubspecVersion();
+    PackageInfo.setMockInitialValues(
+        appName: 'Vauleto', packageName: 'vauleto', version: version, buildNumber: '1', buildSignature: '');
     // A phone-sized screen, tall enough for the header plus the first groups.
     tester.view.physicalSize = const Size(1080, 2400);
     tester.view.devicePixelRatio = 2.625;
@@ -37,7 +51,8 @@ void main() {
     // Name and version sit under the app icon; no About row, no footer.
     final name = tester.widget<Text>(find.text('Vauleto'));
     expect(name.style?.fontFamily, vauletoWordmarkFont);
-    expect(find.text('Version $appVersion'), findsOneWidget);
+    expect(find.text('Version $version'), findsOneWidget);
+    expect(await tester.runAsync(appVersion), version);
     expect(find.widgetWithText(SettingsTile, 'About'), findsNothing);
     expect(find.byType(SettingsFooter), findsNothing);
     expect(find.textContaining('Your documents stay on this phone'), findsNothing);

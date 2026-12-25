@@ -44,6 +44,12 @@ class VaultUpsertResult {
 /// Splitting attachments out lets the list appear before every photo is
 /// decrypted (see [getAllEntries] with `withAttachments: false` and
 /// [getAllAttachments]).
+///
+/// Document titles live inside `encrypted_payload` (key `title`). The
+/// `root_key` column is kept for the schema but written empty; rows from
+/// before that still hold the title there in the clear until
+/// [readAllEntries] moves it into the payload (the first unlock after the
+/// update, see [_encryptPlaintextTitles]).
 class VaultDatabase {
   static const fileName = 'vauleto.db';
   static const legacyFileName = 'keyvault_encrypted.db';
@@ -224,6 +230,7 @@ class VaultDatabase {
 
   static Map<String, dynamic> _packageMap(VaultEntry entry) {
     return {
+      'title': entry.rootKey,
       'payload': entry.payload.toJson(),
       if (entry.tags.isNotEmpty) 'tags': entry.tags,
       'isFavorite': entry.isFavorite,
@@ -236,6 +243,10 @@ class VaultDatabase {
       if (entry.person != null) 'person': entry.person,
     };
   }
+
+  /// What the `root_key` column holds now: nothing (the title is in the
+  /// encrypted payload).
+  static const _noPlainTitle = '';
 
   static Future<String> _encryptAttachment(VaultAttachment a) =>
       CryptoService.encryptString(jsonEncode(a.toJson()));
@@ -301,7 +312,7 @@ class VaultDatabase {
         'vault_records',
         {
           'id': entry.id,
-          'root_key': entry.rootKey,
+          'root_key': _noPlainTitle,
           'encrypted_payload': encryptedPayload,
           'created_at': entry.createdAt,
           'updated_at': entry.updatedAt,
@@ -322,7 +333,7 @@ class VaultDatabase {
       final changed = await txn.update(
         'vault_records',
         {
-          'root_key': entry.rootKey,
+          'root_key': _noPlainTitle,
           'encrypted_payload': encryptedPayload,
           'updated_at': entry.updatedAt,
         },
@@ -393,7 +404,7 @@ class VaultDatabase {
         changed += await txn.update(
           'vault_records',
           {
-            'root_key': entry.rootKey,
+            'root_key': _noPlainTitle,
             'encrypted_payload':
                 await CryptoService.encryptString(jsonEncode(_packageMap(entry))),
             'updated_at': entry.updatedAt,
@@ -458,7 +469,7 @@ class VaultDatabase {
           'vault_records',
           {
             'id': entry.id,
-            'root_key': entry.rootKey,
+            'root_key': _noPlainTitle,
             'encrypted_payload':
                 await CryptoService.encryptString(jsonEncode(_packageMap(entry))),
             'created_at': entry.createdAt,
@@ -531,6 +542,7 @@ class VaultDatabase {
 
     final List<VaultEntry> entries = [];
     final unreadable = <String>[];
+    final legacy = <({String id, String plainTitle, Map<String, dynamic> decoded})>[];
     for (var i = 0; i < maps.length; i++) {
       final map = maps[i];
       final decoded = decrypted[i];
@@ -543,9 +555,11 @@ class VaultDatabase {
             ? decoded['payload'] as Map<String, dynamic>
             : decoded;
 
+        final title = decoded['title'];
         final entry = VaultEntry.fromJson({
           'id': map['id'],
-          'rootKey': map['root_key'],
+          // Rows written before titles were encrypted keep it in root_key.
+          'rootKey': title is String ? title : map['root_key'],
           'payload': payloadMap,
           if (decoded['tags'] != null) 'tags': decoded['tags'],
           'isFavorite': decoded['isFavorite'] ?? false,
@@ -564,12 +578,54 @@ class VaultDatabase {
               ? entry.copyWith(attachmentsLoaded: false)
               : entry.copyWith(attachments: attachments[entry.id] ?? const []),
         );
+        final plain = map['root_key'] as String?;
+        if (plain != null && plain.isNotEmpty) {
+          legacy.add((id: entry.id, plainTitle: plain, decoded: decoded));
+        }
       } catch (e) {
         // Decrypted but not a valid entry: report it, keep loading the rest.
         unreadable.add(map['id'] as String);
       }
     }
+    // Only with the app's own key: "Use while locked" reads must not write.
+    if (legacy.isNotEmpty && keyBytes == null && CryptoService.hasUnlockedKey) {
+      try {
+        await _encryptPlaintextTitles(db, legacy);
+      } catch (e) {
+        // Not fatal: the titles are still read from root_key, and the next
+        // unlock tries again.
+      }
+    }
     return VaultReadResult(entries, unreadable);
+  }
+
+  /// One-time move of plaintext titles (rows written before titles were
+  /// encrypted) into the encrypted payload; `root_key` is then emptied.
+  /// A row changed since it was read (its root_key no longer matches) is
+  /// left alone: whoever wrote it already stored the title encrypted.
+  static Future<void> _encryptPlaintextTitles(
+    Database db,
+    List<({String id, String plainTitle, Map<String, dynamic> decoded})> rows,
+  ) async {
+    final updates = <(String, String, String)>[];
+    for (final r in rows) {
+      // Very old rows are the bare payload: wrap them like current ones.
+      final pkg = r.decoded.containsKey('payload')
+          ? Map<String, dynamic>.of(r.decoded)
+          : <String, dynamic>{'payload': r.decoded};
+      if (pkg['title'] is! String) pkg['title'] = r.plainTitle;
+      updates.add((r.id, r.plainTitle, await CryptoService.encryptString(jsonEncode(pkg))));
+    }
+    await db.transaction((txn) async {
+      for (final (id, plainTitle, encrypted) in updates) {
+        await txn.update(
+          'vault_records',
+          {'root_key': _noPlainTitle, 'encrypted_payload': encrypted},
+          where: 'id = ? AND root_key = ?',
+          whereArgs: [id, plainTitle],
+        );
+      }
+    });
   }
 
   /// Decrypts every attachment (on a background isolate), grouped by record

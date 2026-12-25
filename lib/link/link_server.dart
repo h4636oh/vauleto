@@ -12,6 +12,7 @@ import 'link_data.dart';
 import 'link_locked_source.dart';
 import 'link_mdns.dart';
 import 'link_pairing.dart';
+import 'link_ws.dart';
 
 /// Browser link "Use while locked" as the server sees it (implemented by
 /// LinkEscrow, lib/link/link_escrow.dart; PROTOCOL.md section 9).
@@ -150,18 +151,20 @@ class LinkServerInfo {
   const LinkServerInfo(this.port, this.addresses);
 }
 
+/// Monotonic time for limits and caches (immune to wall-clock changes).
+final Stopwatch _mono = Stopwatch()..start();
+
 /// Simple token bucket.
 class _Bucket {
   _Bucket(this.capacity, this.refill) : _tokens = capacity.toDouble();
   final int capacity;
   final Duration refill; // time per token
   double _tokens;
-  DateTime _last = DateTime.now();
+  int _last = _mono.elapsedMicroseconds;
 
   bool take() {
-    final now = DateTime.now();
-    _tokens = (_tokens + now.difference(_last).inMicroseconds / refill.inMicroseconds)
-        .clamp(0, capacity.toDouble());
+    final now = _mono.elapsedMicroseconds;
+    _tokens = (_tokens + (now - _last) / refill.inMicroseconds).clamp(0, capacity.toDouble());
     _last = now;
     if (_tokens < 1) return false;
     _tokens -= 1;
@@ -170,12 +173,17 @@ class _Bucket {
 }
 
 class LinkServer {
-  LinkServer({PairingStore? store}) : store = store ?? SecurePairingStore();
+  LinkServer({PairingStore? store, LinkPhoneIdentity? identity})
+      : store = store ?? SecurePairingStore(),
+        identity = identity ?? SecurePhoneIdentity();
 
   /// The app's server.
   static final LinkServer instance = LinkServer();
 
   PairingStore store;
+
+  /// The phone's static keys (one per browser, PROTOCOL.md section 3).
+  LinkPhoneIdentity identity;
 
   /// Sent to the browser once connected (`ready.phone`; older extensions
   /// show it as "Connected to …").
@@ -247,8 +255,24 @@ class LinkServer {
   Duration pinTimeout = const Duration(minutes: 3);
 
   Duration approvalTimeout = const Duration(seconds: 60);
-  Duration handshakeTimeout = const Duration(seconds: 15);
+
+  /// From the WebSocket upgrade to the browser's `confirm`.
+  Duration handshakeTimeout = const Duration(seconds: 5);
+
+  /// Authenticated connections (past the handshake) at once.
   int maxSessions = 4;
+
+  /// Connections still in the handshake at once, and connections (of any
+  /// kind) from one IP address.
+  int maxPending = 4;
+  int maxPerAddress = 4;
+
+  /// Largest WebSocket message (all its fragments) accepted before the
+  /// handshake completes, and after it. The extension only sends requests
+  /// (scans travel phone to browser, which accepts frames up to 8 MiB), so
+  /// 1 MiB never limits what is shared.
+  int maxPreAuthMessage = 16 * 1024;
+  int maxMessage = 1024 * 1024;
   int getBurst = 10;
   Duration getRefill = const Duration(seconds: 3);
   int requestBurst = 30;
@@ -321,7 +345,7 @@ class LinkServer {
         }
       }
       if (server == null) throw const SocketException('No free port');
-      server.idleTimeout = const Duration(seconds: 30);
+      server.idleTimeout = const Duration(seconds: 10);
       _http = server;
       server.listen(_onRequest, onError: (_) {});
       _watch = Timer.periodic(const Duration(seconds: 2), (_) {
@@ -366,7 +390,7 @@ class LinkServer {
       port: mdnsPortNumber,
       labels: () async => {
         for (final k in await _probeTags(const Duration(seconds: 30)))
-          if (_mayAnswer(k.browser.id)) k.label,
+          if (_mayAnswer(k.browser.id)) ...k.labels,
       },
       addresses: _ownAddresses,
     );
@@ -431,6 +455,7 @@ class LinkServer {
     _source = null;
     _trusted.clear();
     _tags = null;
+    _seen.clear();
     if (_mdns != null) {
       _mdns!.stop();
       _mdns = null;
@@ -535,26 +560,31 @@ class LinkServer {
 
   List<_Known>? _tags;
   Future<List<_Known>>? _tagsLoading;
-  DateTime _tagsAt = DateTime.fromMillisecondsSinceEpoch(0);
+  int _tagsAt = -1 << 40;
 
-  /// Call after pairing or removing a browser so the tag list is re-read
-  /// at once (a removed browser's tag otherwise works for up to 30 s; a new
-  /// one is picked up on its first probe anyway).
+  /// Call after pairing or removing a browser so the pairing list is re-read
+  /// at once (a removed browser otherwise works for up to 30 s; a new one is
+  /// picked up on its first probe anyway).
   void pairingsChanged() => _tags = null;
 
-  /// Tags of all paired browsers, cached for up to [maxAge].
+  /// Current paired browsers (version 2 only; older pairings get no answer)
+  /// with their mDNS labels, cached for up to [maxAge].
   Future<List<_Known>> _probeTags(Duration maxAge) async {
     final cached = _tags;
-    if (cached != null && DateTime.now().difference(_tagsAt) < maxAge) return cached;
+    if (cached != null && _mono.elapsedMilliseconds - _tagsAt < maxAge.inMilliseconds) return cached;
     return _tagsLoading ??= () async {
       try {
         final list = <_Known>[];
+        // Labels of the previous, current and next hour: allows for clock
+        // differences and for this cache living across an hour boundary.
+        final period = DateTime.now().millisecondsSinceEpoch ~/ 1000 ~/ linkMdnsPeriodSeconds;
         for (final b in await store.all()) {
+          if (b.outdated) continue;
           final secret = b64uDecode(b.secret, linkKeyLength);
-          list.add(_Known(b, await probeTag(secret), await mdnsLabel(secret)));
+          list.add(_Known(b, secret, {for (var d = -1; d <= 1; d++) await mdnsLabel(secret, period + d)}));
         }
         _tags = list;
-        _tagsAt = DateTime.now();
+        _tagsAt = _mono.elapsedMilliseconds;
         return list;
       } catch (_) {
         return const <_Known>[];
@@ -564,27 +594,56 @@ class LinkServer {
     }();
   }
 
-  /// The paired browser whose discovery tag is [k], or null. A miss re-reads
+  /// Nonces of accepted tags (monotonic ms when seen), so each tag works
+  /// once. Kept for twice the allowed clock skew; only requests with a valid
+  /// tag are added, so strangers cannot fill it.
+  final Map<String, int> _seen = {};
+  static const int _maxSeen = 4096;
+
+  bool _firstUse(String nonce) {
+    final now = _mono.elapsedMilliseconds;
+    final keep = 2 * linkClockSkew.inMilliseconds + 60000;
+    _seen.removeWhere((_, at) => now - at > keep);
+    if (_seen.containsKey(nonce)) return false;
+    if (_seen.length >= _maxSeen) _seen.remove(_seen.keys.first);
+    _seen[nonce] = now;
+    return true;
+  }
+
+  /// The paired browser whose fresh discovery tag `k` (for nonce `n` and
+  /// time `t`, PROTOCOL.md section 2) the request carries, or null: wrong
+  /// or reused tag, time too far from this phone's clock (except for a
+  /// browser's first connection right after its scan: it learns the phone's
+  /// clock from `ready.now` and corrects by it from then on). A miss re-reads
   /// the store (at most every 300 ms) so a browser paired a moment ago is
   /// found on its next probe.
-  Future<PairedBrowser?> _browserForTag(String? k) async {
-    if (k == null || k.length != 22) return null;
-    final Uint8List got;
+  Future<PairedBrowser?> _browserForTag(Map<String, String> query) async {
+    final k = query['k'], n = query['n'], t = query['t'];
+    if (k == null || k.length != 22 || n == null || t == null || !RegExp(r'^[0-9]{1,15}$').hasMatch(t)) {
+      return null;
+    }
+    final seconds = int.parse(t);
+    final inTime = (DateTime.now().millisecondsSinceEpoch - seconds * 1000).abs() <= linkClockSkew.inMilliseconds;
+    final Uint8List got, nonce;
     try {
       got = b64uDecode(k, linkProbeTagLength);
+      nonce = b64uDecode(n, linkProbeNonceLength);
     } on LinkProtocolException {
       return null;
     }
-    PairedBrowser? match(List<_Known> tags) {
+    Future<PairedBrowser?> match(List<_Known> known) async {
       PairedBrowser? hit;
-      for (final k in tags) {
-        if (constantTimeEquals(got, k.tag)) hit = k.browser;
+      for (final x in known) {
+        if (!inTime && !x.browser.justPaired) continue;
+        if (constantTimeEquals(got, await probeTag(x.secret, nonce, seconds))) hit = x.browser;
       }
       return hit;
     }
 
-    return match(await _probeTags(const Duration(seconds: 30))) ??
-        match(await _probeTags(const Duration(milliseconds: 300)));
+    final hit = await match(await _probeTags(const Duration(seconds: 30))) ??
+        await match(await _probeTags(const Duration(milliseconds: 300)));
+    if (hit == null || !_firstUse(n)) return null;
+    return hit;
   }
 
   Future<void> _onRequest(HttpRequest req) async {
@@ -599,17 +658,14 @@ class LinkServer {
       }
       final origin = req.headers.value('origin');
       if (req.method != 'GET' || !_originAllowed(origin)) return await _silent(req);
-      final browser = await _browserForTag(query['k']);
+      final path = req.uri.path;
+      if (path != '/v2/probe' && path != '/v2') return await _silent(req);
+      final browser = await _browserForTag(query);
       if (browser == null || _http == null || !_mayAnswer(browser.id)) return await _silent(req);
       final upgrade = WebSocketTransformer.isUpgradeRequest(req);
 
-      if (req.uri.path == '/v1/probe' && !upgrade) {
-        final Uint8List nonce;
-        try {
-          nonce = b64uDecode(query['n'], linkProbeNonceLength);
-        } on LinkProtocolException {
-          return await _silent(req);
-        }
+      if (path == '/v2/probe' && !upgrade) {
+        final nonce = b64uDecode(query['n'], linkProbeNonceLength);
         final secret = b64uDecode(browser.secret, linkKeyLength);
         final proof = await probeProof(secret, nonce);
         // Where to connect next time (the extension may have come in by
@@ -632,20 +688,26 @@ class LinkServer {
         await r.close();
         return;
       }
-      if (req.uri.path != '/v1' || !upgrade) return await _silent(req);
-      if (_sessions.length >= maxSessions) {
-        req.response.statusCode = HttpStatus.serviceUnavailable;
-        await req.response.close();
-        return;
+      if (path != '/v2' || !upgrade) return await _silent(req);
+      // Handshakes in progress, and connections per address, are capped;
+      // only authenticated connections count towards [maxSessions] (checked
+      // when the handshake completes).
+      final ip = req.connectionInfo?.remoteAddress.address ?? '';
+      if (_sessions.where((x) => !x.authenticated).length >= maxPending ||
+          _sessions.where((x) => x.remoteIp == ip).length >= maxPerAddress) {
+        return await _silent(req);
       }
       // No compression: compressing secrets next to attacker-influenced data
-      // can leak them through sizes.
-      final ws = await WebSocketTransformer.upgrade(req, compression: CompressionOptions.compressionOff);
+      // can leak them through sizes. Message sizes are limited as the bytes
+      // arrive (small until the handshake is done).
+      _Session? session;
+      final ws = await upgradeGuarded(req,
+          limit: () => (session?.authenticated ?? false) ? maxMessage : maxPreAuthMessage, hardMax: maxMessage);
+      final s = session = _Session(this, _nextSessionId++, ws, browser.id, ip);
       if (_http == null) {
         await ws.close(1001);
         return;
       }
-      final s = _Session(this, _nextSessionId++, ws, browser.id);
       _sessions.add(s);
       s.start();
     } catch (_) {
@@ -682,10 +744,16 @@ class LinkServer {
     }
   }
 
-  /// Paired browsers connect without asking (scanning their code was the
-  /// approval) unless the user turned on "Ask before connecting" for them.
+  /// Whether [b] must be allowed on the phone: "Ask before connecting" is on
+  /// (the default for newly paired browsers), except for its first
+  /// connection right after the scan and after "Don't ask again until
+  /// Vauleto locks".
+  bool _needsApproval(PairedBrowser b) => b.ask && !b.justPaired && !_trusted.contains(b.id);
+
+  /// Paired browsers connect without asking when the user turned "Ask before
+  /// connecting" off for them (or right after pairing: the scan approved it).
   Future<bool> _approve(PairedBrowser b, void Function(LinkApprovalRequest) created) async {
-    if (!b.ask || _trusted.contains(b.id)) return true;
+    if (!_needsApproval(b)) return true;
     final req = LinkApprovalRequest(b.id, b.name);
     created(req);
     final hook = approvalHook;
@@ -704,11 +772,12 @@ class LinkServer {
 enum _State { hello, confirm, approval, pin, ready, closed }
 
 class _Session {
-  _Session(this.server, this.id, this.ws, this.taggedId);
+  _Session(this.server, this.id, this.ws, this.taggedId, this.remoteIp);
 
   final LinkServer server;
   final int id;
   final WebSocket ws;
+  final String remoteIp;
 
   /// The browser whose discovery tag opened this socket; its hello must
   /// name the same key.
@@ -743,6 +812,9 @@ class _Session {
   final Map<String, String> _titles = {};
 
   bool get isReady => _state == _State.ready;
+
+  /// Past the handshake (the browser proved its key and the pairing secret).
+  bool get authenticated => _state == _State.approval || _state == _State.pin || _state == _State.ready;
 
   void start() {
     _deadline = Timer(server.handshakeTimeout, () => _fail('timeout'));
@@ -840,7 +912,7 @@ class _Session {
         }
         await _onUnlock(await _cipher!.open(data));
       case _State.ready:
-        if (data is! List<int> || data.length > 64 * 1024) {
+        if (data is! List<int> || data.length > server.maxMessage) {
           throw const LinkProtocolException('protocol', 'expected binary frame');
         }
         await _onRequest(await _cipher!.open(data));
@@ -856,27 +928,32 @@ class _Session {
     final extEph = b64uDecode(m['e'], linkKeyLength);
     final extNonce = b64uDecode(m['n'], linkNonceLength);
     final b = await server.store.find(b64uEncode(extLong));
-    if (b == null || b.id != taggedId) throw const LinkProtocolException('unknown_browser');
+    if (b == null || b.id != taggedId || b.outdated) throw const LinkProtocolException('unknown_browser');
     browser = b;
+    final SimpleKeyPair static = await server.identity.keyFor(b.id);
+    final staticPub = await x25519PublicBytes(static);
     final SimpleKeyPair eph = await newX25519KeyPair();
     final ephPub = await x25519PublicBytes(eph);
     final phoneNonce = linkRandomBytes(linkNonceLength);
     final dh1 = await x25519(eph, extEph);
     final dh2 = await x25519(eph, extLong);
+    final dh3 = await x25519(static, extEph);
     final t = buildTranscript(
       extLong: extLong,
       extEph: extEph,
       extNonce: extNonce,
+      phoneStatic: staticPub,
       phoneEph: ephPub,
       phoneNonce: phoneNonce,
     );
-    final keys = await deriveSessionKeys(dh1, dh2, b64uDecode(b.secret, linkKeyLength), t);
+    final keys = await deriveSessionKeys(dh1, dh2, dh3, b64uDecode(b.secret, linkKeyLength), t);
     _keys = keys;
     _transcript = t;
     if (_state == _State.closed) return;
     _state = _State.confirm;
     ws.add(jsonEncode({
       't': 'hello2',
+      's': b64uEncode(staticPub),
       'e': b64uEncode(ephPub),
       'n': b64uEncode(phoneNonce),
       'c': b64uEncode(await confirmPhone(keys, t)),
@@ -893,6 +970,11 @@ class _Session {
     _keys = null;
     _transcript = null;
     _deadline?.cancel();
+    if (server._sessions.where((x) => x != this && x.authenticated).length >= server.maxSessions) {
+      await sendMessage({'type': 'error', 'code': 'busy'});
+      await _sendChain;
+      return close(1008);
+    }
     if (!server.vaultOpen) {
       // Locked: only "Use while locked" browsers get here (the others get no
       // answer at all); the PIN replaces "Ask before connecting".
@@ -917,7 +999,7 @@ class _Session {
     _state = _State.approval;
     // "why" tells the extension what it is waiting for; future reasons
     // (e.g. unlocking the phone) can be added without a version bump.
-    if (browser!.ask && !server._trusted.contains(browser!.id)) {
+    if (server._needsApproval(browser!)) {
       await sendMessage({'type': 'pending', 'why': 'approval', 'device': ?server._deviceLabel});
     }
     unawaited(_awaitApproval());
@@ -925,7 +1007,7 @@ class _Session {
 
   Future<void> _awaitApproval() async {
     final b = browser!;
-    final automatic = !b.ask;
+    final automatic = !server._needsApproval(b);
     final bool ok;
     try {
       ok = await server._approve(b, (r) => _pendingApproval = r);
@@ -942,13 +1024,14 @@ class _Session {
       return;
     }
     _state = _State.ready;
-    unawaited(server.store.touch(b.id).catchError((_) {}));
+    unawaited(server.store.touch(b.id).then((_) => server.pairingsChanged()).catchError((_) {}));
     await sendMessage({
       'type': 'ready',
       'phone': server.phoneName,
       'device': ?server._deviceLabel,
       'v': linkProtocolVersion,
       'features': ['files'],
+      'now': DateTime.now().millisecondsSinceEpoch,
     });
     server._sessionReady(this, automatic: automatic);
   }
@@ -987,8 +1070,11 @@ class _Session {
     if ((pin == null) == (ticket == null) || (pin != null && pin is! String)) {
       throw const LinkProtocolException('protocol', 'unlock needs a pin or a ticket');
     }
-    final r = await access.unlock(b.id, b.name,
-        pin: pin as String?, ticket: ticket, remember: remember is int ? remember : 0);
+    // A remembered ticket lasts at most 7 days, even when the access itself
+    // never expires: the browser asks for the PIN again at least weekly.
+    var keep = remember is int ? remember : 0;
+    if (keep < 0 || keep > linkMaxTicketSeconds) keep = linkMaxTicketSeconds;
+    final r = await access.unlock(b.id, b.name, pin: pin as String?, ticket: ticket, remember: keep);
     if (_state != _State.pin) {
       if (r is LinkUnlocked && r.source is LinkWipeable) (r.source as LinkWipeable).wipe();
       return;
@@ -1006,7 +1092,7 @@ class _Session {
         _unlockBind = null;
         _state = _State.ready;
         _touchIdle();
-        unawaited(server.store.touch(b.id).catchError((_) {}));
+        unawaited(server.store.touch(b.id).then((_) => server.pairingsChanged()).catchError((_) {}));
         await sendMessage({
           'type': 'ready',
           'phone': server.phoneName,
@@ -1014,6 +1100,7 @@ class _Session {
           'v': linkProtocolVersion,
           'features': ['files', 'locked'],
           'locked': true,
+          'now': DateTime.now().millisecondsSinceEpoch,
           if (r.ticket != null) 'ticket': b64uEncode(r.ticket!),
           if (r.ticket != null) 'ticketExpires': r.ticketExpires,
           'accessExpires': r.accessExpires,
@@ -1179,10 +1266,13 @@ class _Session {
   }
 }
 
-/// A paired browser with its discovery tag and mDNS label.
+/// A paired browser with its pairing secret and current mDNS labels.
 class _Known {
-  const _Known(this.browser, this.tag, this.label);
+  const _Known(this.browser, this.secret, this.labels);
   final PairedBrowser browser;
-  final Uint8List tag;
-  final String label;
+  final Uint8List secret;
+  final Set<String> labels;
 }
+
+/// Longest a remembered-PIN ticket lasts (PROTOCOL.md section 9).
+const int linkMaxTicketSeconds = 7 * 86400;

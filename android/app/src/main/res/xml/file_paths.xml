@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths>
-    <cache-path name="cache" path="." />
+    <!-- Only cache/share/ (TempFiles.shareDirectory): decrypted files handed
+         to another app. Nothing else in the cache is reachable by URI. -->
+    <cache-path name="share" path="share/" />
 </paths>

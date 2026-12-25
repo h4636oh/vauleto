@@ -3,13 +3,13 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
-import 'package:path_provider/path_provider.dart';
 import '../models/vault_entry.dart';
 import '../models/vault_node.dart';
 import '../security/native_bridge.dart';
 import '../services/share_service.dart';
 import 'app_snack.dart';
 import 'page_indicator.dart';
+import '../services/temp_files.dart';
 
 /// Full-screen view of a document's pages: swipe between them, pinch to
 /// zoom, with a page indicator when there is more than one.
@@ -126,7 +126,7 @@ class _MediaViewerDialogState extends State<MediaViewerDialog> {
     try {
       final pureBase64 = imageBase64.contains(',') ? imageBase64.split(',').last : imageBase64;
       final bytes = base64Decode(pureBase64);
-      final dir = await getTemporaryDirectory();
+      final dir = await TempFiles.shareDirectory();
       final safeName = title.replaceAll(RegExp(r'[^\w\-]+'), '_');
       final file = File(
         '${dir.path}/${safeName.isEmpty ? 'vauleto' : safeName}_${DateTime.now().millisecondsSinceEpoch}.pdf',

@@ -125,7 +125,7 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
     setState(() => _busy = true);
     try {
       final key = await CryptoService.keyBytesForLinkEscrow();
-      final level = await _escrow.enable(
+      final info = await _escrow.enable(
         browserId: _b.id,
         browserName: _b.name,
         pin: choice.pin,
@@ -134,7 +134,7 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
       );
       unawaited(NativeBridge.requestNotificationPermission());
       _snack(
-        level == 'software'
+        info.level == 'software'
             ? 'On. Warning: this phone has no secure hardware for the key.'
             : 'On. Type the PIN in the extension when Vauleto is locked.',
       );
@@ -233,6 +233,33 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
                 onChanged: _busy ? null : _setLocked,
               ),
               if (locked != null) ...[
+                if (locked.weakPin != false)
+                  SettingsTile(
+                    icon: LucideIcons.triangleAlert,
+                    title: 'Weak PIN — set a new one',
+                    subtitle: locked.weakPin == true
+                        ? 'Use 8+ characters with a letter, or 10+ digits'
+                        : 'Set before the stronger PIN rules; it may be easy to guess',
+                    chevron: true,
+                    onTap: _busy ? null : _enableLocked,
+                  ),
+                if (locked.expiresAt == null)
+                  const SettingsTile(
+                    icon: LucideIcons.infinity,
+                    title: 'Never expires',
+                    subtitle: lockedNeverWarning,
+                  ),
+                SettingsTile(
+                  icon: LucideIcons.shieldCheck,
+                  title: 'Protected by ${switch (locked.level) {
+                    'strongbox' => 'StrongBox',
+                    'software' => 'software only',
+                    _ => 'secure hardware',
+                  }}',
+                  subtitle: locked.hardwareLimit
+                      ? 'The phone\'s Keystore allows at most 5 PIN tries'
+                      : 'PIN tries are counted by Vauleto (needs Android 12 for a hardware limit)',
+                ),
                 SettingsTile(
                   icon: LucideIcons.keyRound,
                   title: 'Change PIN or expiry',

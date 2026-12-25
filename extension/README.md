@@ -5,7 +5,9 @@ computer's browser, over your own Wi-Fi. End-to-end encrypted, no servers, no
 accounts, no analytics, no remote code. One codebase for Chrome (≥ 133) and
 Firefox (≥ 130); both need WebCrypto X25519.
 
-Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
+Permissions: `storage` (the pairing only, never values), `clipboardWrite`, and
+`alarms` + `offscreen` to clear the clipboard 30 s after a copy even once the
+popup has closed (`offscreen` is Chrome's; Firefox ignores it with a lint warning).
 (Opening the pop-out window needs no permission.)
 No host permissions: discovery uses plain `fetch` to LAN addresses and to the
 phone's `.local` name, readable because the phone sends a CORS header to
@@ -36,10 +38,14 @@ and Lucide icons (ISC licence).
 ## Use
 
 1. On the phone: Vauleto → Settings → *Browser link*, turn it on.
-2. In the browser: click the icon → *Pair with phone*. A QR code appears.
+2. In the browser: click the icon → *Pair with phone*. A blurred QR code
+   appears; click it to show it (it blurs again after 60 s). Keep it private:
+   it holds the pairing secret.
 3. On the phone: tap *Pair a browser* and scan the code (or pick a picture of
-   it). That's all: the popup finds the phone on your Wi-Fi by itself and
-   connects — no further step on either side (scanning is the approval).
+   it). The popup finds the phone on your Wi-Fi by itself and connects — no
+   further step on either side for this first connection (scanning is the
+   approval). It remembers the phone's key, so nothing else can later pose
+   as your phone, even with a photo of the code.
 4. Search, expand a document, click a field: it is copied and a toast
    confirms. Values pushed from the phone ("Send to computer") are copied
    too while the popup is open.
@@ -74,10 +80,18 @@ background is copied as soon as you click the window (the clipboard only takes
 writes from a focused page).
 
 The address is remembered; the popup reconnects by itself when you open it
-(usually in well under a second). The phone shows "<browser> connected" with
-*Disconnect*; for browsers on shared computers turn on *Ask before
-connecting* for that browser on the phone to get an Allow prompt each time.
-*Unpair* is in the ⋯ menu.
+(usually in well under a second). *Ask before connecting* is on for a newly
+paired browser: after the first connection the phone asks Allow / Deny each
+time (with "Don't ask again until Vauleto locks"); turn it off for that
+browser on the phone (*Browser link › the browser*) if you prefer automatic
+reconnects on a computer only you use. The phone shows "<browser> connected"
+with *Disconnect* either way, and lists connected browsers in its ongoing
+notification. *Unpair* is in the ⋯ menu.
+
+Pairings made with the extension before version 2 of the protocol (Vauleto
+0.1.0 beta) no longer connect: the popup says *Pair this browser again*, and
+the phone lists the old pairing as "Update needed". Remove it on the phone
+and pair again.
 
 When Vauleto locks on the phone, the popup says *Phone locked* and reconnects
 by itself as soon as you unlock it again.
@@ -85,13 +99,15 @@ by itself as soon as you unlock it again.
 ### Use while locked (optional)
 
 Per browser, on the phone: *Browser link › (the browser) › Use while locked*.
-You read a warning, choose a PIN for that browser (6+ digits, or letters too),
+You read a warning, choose a PIN for that browser (8+ characters with a letter, or 10+ digits),
 pick how long it stays on (1 day, 7 days, 30 days or Never) and confirm with
 your fingerprint. From then on, when Vauleto is locked, the popup asks for
 the PIN (type it on your keyboard, Enter unlocks; the eye shows what you
 typed); with the right PIN it works as usual. *Remember on this browser* (until
-you close the browser, 1 day, 7 days, or until access ends) skips the PIN
-next time: the phone issues a random ticket, never the PIN. Each use while
+you close the browser, 1 day, 7 days, or until access ends — at most 7 days)
+skips the PIN next time: the phone issues a random ticket, never the PIN. A
+ticket lasts at most 7 days even when the access itself never expires, so the
+PIN is asked at least once a week. Each use while
 locked shows a notification on the phone and is listed under *Access while
 locked*. 5 wrong PINs turn it off; so do the expiry, removing the browser,
 and *Stop all access while locked*. While it is on, the phone shows an
@@ -150,16 +166,25 @@ VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: pho
   tab": the blob dies with the popup, so download and open the file instead.
   In the pop-out window, photos you preview or fetch show as thumbnails
   (blob: URLs in memory, revoked on disconnect or when the window closes).
-- The extension stores only the pairing (its key pair, the pairing secret,
-  the browser name), the phone's last few addresses and, if you chose to be
-  remembered for "Use while locked", a phone-issued ticket (in
-  `storage.session`, or in `storage.local` encrypted under a non-extractable
-  key in IndexedDB). Never the PIN. Someone who copies the browser profile
-  can use a remembered ticket until it expires; the phone shows every use. Field values are kept in
+- The extension stores only the pairing (the pairing secret, the browser
+  name and the phone's pinned key in `storage.local`; its private key as a
+  non-extractable WebCrypto key in IndexedDB), the phone's last few addresses
+  and, if you chose to be remembered for "Use while locked", a phone-issued
+  ticket (in `storage.session`, or in `storage.local` encrypted under a
+  non-extractable key in IndexedDB). Never the PIN. None of this is protected
+  at rest against someone who copies the whole browser profile (or malware
+  running as you): non-extractable keys stop scripts from exporting them, not
+  a copy of the profile files. With such a copy someone on your Wi-Fi could
+  connect as this browser (the phone asks first unless you turned *Ask before
+  connecting* off, and always shows the connection) and use a remembered
+  ticket until it expires (at most 7 days; the phone shows every use). Field values are kept in
   memory only while the popup is open. The pop-out window's id is kept in
   `storage.session` (memory only), and *Open as window* in `storage.local`.
-- Clipboard auto-clear after 30 s is best effort: it runs only while the popup
-  (or window) stays open and focused (the popup closes when you click into a page, and the
-  extension has no permission to read the clipboard to check what is there).
-  Clipboard history tools may keep copies.
+- Clipboard auto-clear: 30 s after a copy the background (`clipboard_clear.js`,
+  on an alarm) writes an empty string, so it works after the popup closes
+  (Chrome through a short-lived offscreen document, Firefox from its event page).
+  The clear is unconditional: the extension has no permission to read the
+  clipboard, so something you copied yourself in those 30 s is cleared too.
+  Clipboard history tools may keep copies. The version is `version:` in the
+  repo's pubspec.yaml; `build.sh` stamps it into manifest.json.
 - See `PROTOCOL.md` for security properties and limits.

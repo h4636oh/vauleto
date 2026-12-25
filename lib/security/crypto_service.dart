@@ -235,6 +235,10 @@ class CryptoService {
     return _unwrap(base64.decode(wrapped));
   }
 
+  /// Whether the vault key is in memory (unlocked), so encrypting will not
+  /// prompt for it.
+  static bool get hasUnlockedKey => _cachedKey != null;
+
   /// Clears in-memory keys from volatile memory.
   static void wipeInMemoryKey() {
     _cachedKey = null;

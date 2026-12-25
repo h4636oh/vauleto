@@ -2,12 +2,13 @@
 // See ../PROTOCOL.md for the specification. Uses only WebCrypto
 // (X25519, HKDF-SHA256, HMAC-SHA256, AES-256-GCM) and WebSocket.
 
-export const PROTOCOL_VERSION = 1;
+/** 2: the phone has a static key (pinned by the extension) and discovery tags are per request. */
+export const PROTOCOL_VERSION = 2;
 export const DEFAULT_PORT = 47123;
 /** The phone tries these ports in order (then any free port). */
 export const PORTS = [47123, 47124, 47125, 47126, 47127];
 export const QR_PREFIX = 'vauleto-pair';
-const LABEL = 'vauleto-link v1';
+const LABEL = 'vauleto-link v2';
 const KEY_LEN = 32;
 const NONCE_LEN = 32;
 const MAX_INBOUND = 8 * 1024 * 1024;
@@ -88,17 +89,18 @@ export async function x25519(privateKey, peerPublic) {
   return bits;
 }
 
-/** label || 0x00 || extLong || extEph || extNonce || phoneEph || phoneNonce */
-export function buildTranscript({ extLong, extEph, extNonce, phoneEph, phoneNonce }) {
-  return concat(te.encode(LABEL), new Uint8Array([0]), extLong, extEph, extNonce, phoneEph, phoneNonce);
+/** label || 0x00 || extLong || extEph || extNonce || phoneStatic || phoneEph || phoneNonce */
+export function buildTranscript({ extLong, extEph, extNonce, phoneStatic, phoneEph, phoneNonce }) {
+  return concat(te.encode(LABEL), new Uint8Array([0]), extLong, extEph, extNonce, phoneStatic, phoneEph, phoneNonce);
 }
 
 /**
- * HKDF-SHA256(ikm = dh1 || dh2, salt = pairing secret, info = transcript), 128 bytes:
+ * HKDF-SHA256(ikm = dh1 || dh2 || dh3, salt = pairing secret, info = transcript), 128 bytes:
  * e2p key | p2e key | ext confirm MAC key | phone confirm MAC key.
+ * dh1 = X25519(eExt, ePhone), dh2 = X25519(extLong, ePhone), dh3 = X25519(eExt, phoneStatic).
  */
-export async function deriveSessionKeys(dh1, dh2, secret, transcript) {
-  const ikm = await subtle.importKey('raw', concat(dh1, dh2), 'HKDF', false, ['deriveBits']);
+export async function deriveSessionKeys(dh1, dh2, dh3, secret, transcript) {
+  const ikm = await subtle.importKey('raw', concat(dh1, dh2, dh3), 'HKDF', false, ['deriveBits']);
   const okm = new Uint8Array(
     await subtle.deriveBits({ name: 'HKDF', hash: 'SHA-256', salt: secret, info: transcript }, ikm, 128 * 8),
   );
@@ -179,14 +181,17 @@ export class FrameCipher {
 
 // -------------------------------------------------------------- pairing ----
 
-/** A new pairing record (kept in storage.local). Contains no vault data. */
+/**
+ * A new pairing record. Contains no vault data. `extPriv` is a
+ * non-extractable CryptoKey: the popup keeps it in IndexedDB (structured
+ * clone keeps it non-extractable) and the rest in storage.local.
+ */
 export async function createPairing(browserName) {
-  const kp = await subtle.generateKey({ name: 'X25519' }, true, ['deriveBits']);
+  const kp = await subtle.generateKey({ name: 'X25519' }, false, ['deriveBits']);
   const pub = new Uint8Array(await subtle.exportKey('raw', kp.publicKey));
-  const jwk = await subtle.exportKey('jwk', kp.privateKey);
   return {
     v: PROTOCOL_VERSION,
-    extPrivJwk: jwk,
+    extPriv: kp.privateKey,
     extPub: b64uEncode(pub),
     secret: b64uEncode(randomBytes(KEY_LEN)),
     name: String(browserName || 'Browser').slice(0, 40),
@@ -198,8 +203,22 @@ export function pairingQrText(p) {
   return `${QR_PREFIX}:${PROTOCOL_VERSION}:${p.extPub}:${p.secret}:${encodeURIComponent(p.name)}`;
 }
 
-async function importPairingKey(p) {
-  return subtle.importKey('jwk', p.extPrivJwk, { name: 'X25519' }, false, ['deriveBits']);
+/** Whether [p] can connect to a current phone (older pairings must be paired again). */
+export function isCurrentPairing(p) {
+  return Boolean(p && p.v === PROTOCOL_VERSION && p.extPriv && typeof p.extPub === 'string' && typeof p.secret === 'string');
+}
+
+async function pairingKey(p) {
+  if (p.extPriv) return p.extPriv;
+  // Records from tests or older builds that still hold a JWK.
+  if (p.extPrivJwk) return subtle.importKey('jwk', p.extPrivJwk, { name: 'X25519' }, false, ['deriveBits']);
+  throw new LinkError('repair', 'This pairing has no key; pair again');
+}
+
+/** Unix seconds on the phone's clock, as far as we know it (`clockOffset` from `ready.now`). */
+export function phoneSeconds(pairing, now = Date.now()) {
+  const off = Number.isSafeInteger(pairing?.clockOffset) ? pairing.clockOffset : 0;
+  return Math.floor((now + off) / 1000);
 }
 
 /** "Firefox on Linux"-style name from the user agent. */
@@ -216,12 +235,12 @@ export function guessBrowserName(ua = globalThis.navigator?.userAgent || '') {
  * Only plain hosts (IPv4, [IPv6] or DNS names); throws LinkError('address').
  */
 export function addressToUrl(input) {
-  let s = String(input || '').trim().replace(/^wss?:\/\//i, '').replace(/\/v1\/?$/, '').replace(/\/$/, '');
+  let s = String(input || '').trim().replace(/^wss?:\/\//i, '').replace(/\/v[12]\/?$/, '').replace(/\/$/, '');
   const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+)(?::(\d{1,5}))?$/.exec(s);
   if (!m) throw new LinkError('address', 'Enter the address shown on your phone, e.g. 192.168.1.23:47123');
   const port = m[2] ? Number(m[2]) : DEFAULT_PORT;
   if (port < 1 || port > 65535) throw new LinkError('address', 'Bad port');
-  return { url: `ws://${m[1]}:${port}/v1`, address: `${m[1]}:${port}` };
+  return { url: `ws://${m[1]}:${port}/v2`, address: `${m[1]}:${port}` };
 }
 
 // ------------------------------------------------------------ discovery ----
@@ -271,18 +290,38 @@ export const FAST = {
   concurrency: 112,
 };
 
-const tagCache = new Map();
+const macKeys = new Map();
 const labelCache = new Map();
 
-/** b64u(HMAC-SHA256(S, "vauleto-link probe v1")[0..16]): opens the phone's door. */
-export async function probeTag(pairing) {
-  let tag = tagCache.get(pairing.secret);
-  if (!tag) {
-    const mac = await hmacSha256(b64uDecode(pairing.secret, KEY_LEN), te.encode('vauleto-link probe v1'));
-    tag = b64uEncode(mac.subarray(0, PROBE_TAG_LEN));
-    tagCache.set(pairing.secret, tag);
+/** HMAC with the pairing secret; the imported key is cached (thousands of probes per search). */
+async function secretMac(secretB64u, data) {
+  let k = macKeys.get(secretB64u);
+  if (!k) {
+    k = await subtle.importKey('raw', b64uDecode(secretB64u, KEY_LEN), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+    macKeys.set(secretB64u, k);
   }
-  return tag;
+  return new Uint8Array(await subtle.sign('HMAC', k, data));
+}
+
+function u64(n) {
+  const b = new Uint8Array(8);
+  new DataView(b.buffer).setBigUint64(0, BigInt(n));
+  return b;
+}
+
+/**
+ * The fresh discovery tag for one request: b64u(HMAC-SHA256(S, "vauleto-link probe v2" || nonce ||
+ * u64be(t))[0..16]), nonce 16 random bytes, t Unix seconds. The phone accepts each nonce once.
+ */
+export async function probeTag(pairing, nonce, t) {
+  const mac = await secretMac(pairing.secret, concat(te.encode('vauleto-link probe v2'), nonce, u64(t)));
+  return b64uEncode(mac.subarray(0, PROBE_TAG_LEN));
+}
+
+/** Query string that opens the phone's door: `k=<tag>&n=<nonce>&t=<seconds>`, fresh each time. */
+export async function tagQuery(pairing, nonce = randomBytes(PROBE_NONCE_LEN)) {
+  const t = phoneSeconds(pairing);
+  return `k=${await probeTag(pairing, nonce, t)}&n=${b64uEncode(nonce)}&t=${t}`;
 }
 
 /** HMAC-SHA256(S, "vauleto-link probe reply v1" || nonce): the phone's answer. */
@@ -295,13 +334,21 @@ export async function probeAddressProof(secret, nonce, hostPort) {
   return hmacSha256(secret, concat(te.encode('vauleto-link probe addr v1'), nonce, te.encode(hostPort)));
 }
 
-/** hex(HMAC-SHA256(S, "vauleto-link mdns v1")[0..8]): the phone's mDNS label for this pairing. */
-export async function mdnsLabel(pairing) {
-  let label = labelCache.get(pairing.secret);
+/** The mDNS label changes every hour. */
+export const MDNS_PERIOD_SECONDS = 3600;
+
+/**
+ * hex(HMAC-SHA256(S, "vauleto-link mdns v2" || u64be(period))[0..8]): the phone's mDNS label for this
+ * pairing in this hour (period = phone Unix seconds / 3600 unless given).
+ */
+export async function mdnsLabel(pairing, period = Math.floor(phoneSeconds(pairing) / MDNS_PERIOD_SECONDS)) {
+  const key = `${pairing.secret}/${period}`;
+  let label = labelCache.get(key);
   if (!label) {
-    const mac = await hmacSha256(b64uDecode(pairing.secret, KEY_LEN), te.encode('vauleto-link mdns v1'));
+    const mac = await secretMac(pairing.secret, concat(te.encode('vauleto-link mdns v2'), u64(period)));
     label = [...mac.subarray(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
-    labelCache.set(pairing.secret, label);
+    if (labelCache.size > 64) labelCache.clear();
+    labelCache.set(key, label);
   }
   return label;
 }
@@ -339,21 +386,21 @@ function privateIpv4(hostPort) {
  * the "a.b.c.d:port" the phone reported, only if its own proof checks out.
  * @param {string} address "host:port"
  * @param {object} pairing
- * @param {{timeoutMs?:number, signal?:AbortSignal, tag?:string, fetchImpl?:Function}} [o]
+ * @param {{timeoutMs?:number, signal?:AbortSignal, fetchImpl?:Function}} [o]
  */
 export async function probeOnce(address, pairing, o = {}) {
   const t0 = Date.now();
   const miss = (timedOut = false) => ({ hit: false, ms: Date.now() - t0, timedOut });
   if (o.signal?.aborted || !splitAddress(address)) return miss();
-  const tag = o.tag || await probeTag(pairing);
   const nonce = randomBytes(PROBE_NONCE_LEN);
+  const query = await tagQuery(pairing, nonce);
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();
   o.signal?.addEventListener('abort', onAbort);
   let timedOut = false;
   const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, o.timeoutMs || 450);
   try {
-    const res = await (o.fetchImpl || globalThis.fetch)(`http://${address}/v1/probe?k=${tag}&n=${b64uEncode(nonce)}`, {
+    const res = await (o.fetchImpl || globalThis.fetch)(`http://${address}/v2/probe?${query}`, {
       signal: ctl.signal, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
     });
     if (res.status !== 200) return miss();
@@ -528,7 +575,6 @@ const delay = (ms, signal) => new Promise((resolve) => {
  */
 export async function discover(o) {
   const list = o.candidates.map((c) => (typeof c === 'string' ? { address: c } : c));
-  const tag = await probeTag(o.pairing);
   const ctl = new AbortController();
   const onAbort = () => ctl.abort();
   if (o.signal?.aborted) return null;
@@ -539,7 +585,7 @@ export async function discover(o) {
     while (!found && !ctl.signal.aborted && next < list.length) {
       const c = list[next++];
       const hit = await probe(c.address, o.pairing, {
-        tag, signal: ctl.signal, timeoutMs: c.timeoutMs || o.timeoutMs || 450, fetchImpl: o.fetchImpl,
+        signal: ctl.signal, timeoutMs: c.timeoutMs || o.timeoutMs || 450, fetchImpl: o.fetchImpl,
       });
       if (hit && !found) {
         found = c.address;
@@ -589,8 +635,7 @@ export async function findPhone(o) {
   o.signal?.addEventListener('abort', onOuterAbort);
   const signal = ctl.signal;
   const pool = new ProbePool({ gateway: T.gatewayConcurrency, bulk: o.concurrency || T.concurrency }, signal);
-  const tag = await probeTag(o.pairing);
-  const label = await mdnsLabel(o.pairing);
+  let label = await mdnsLabel(o.pairing); // first lookup without delay; then per hour
   let result = null;
   let resolveDone;
   const done = new Promise((r) => (resolveDone = r));
@@ -606,7 +651,7 @@ export async function findPhone(o) {
 
   const GROUP = { known: 'fast', mdns: 'fast', gateway: 'gateway', subnet: 'bulk', fallback: 'bulk' };
   const tryAddress = async (lane, prio, address, timeoutMs) => {
-    const r = await pool.run(GROUP[lane], prio, () => probeOnce(address, o.pairing, { tag, signal, timeoutMs, fetchImpl: o.fetchImpl }));
+    const r = await pool.run(GROUP[lane], prio, () => probeOnce(address, o.pairing, { signal, timeoutMs, fetchImpl: o.fetchImpl }));
     if (r?.hit) finish(lane, address, r.ip);
     return r;
   };
@@ -627,6 +672,7 @@ export async function findPhone(o) {
       const host = mdnsHostname(label);
       for (const p of PORTS) tryAddress('mdns', 0, `${host}:${p}`, T.mdnsTimeoutMs);
       await delay(T.mdnsEveryMs, signal);
+      label = await mdnsLabel(o.pairing);
     }
   };
 
@@ -753,8 +799,10 @@ function parseText(item) {
  * ready (at once for a paired browser; after Allow when the phone asks).
  * @param {object} o
  * @param {string} o.url ws URL from addressToUrl (the discovery tag is added here)
- * @param {object} o.pairing record from createPairing
- * @param {string} [o.tag] discovery tag; defaults to the pairing's (tests override it)
+ * @param {object} o.pairing record from createPairing (`phoneKey`: the phone's pinned static key, b64u)
+ * @param {boolean} [o.requirePinned] refuse a phone whose key is not pinned yet (paired browsers: the
+ *   key is pinned on the first connection after the scan)
+ * @param {object} [o.tagPairing] compute the discovery tag from this pairing instead (tests)
  * @param {(s:string, why?:string)=>void} [o.onStatus] 'connecting' | 'awaiting_approval' | 'waiting' (with the phone's reason)
  *   | 'pin' (the phone is locked and asks for this browser's PIN) | 'checking_pin' | 'checking_ticket'
  * @param {(i:{left?:number,code?:string,wait?:number})=>Promise<{pin:string,remember?:number}|null>} [o.onPin]
@@ -775,12 +823,12 @@ export async function connect(o) {
   const WS = o.WebSocketImpl || globalThis.WebSocket;
   const status = o.onStatus || (() => {});
   status('connecting');
-  const priv = await importPairingKey(o.pairing);
+  const priv = await pairingKey(o.pairing);
   const extLong = b64uDecode(o.pairing.extPub, KEY_LEN);
   const secret = b64uDecode(o.pairing.secret, KEY_LEN);
 
   // The tag gets us past the phone's door; without it the phone stays silent.
-  const url = `${o.url}${o.url.includes('?') ? '&' : '?'}k=${o.tag || await probeTag(o.pairing)}`;
+  const url = `${o.url}${o.url.includes('?') ? '&' : '?'}${await tagQuery(o.tagPairing || o.pairing)}`;
   let ws;
   try {
     ws = new WS(url);
@@ -808,14 +856,25 @@ export async function connect(o) {
 
     const hello2 = parseText(await inbox.next(10000));
     if (hello2.t !== 'hello2') throw new LinkError('protocol', 'unexpected message');
+    if (typeof hello2.s !== 'string') throw new LinkError('version', 'phone speaks an older protocol');
+    const phoneStatic = b64uDecode(hello2.s, KEY_LEN);
     const phoneEph = b64uDecode(hello2.e, KEY_LEN);
     const phoneNonce = b64uDecode(hello2.n, NONCE_LEN);
     const phoneMac = b64uDecode(hello2.c, 32);
 
+    // The phone's static key: pinned on the first connection after pairing,
+    // then it must never change (someone with a photo of the QR knows S but
+    // not this key, so cannot pose as the phone).
+    const pinned = typeof o.pairing.phoneKey === 'string' ? b64uDecode(o.pairing.phoneKey, KEY_LEN) : null;
+    if (pinned ? !ctEqual(pinned, phoneStatic) : o.requirePinned) {
+      throw new LinkError('phone_changed', 'This is not the phone this browser was paired with');
+    }
+
     const dh1 = await x25519(eph.privateKey, phoneEph);
     const dh2 = await x25519(priv, phoneEph);
-    const transcript = buildTranscript({ extLong, extEph: eph.publicKey, extNonce, phoneEph, phoneNonce });
-    const keys = await deriveSessionKeys(dh1, dh2, secret, transcript);
+    const dh3 = await x25519(eph.privateKey, phoneStatic);
+    const transcript = buildTranscript({ extLong, extEph: eph.publicKey, extNonce, phoneStatic, phoneEph, phoneNonce });
+    const keys = await deriveSessionKeys(dh1, dh2, dh3, secret, transcript);
     if (!ctEqual(phoneMac, await confirmPhone(keys, transcript))) {
       throw new LinkError('phone_auth_failed', 'The phone could not prove it holds this pairing');
     }
@@ -847,7 +906,9 @@ export async function connect(o) {
     }
     if (msg.type !== 'ready') throw new LinkError('protocol', 'unexpected message');
     tellDevice(msg);
-    return new LinkSession(ws, inbox, cipher, msg, o);
+    const session = new LinkSession(ws, inbox, cipher, msg, o);
+    session.phoneKey = b64uEncode(phoneStatic);
+    return session;
   } catch (e) {
     return fail(e instanceof LinkError ? e : new LinkError('protocol', String(e && e.message || e)));
   }
@@ -927,6 +988,10 @@ export class LinkSession {
     this.ticket = typeof ready.ticket === 'string' ? b64uDecode(ready.ticket, 32) : null;
     this.ticketExpires = Number.isSafeInteger(ready.ticketExpires) ? ready.ticketExpires : null;
     this.accessExpires = Number.isSafeInteger(ready.accessExpires) ? ready.accessExpires : null;
+    /** The phone's static key (b64u): pin it with the pairing (`phoneKey`). */
+    this.phoneKey = null;
+    /** Phone clock minus ours (ms), from `ready.now`; kept with the pairing for discovery tags. */
+    this.clockOffset = Number.isSafeInteger(ready.now) ? ready.now - Date.now() : null;
     /** Why the phone ended the session ('locked', 'idle', 'revoked', …), if it said. */
     this.endReason = null;
     this.onPush = o.onPush || (() => {});

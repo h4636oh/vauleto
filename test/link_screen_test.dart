@@ -38,14 +38,14 @@ Future<void> _tapRow(WidgetTester tester, String title) async {
 
 const _paired = {
   'vauleto_link_pairings_v1':
-      '[{"id":"abc","secret":"def","name":"Chrome on laptop","created":1700000000000}]',
+      '[{"id":"abc","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2}]',
 };
 
 // LinkEscrow.instance is shared by all tests and serialises work per browser
 // id, so the test that changes "Use while locked" uses a browser of its own.
 const _pairedLocked = {
   'vauleto_link_pairings_v1':
-      '[{"id":"xyz","secret":"def","name":"Chrome on laptop","created":1700000000000}]',
+      '[{"id":"xyz","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2}]',
 };
 
 void main() {
@@ -202,15 +202,15 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Step 2 of 3'), findsOneWidget);
-    await tester.enterText(find.byKey(const Key('locked-pin')), '123456');
+    await tester.enterText(find.byKey(const Key('locked-pin')), '0123456789');
     await tester.pump();
     expect(find.text('Too easy to guess'), findsOneWidget);
-    await tester.enterText(find.byKey(const Key('locked-pin')), '493817');
-    await tester.enterText(find.byKey(const Key('locked-pin-confirm')), '493818');
+    await tester.enterText(find.byKey(const Key('locked-pin')), 'Kiwi-4938');
+    await tester.enterText(find.byKey(const Key('locked-pin-confirm')), 'Kiwi-4939');
     await tester.tap(find.text('Next'));
     await tester.pump();
     expect(find.text('The two PINs differ'), findsOneWidget);
-    await tester.enterText(find.byKey(const Key('locked-pin-confirm')), '493817');
+    await tester.enterText(find.byKey(const Key('locked-pin-confirm')), 'Kiwi-4938');
     await tester.tap(find.text('Next'));
     await tester.pumpAndSettle();
 
@@ -229,7 +229,7 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.text('Turn on'));
     await tester.pumpAndSettle();
-    expect(got?.pin, '493817');
+    expect(got?.pin, 'Kiwi-4938');
     expect(got?.lifetime, isNull);
   });
 
