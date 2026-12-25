@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'entry_icon.dart';
+import '../theme/expressive_shapes.dart';
 import 'motion.dart';
 
 /// Bottom sheet to choose a document's icon and colour. Changes apply live
@@ -322,12 +323,19 @@ class _Dot extends StatelessWidget {
         width: 38,
         height: 38,
         padding: EdgeInsets.all(selected ? 4 : 0),
-        decoration: BoxDecoration(
-          shape: BoxShape.circle,
-          border: Border.all(color: selected ? ring : Colors.transparent, width: 2),
+        // Selected, the swatch morphs into a cookie inside a ring: the
+        // choice shows by shape, not only by the tick.
+        decoration: ShapeDecoration(
+          shape: CircleBorder(side: BorderSide(color: selected ? ring : Colors.transparent, width: 2)),
         ),
-        child: Container(
-          decoration: BoxDecoration(color: color, gradient: gradient, shape: BoxShape.circle),
+        child: AnimatedContainer(
+          duration: VauletoMotion.fast,
+          curve: Curves.easeOutCubic,
+          decoration: ShapeDecoration(
+            color: gradient == null ? color : null,
+            gradient: gradient,
+            shape: selected ? PolarBorder.cookie9 : PolarBorder.circle,
+          ),
           child: selected && child == null
               ? const Icon(Icons.check_rounded, size: 16, color: Colors.white)
               : (child == null ? null : Center(child: child)),

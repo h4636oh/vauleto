@@ -3,6 +3,8 @@ import 'dart:math' as math;
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
+import '../theme/expressive_shapes.dart';
+import '../widgets/add_button.dart';
 import '../link/link_controller.dart';
 import '../models/vault_entry.dart';
 import '../providers/vault_provider.dart';
@@ -870,21 +872,19 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
     );
   }
 
-  /// Add (bottom-right): a large round button with just a plus. It steps
-  /// aside while selecting; the Scaffold lifts it above snackbars, and the
-  /// browser-link badge sits bottom-left, clear of it.
+  /// Add (bottom-right): a large cookie-shaped button with just a plus
+  /// (see [AddButton]). It steps aside while selecting; the Scaffold lifts
+  /// it above snackbars, and the browser-link badge sits bottom-left, clear
+  /// of it.
   Widget _buildFabs(VaultState state) {
     return AnimatedScale(
       scale: _selecting ? 0 : 1,
       duration: VauletoMotion.fast,
       curve: Curves.easeOutCubic,
-      child: FloatingActionButton.large(
+      child: AddButton(
         key: const ValueKey('home-add-fab'),
         heroTag: 'home-add-fab',
-        tooltip: 'Add a document',
-        shape: const CircleBorder(),
         onPressed: _selecting ? null : _showAddSheet,
-        child: const Icon(LucideIcons.plus, size: 36),
       ),
     );
   }
@@ -1424,10 +1424,10 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
         mainAxisAlignment: MainAxisAlignment.center,
         children: [
           Container(
-            padding: const EdgeInsets.all(20),
-            decoration: BoxDecoration(
+            padding: const EdgeInsets.all(24),
+            decoration: ShapeDecoration(
               color: cs.primaryContainer,
-              shape: BoxShape.circle,
+              shape: PolarBorder.softBurst,
             ),
             child: Icon(
               LucideIcons.scanLine,
@@ -1874,11 +1874,13 @@ class _AddOptionRow extends StatelessWidget {
         child: Row(
           children: [
             Container(
-              width: 44,
-              height: 44,
-              decoration: BoxDecoration(
+              width: 46,
+              height: 46,
+              // Auto gets the cookie (the Add button's shape), Manual a
+              // clover: each choice is told apart by shape as well as colour.
+              decoration: ShapeDecoration(
                 color: bg,
-                borderRadius: BorderRadius.circular(14),
+                shape: recommended ? PolarBorder.cookie9 : PolarBorder.clover4,
               ),
               child: Icon(icon, size: 22, color: fg),
             ),

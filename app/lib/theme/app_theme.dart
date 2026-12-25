@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'expressive_shapes.dart';
 import 'palettes.dart';
 
 class AppTheme {
@@ -107,17 +108,18 @@ class AppTheme {
         ),
       ),
       // Every button is a pill, so buttons look the same on every screen.
-      filledButtonTheme: const FilledButtonThemeData(style: _pill),
-      outlinedButtonTheme: const OutlinedButtonThemeData(style: _pill),
-      elevatedButtonTheme: const ElevatedButtonThemeData(style: _pill),
-      textButtonTheme: const TextButtonThemeData(style: ButtonStyle(shape: WidgetStatePropertyAll(StadiumBorder()))),
+      // Material 3 Expressive: held, a pill squares off a little.
+      filledButtonTheme: FilledButtonThemeData(style: _pill),
+      outlinedButtonTheme: OutlinedButtonThemeData(style: _pill),
+      elevatedButtonTheme: ElevatedButtonThemeData(style: _pill),
+      textButtonTheme: TextButtonThemeData(style: ButtonStyle(shape: pressMorph(pressedRadius: 10))),
       segmentedButtonTheme: const SegmentedButtonThemeData(style: ButtonStyle(shape: WidgetStatePropertyAll(StadiumBorder()))),
     );
   }
 
-  static const ButtonStyle _pill = ButtonStyle(
-    shape: WidgetStatePropertyAll(StadiumBorder()),
-    minimumSize: WidgetStatePropertyAll(Size(64, 48)),
-    padding: WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 20)),
+  static final ButtonStyle _pill = ButtonStyle(
+    shape: pressMorph(),
+    minimumSize: const WidgetStatePropertyAll(Size(64, 48)),
+    padding: const WidgetStatePropertyAll(EdgeInsets.symmetric(horizontal: 20)),
   );
 }

@@ -6,6 +6,8 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../theme/expressive_shapes.dart';
+import 'loading_indicator.dart';
 import 'motion.dart';
 import 'vauleto_app_icon.dart';
 import 'vauleto_wordmark.dart';
@@ -143,9 +145,14 @@ class _UnlockButton extends StatelessWidget {
                     },
               style: IconButton.styleFrom(
                 fixedSize: const Size.square(size),
-                shape: const CircleBorder(),
                 backgroundColor: cs.secondaryContainer,
                 foregroundColor: cs.onSecondaryContainer,
+              ).copyWith(
+                // A 9-sided cookie that smooths into a circle while held or
+                // unlocking (Material 3 Expressive shape morph).
+                shape: WidgetStateProperty.resolveWith(
+                  (s) => busy || s.contains(WidgetState.pressed) ? PolarBorder.circle : PolarBorder.cookie9,
+                ),
               ),
               icon: AnimatedSwitcher(
                 duration: still ? Duration.zero : VauletoMotion.normal,
@@ -156,10 +163,10 @@ class _UnlockButton extends StatelessWidget {
                   child: ScaleTransition(scale: Tween<double>(begin: 0.8, end: 1).animate(anim), child: child),
                 ),
                 child: busy
-                    ? SizedBox.square(
+                    ? LoadingIndicator(
                         key: const ValueKey('unlocking'),
-                        dimension: 36,
-                        child: CircularProgressIndicator(strokeWidth: 3.5, color: cs.onSecondaryContainer),
+                        size: 44,
+                        color: cs.onSecondaryContainer,
                       )
                     : const Icon(Icons.fingerprint_rounded, key: ValueKey('unlock'), size: 44),
               ),

@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:vauleto/widgets/loading_indicator.dart';
 import 'package:vauleto/widgets/lock_screen.dart';
 import 'package:vauleto/widgets/vauleto_app_icon.dart';
 import 'package:vauleto/widgets/vauleto_wordmark.dart';
@@ -59,7 +60,7 @@ void main() {
       MaterialApp(home: VauletoLockScreen(onUnlock: () => calls++, busy: true)),
     );
     await tester.pump(const Duration(seconds: 1));
-    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(find.byType(LoadingIndicator), findsOneWidget);
     expect(find.byIcon(Icons.fingerprint_rounded), findsNothing);
     expect(find.text('Unlocking…'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('lock-unlock-button')));

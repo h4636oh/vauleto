@@ -7,6 +7,7 @@ import 'package:vauleto/models/vault_entry.dart';
 import 'package:vauleto/models/vault_node.dart';
 import 'package:vauleto/providers/vault_provider.dart';
 import 'package:vauleto/screens/vault_home_screen.dart';
+import 'package:vauleto/theme/expressive_shapes.dart';
 
 VaultEntry _doc(String name) => VaultEntry(
   id: name,
@@ -89,12 +90,14 @@ Finder _barButton(String tooltip) =>
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
-  testWidgets('Add is a large round button with just a plus', (tester) async {
+  testWidgets('Add is a large cookie-shaped button with just a plus', (tester) async {
     await _pump(tester, ['Aadhaar']);
     final fab = find.byKey(const ValueKey('home-add-fab'));
     expect(fab, findsOneWidget);
-    final button = tester.widget<FloatingActionButton>(fab);
-    expect(button.shape, isA<CircleBorder>());
+    final button = tester.widget<FloatingActionButton>(
+      find.descendant(of: fab, matching: find.byType(FloatingActionButton)),
+    );
+    expect(button.shape, PolarBorder.cookie12);
     expect(button.tooltip, 'Add a document');
     expect(tester.getSize(fab), const Size(96, 96));
     expect(find.text('Add'), findsNothing);

@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import '../theme/expressive_shapes.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 /// Still look-alikes of real Vauleto screens, used by the guide for steps
@@ -337,10 +338,10 @@ class MockAddChoice extends StatelessWidget {
           child: Container(
             width: 64,
             height: 64,
-            decoration: BoxDecoration(
+            decoration: ShapeDecoration(
               color: cs.primaryContainer,
-              shape: BoxShape.circle,
-              boxShadow: [
+              shape: PolarBorder.cookie12,
+              shadows: [
                 BoxShadow(
                   color: Colors.black.withValues(alpha: 0.12),
                   blurRadius: 8,
