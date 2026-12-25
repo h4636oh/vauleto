@@ -17,9 +17,7 @@ class PairingScanCancelled extends PairingScanResult {
 }
 
 class PairingScanNoCode extends PairingScanResult {
-  /// Text of a QR code that is not a Vauleto pairing code, if one was found.
-  final String? otherText;
-  const PairingScanNoCode([this.otherText]);
+  const PairingScanNoCode();
 }
 
 class PairingScanFound extends PairingScanResult {
@@ -38,13 +36,11 @@ Future<PairingScanResult> scanPairingCode({required bool camera}) async {
   final scanner = BarcodeScanner(formats: const [BarcodeFormat.qrCode]);
   try {
     final codes = await scanner.processImage(InputImage.fromFilePath(file.path));
-    String? other;
     for (final c in codes) {
       final parsed = LinkPairingCode.tryParse(c.rawValue);
       if (parsed != null) return PairingScanFound(parsed);
-      other ??= c.rawValue;
     }
-    return PairingScanNoCode(other);
+    return const PairingScanNoCode();
   } finally {
     await scanner.close();
     await _deleteIfCached(file.path);

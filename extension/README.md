@@ -124,7 +124,6 @@ VAULETO_CHROME_E2E=1 flutter test test/link_e2e_test.dart          # + real popu
 node test/chrome_check.mjs                         # popup loads in Chrome, look and scrollbars, pop-out
                                                    # window (one only, popup defers), QR decodes
 npx --yes web-ext lint --source-dir . --ignore-files "test/**" "dist/**" build.sh "*.md"
-node test/make_icons.mjs                           # regenerate icons/
 VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: phone's mDNS responder (in a
                                                    # container) vs this computer's real resolver and Chrome
 ```

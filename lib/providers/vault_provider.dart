@@ -16,7 +16,6 @@ class VaultState {
   final bool isLoading;
   final bool isAppUnlocked;
   final String searchQuery;
-  final bool isCompactMode;
   final VaultSortMode sortMode;
   final bool favoritesOnly;
   final String? selectedTag;
@@ -45,7 +44,6 @@ class VaultState {
     this.isLoading = false,
     this.isAppUnlocked = false,
     this.searchQuery = '',
-    this.isCompactMode = false,
     this.sortMode = VaultSortMode.recent,
     this.favoritesOnly = false,
     this.selectedTag,
@@ -60,7 +58,6 @@ class VaultState {
     bool? isLoading,
     bool? isAppUnlocked,
     String? searchQuery,
-    bool? isCompactMode,
     VaultSortMode? sortMode,
     bool? favoritesOnly,
     String? selectedTag,
@@ -77,7 +74,6 @@ class VaultState {
       isLoading: isLoading ?? this.isLoading,
       isAppUnlocked: isAppUnlocked ?? this.isAppUnlocked,
       searchQuery: searchQuery ?? this.searchQuery,
-      isCompactMode: isCompactMode ?? this.isCompactMode,
       sortMode: sortMode ?? this.sortMode,
       favoritesOnly: favoritesOnly ?? this.favoritesOnly,
       selectedTag: clearSelectedTag ? null : (selectedTag ?? this.selectedTag),
@@ -202,13 +198,11 @@ class VaultNotifier extends StateNotifier<VaultState> {
   }
 
   Future<void> _loadPrefs() async {
-    final compact = await AppSettings.getCompactMode();
     final sort = await AppSettings.getSortMode();
     final favOnly = await AppSettings.getFavoritesOnly();
     final tag = await AppSettings.getSelectedTag();
     final person = await PersonPrefs.getSelectedPerson();
     state = state.copyWith(
-      isCompactMode: compact,
       sortMode: sort,
       favoritesOnly: favOnly,
       selectedTag: tag,
@@ -371,12 +365,6 @@ class VaultNotifier extends StateNotifier<VaultState> {
 
   void setSearchQuery(String query) {
     state = state.copyWith(searchQuery: query);
-  }
-
-  Future<void> toggleCompactMode() async {
-    final next = !state.isCompactMode;
-    state = state.copyWith(isCompactMode: next);
-    await AppSettings.setCompactMode(next);
   }
 
   Future<void> setSortMode(VaultSortMode mode) async {

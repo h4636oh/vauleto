@@ -18,7 +18,7 @@ import 'theme_screen.dart';
 
 /// App version shown under the name. Keep in step with `version:` in
 /// pubspec.yaml (no package_info dependency just for this).
-const appVersion = '1.0.0';
+const appVersion = '0.1.0';
 
 /// Font family of the "Vauleto" wordmark (bundled Mouse Memoirs, OFL).
 const vauletoWordmarkFont = 'VauletoWordmark';
@@ -27,8 +27,7 @@ const vauletoWordmarkFont = 'VauletoWordmark';
 /// headers, and icon rows with the current value underneath. Rows that open a
 /// page have a chevron.
 class SettingsScreen extends ConsumerStatefulWidget {
-  final bool isEmbedded;
-  const SettingsScreen({super.key, this.isEmbedded = false});
+  const SettingsScreen({super.key});
 
   @override
   ConsumerState<SettingsScreen> createState() => _SettingsScreenState();
@@ -106,7 +105,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     final muted = colorScheme.onSurfaceVariant;
 
     return Scaffold(
-      appBar: widget.isEmbedded ? null : AppBar(title: const Text('Settings')),
+      appBar: AppBar(title: const Text('Settings')),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 32),
         children: [

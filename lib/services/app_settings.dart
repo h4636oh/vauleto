@@ -2,10 +2,9 @@ import 'dart:ui' show PlatformDispatcher;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../models/vault_entry.dart';
 
-/// Non-secret UI preferences (lock delay, list density, sort).
+/// Non-secret UI preferences (lock delay, sort).
 class AppSettings {
   static const _keyLockTimeoutSeconds = 'lock_timeout_seconds';
-  static const _keyCompactMode = 'compact_mode';
   static const _keySortMode = 'sort_mode';
   static const _keyFavoritesOnly = 'filter_favorites_only';
   static const _keySelectedTag = 'filter_selected_tag';
@@ -159,16 +158,6 @@ class AppSettings {
   static Future<void> setLockTimeoutSeconds(int seconds) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setInt(_keyLockTimeoutSeconds, seconds);
-  }
-
-  static Future<bool> getCompactMode() async {
-    final prefs = await SharedPreferences.getInstance();
-    return prefs.getBool(_keyCompactMode) ?? false;
-  }
-
-  static Future<void> setCompactMode(bool value) async {
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool(_keyCompactMode, value);
   }
 
   static Future<VaultSortMode> getSortMode() async {

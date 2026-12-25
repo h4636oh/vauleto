@@ -1,4 +1,4 @@
-// Tiny PNG encoder for tests and icon generation (Node only: uses zlib).
+// Tiny PNG encoder for tests (Node only: uses zlib).
 import { deflateSync } from 'node:zlib';
 
 const CRC_TABLE = (() => {
@@ -27,7 +27,7 @@ function chunk(type, data) {
 }
 
 /** pixels: Uint8Array of width*height*channels (1 = gray, 4 = RGBA). */
-export function encodePng(width, height, pixels, channels = 1) {
+function encodePng(width, height, pixels, channels = 1) {
   const colorType = channels === 4 ? 6 : 0;
   const ihdr = Buffer.alloc(13);
   ihdr.writeUInt32BE(width, 0);

@@ -26,7 +26,6 @@ import java.util.concurrent.atomic.AtomicInteger
  * Channel methods (all file work runs on a background thread):
  * - pickFolder → {uri, name} or null if cancelled
  * - checkAccess(uri) → Boolean: permission still held and folder reachable
- * - folderName(uri) → String?
  * - writeFile(uri, name, data: String|ByteArray, mimeType?) → true; replaces a file of that name
  * - listFiles(uri) → List<String> of file names directly in the folder
  * - deleteFile(uri, name) → Boolean (false if there was no such file)
@@ -61,11 +60,6 @@ object BackupFolder {
                     val uri = call.argument<String>("uri")
                     if (uri == null) return@setMethodCallHandler result.success(false)
                     background(result) { checkAccess(appContext, Uri.parse(uri)) }
-                }
-                "folderName" -> {
-                    val uri = call.argument<String>("uri")
-                    if (uri == null) return@setMethodCallHandler result.success(null)
-                    background(result) { folderName(appContext.contentResolver, Uri.parse(uri)) }
                 }
                 "writeFile" -> {
                     val uri = call.argument<String>("uri")

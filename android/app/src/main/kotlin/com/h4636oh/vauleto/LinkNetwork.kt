@@ -80,7 +80,6 @@ object LinkNetwork {
                     LinkService.stop(app)
                     result.success(true)
                 }
-                "serviceRunning" -> result.success(LinkService.running)
                 "deviceName" -> result.success(deviceName(app))
                 "awake" -> {
                     LinkService.awake(app, (call.argument<Any>("ms") as? Number)?.toLong() ?: 0L)

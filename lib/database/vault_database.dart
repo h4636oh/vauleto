@@ -338,9 +338,6 @@ class VaultDatabase {
   /// ~2 MB, so anything bigger is read back in slices.
   static const _sliceChars = 512 * 1024;
 
-  @visibleForTesting
-  static const sliceChars = _sliceChars;
-
   static Future<String> _readLargeCell(
     DatabaseExecutor db, {
     required String table,

@@ -89,8 +89,6 @@ final Map<String, IconData> _byName = {
 
 IconData entryIconData(String? name) => _byName[name] ?? LucideIcons.wallet;
 
-List<String> get kEntryIconNames => _byName.keys.toList();
-
 const List<String> kEntryAccentPresets = [
   '#FA6E5A',
   '#EF4444',

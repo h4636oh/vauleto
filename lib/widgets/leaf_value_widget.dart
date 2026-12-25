@@ -11,13 +11,11 @@ import 'motion.dart';
 class LeafValueWidget extends StatefulWidget {
   final String label;
   final String value;
-  final bool compact;
 
   const LeafValueWidget({
     super.key,
     required this.label,
     required this.value,
-    this.compact = false,
   });
 
   @override
@@ -102,7 +100,6 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    final compact = widget.compact;
 
     return Material(
       color: Colors.transparent,
@@ -114,9 +111,9 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
           curve: Curves.easeOutCubic,
           width: double.infinity,
           // A plain row inside the document's one card: no box of its own.
-          padding: EdgeInsets.symmetric(
+          padding: const EdgeInsets.symmetric(
             horizontal: 16,
-            vertical: compact ? 8 : 12,
+            vertical: 12,
           ),
           color: _copied
               ? cs.primaryContainer.withValues(alpha: 0.55)
@@ -142,7 +139,7 @@ class _LeafValueWidgetState extends State<LeafValueWidget> {
                     Text(
                       widget.value,
                       style: GoogleFonts.firaCode(
-                        fontSize: compact ? 13 : 16,
+                        fontSize: 16,
                         fontWeight: FontWeight.w500,
                         color: cs.onSurface,
                       ),

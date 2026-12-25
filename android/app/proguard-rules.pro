@@ -14,8 +14,6 @@
 -keep class com.syncfusion.** { *; }
 -dontwarn com.syncfusion.**
 
-# Cryptography / secure storage
--keep class com.iyaffle.flipviewpager.** { *; }
 -keepclassmembers class * {
     @android.webkit.JavascriptInterface <methods>;
 }

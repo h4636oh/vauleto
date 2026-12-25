@@ -195,7 +195,7 @@ class MainActivity : FlutterFragmentActivity() {
                     val bytes = call.argument<ByteArray>("bytes")
                     val width = call.argument<Int>("width") ?: 1080
                     val from = call.argument<Int>("from") ?: 0
-                    val count = call.argument<Int>("count") ?: call.argument<Int>("maxPages") ?: 20
+                    val count = call.argument<Int>("count") ?: 20
                     val empty = mapOf("pageCount" to 0, "pages" to emptyList<ByteArray>(), "aspects" to emptyList<Double>())
                     if (bytes == null) {
                         result.success(empty)

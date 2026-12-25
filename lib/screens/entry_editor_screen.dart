@@ -29,8 +29,6 @@ enum _EntryContentMode { simpleText, multiFields }
 
 class EntryEditorScreen extends ConsumerStatefulWidget {
   final VaultEntry? existingEntry;
-  final bool isEmbedded;
-  final VoidCallback? onSaveSuccess;
   final bool startWithScan;
 
   /// OCR result shared into the app; reviewed like a fresh scan.
@@ -39,8 +37,6 @@ class EntryEditorScreen extends ConsumerStatefulWidget {
   const EntryEditorScreen({
     super.key,
     this.existingEntry,
-    this.isEmbedded = false,
-    this.onSaveSuccess,
     this.startWithScan = false,
     this.initialScan,
   });
@@ -721,9 +717,7 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     await VauletoMotion.mediumHaptic();
     if (!mounted) return;
 
-    if (widget.isEmbedded && widget.onSaveSuccess != null) {
-      widget.onSaveSuccess!();
-    } else if (Navigator.of(context).canPop()) {
+    if (Navigator.of(context).canPop()) {
       Navigator.of(context).pop();
     }
   }

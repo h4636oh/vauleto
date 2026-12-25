@@ -5,19 +5,8 @@ import 'leaf_value_widget.dart';
 
 class NodeTreeView extends StatelessWidget {
   final VaultEntry entry;
-  final bool compact;
 
-  /// When set, only this many leaf fields are shown; extras collapse behind a CTA.
-  final int? maxVisibleLeaves;
-  final VoidCallback? onShowAll;
-
-  const NodeTreeView({
-    super.key,
-    required this.entry,
-    this.compact = false,
-    this.maxVisibleLeaves,
-    this.onShowAll,
-  });
+  const NodeTreeView({super.key, required this.entry});
 
   static int countLeaves(VaultNode node) {
     if (node is ScalarNode) return node.value.trim().isEmpty ? 0 : 1;
@@ -83,7 +72,6 @@ class NodeTreeView extends StatelessWidget {
         LeafValueWidget(
           label: path.length > 1 ? path.last : '',
           value: node.value,
-          compact: compact,
         ),
       ]);
     }
@@ -95,26 +83,16 @@ class NodeTreeView extends StatelessWidget {
           .where((e) => e.value.trim().isNotEmpty)
           .toList();
       if (items.isEmpty) return const SizedBox.shrink();
-      final total = items.length;
-      final take = maxVisibleLeaves ?? total;
-      final visible = items.take(take).toList();
-      final hidden = total - visible.length;
       return _card(context, [
-        for (final e in visible)
-          LeafValueWidget(label: '', value: e.value, compact: compact),
-        if (hidden > 0) _moreButton(context, hidden),
+        for (final e in items) LeafValueWidget(label: '', value: e.value),
       ]);
     }
 
     if (node is MapNode) {
       if (countLeaves(node) == 0) return const SizedBox.shrink();
-      final total = countLeaves(node);
-      final budget = maxVisibleLeaves ?? total;
-      var used = 0;
       final children = <Widget>[];
 
       for (final e in node.entries.entries) {
-        if (used >= budget) break;
         final subKey = e.key;
         final child = e.value;
         final currentPath = [...path, subKey];
@@ -129,23 +107,19 @@ class NodeTreeView extends StatelessWidget {
             LeafValueWidget(
               label: visibleLabel,
               value: child.value,
-              compact: compact,
             ),
           );
-          used += 1;
         } else if (child is ChildListNode) {
-          final remaining = budget - used;
-          final nonempty = child.items
+          final listTake = child.items
               .asMap()
               .entries
               .where((le) => le.value.trim().isNotEmpty)
               .toList();
-          final listTake = nonempty.take(remaining).toList();
           if (listTake.isEmpty) continue;
           if (visibleLabel.isEmpty) {
             for (final le in listTake) {
               children.add(
-                LeafValueWidget(label: '', value: le.value, compact: compact),
+                LeafValueWidget(label: '', value: le.value),
               );
             }
           } else {
@@ -156,7 +130,7 @@ class NodeTreeView extends StatelessWidget {
                 ).copyWith(dividerColor: Colors.transparent),
                 child: ExpansionTile(
                   key: PageStorageKey(currentPath.join('.')),
-                  initiallyExpanded: !compact,
+                  initiallyExpanded: true,
                   title: Text(
                     visibleLabel,
                     textAlign: TextAlign.start,
@@ -169,44 +143,20 @@ class NodeTreeView extends StatelessWidget {
                       LeafValueWidget(
                         label: '',
                         value: le.value,
-                        compact: compact,
                       ),
                   ],
                 ),
               ),
             );
           }
-          used += listTake.length;
         }
       }
 
       if (children.isEmpty) return const SizedBox.shrink();
 
-      final hidden = total - used;
-      if (hidden > 0) {
-        children.add(_moreButton(context, hidden));
-      }
-
       return _card(context, children);
     }
 
     return const SizedBox.shrink();
-  }
-
-  Widget _moreButton(BuildContext context, int hidden) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(8, 4, 8, 10),
-      child: Align(
-        alignment: Alignment.centerLeft,
-        child: TextButton(
-          onPressed: onShowAll,
-          child: Text(
-            '+$hidden more · view all',
-            style: TextStyle(color: colorScheme.primary),
-          ),
-        ),
-      ),
-    );
   }
 }

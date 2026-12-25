@@ -286,7 +286,7 @@ class _CredentialDetailScreenState
               delay: const Duration(milliseconds: 110),
               child: entry.isMarkdown && entry.payload is ScalarNode
                   ? MarkdownBody(data: (entry.payload as ScalarNode).value)
-                  : NodeTreeView(entry: entry, compact: false),
+                  : NodeTreeView(entry: entry),
             ),
             const SizedBox(height: 16),
           ],

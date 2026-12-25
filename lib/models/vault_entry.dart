@@ -125,18 +125,6 @@ class VaultEntry {
   bool belongsTo(String name) =>
       person != null && person!.toLowerCase() == name.trim().toLowerCase();
 
-  bool get isExpired {
-    if (expiresAt == null) return false;
-    return DateTime.now().millisecondsSinceEpoch >= expiresAt!;
-  }
-
-  bool get isExpiringSoon {
-    if (expiresAt == null) return false;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final week = const Duration(days: 7).inMilliseconds;
-    return expiresAt! >= now && expiresAt! - now <= week;
-  }
-
   VaultEntry copyWith({
     String? id,
     String? rootKey,

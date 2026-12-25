@@ -20,8 +20,6 @@ class DocPage {
 
   const DocPage(this.source, this.index, this.bytes, this.aspect);
 
-  bool get fromPdf => source.isPdf;
-
   String get dataUri => 'data:image/jpeg;base64,${base64Encode(bytes)}';
 }
 
