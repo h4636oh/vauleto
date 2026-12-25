@@ -11,6 +11,7 @@ import '../widgets/document_widgets.dart';
 import '../widgets/filter_sheet.dart';
 import '../widgets/motion.dart';
 import '../widgets/person_picker.dart';
+import '../widgets/settings_tiles.dart';
 import '../widgets/share_entry_sheet.dart';
 import '../widgets/swipe_actions.dart';
 import '../widgets/loading_indicator.dart';
@@ -288,70 +289,7 @@ class _VaultHomeScreenState extends ConsumerState<VaultHomeScreen>
   /// Auto scans a photo or PDF and fills the fields; Manual starts blank.
   Future<void> _showAddSheet() async {
     VauletoMotion.selectionHaptic();
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
-
-    final choice = await showModalBottomSheet<String>(
-      context: context,
-      showDragHandle: true,
-      builder: (ctx) {
-        Widget option(
-          IconData icon,
-          String label,
-          String value, {
-          required bool primary,
-        }) {
-          final bg = primary ? cs.primaryContainer : cs.surfaceContainerHigh;
-          final fg = primary ? cs.onPrimaryContainer : cs.onSurface;
-          return Expanded(
-            child: Material(
-              color: bg,
-              borderRadius: BorderRadius.circular(24),
-              child: InkWell(
-                borderRadius: BorderRadius.circular(24),
-                onTap: () => Navigator.pop(ctx, value),
-                child: Padding(
-                  padding: const EdgeInsets.symmetric(vertical: 24),
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, color: fg, size: 32),
-                      const SizedBox(height: 10),
-                      Text(
-                        label,
-                        style: theme.textTheme.titleMedium?.copyWith(
-                          color: fg,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-            ),
-          );
-        }
-
-        return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Row(
-              children: [
-                option(LucideIcons.scanLine, 'Auto', 'auto', primary: true),
-                const SizedBox(width: 12),
-                option(
-                  LucideIcons.pencilLine,
-                  'Manual',
-                  'manual',
-                  primary: false,
-                ),
-              ],
-            ),
-          ),
-        );
-      },
-    );
-
+    final choice = await showAddDocumentSheet(context);
     if (!mounted || choice == null) return;
     _openEditor(startWithScan: choice == 'auto');
   }
@@ -1476,6 +1414,149 @@ class _Notice extends StatelessWidget {
                 onPressed: onDismiss,
                 icon: Icon(Icons.close_rounded, size: 18, color: fg),
               ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+/// The Add sheet: "Add a document", then Auto (scan a photo or PDF and fill
+/// the form) and Manual (blank form) as connected cards. Returns 'auto',
+/// 'manual', or null when dismissed.
+@visibleForTesting
+Future<String?> showAddDocumentSheet(BuildContext context) {
+  return showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    builder: (ctx) => SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.only(bottom: 16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SettingsSheetTitle('Add a document'),
+            const SizedBox(height: 8),
+            SettingsGroup(
+              children: [
+                _AddOptionRow(
+                  key: const ValueKey('add-auto'),
+                  icon: LucideIcons.scanLine,
+                  title: 'Auto',
+                  description:
+                      'Scan or pick a photo or PDF; the details fill in for you',
+                  recommended: true,
+                  onTap: () => Navigator.pop(ctx, 'auto'),
+                ),
+                _AddOptionRow(
+                  key: const ValueKey('add-manual'),
+                  icon: LucideIcons.pencilLine,
+                  title: 'Manual',
+                  description: 'Type the details yourself',
+                  onTap: () => Navigator.pop(ctx, 'manual'),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+/// One Add option: icon in a tonal rounded square, title (with an optional
+/// "Recommended" chip) and a short description.
+class _AddOptionRow extends StatelessWidget {
+  const _AddOptionRow({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.description,
+    required this.onTap,
+    this.recommended = false,
+  });
+  final IconData icon;
+  final String title;
+  final String description;
+  final VoidCallback onTap;
+  final bool recommended;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    final bg = recommended ? cs.primaryContainer : cs.secondaryContainer;
+    final fg = recommended ? cs.onPrimaryContainer : cs.onSecondaryContainer;
+    return InkWell(
+      onTap: () {
+        VauletoMotion.selectionHaptic();
+        onTap();
+      },
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 16),
+        child: Row(
+          children: [
+            Container(
+              width: 44,
+              height: 44,
+              decoration: BoxDecoration(
+                color: bg,
+                borderRadius: BorderRadius.circular(14),
+              ),
+              child: Icon(icon, size: 22, color: fg),
+            ),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Flexible(
+                        child: Text(
+                          title,
+                          style: theme.textTheme.titleMedium?.copyWith(
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                      ),
+                      if (recommended) ...[
+                        const SizedBox(width: 8),
+                        Container(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 8,
+                            vertical: 2,
+                          ),
+                          decoration: BoxDecoration(
+                            color: cs.primaryContainer,
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Text(
+                            'Recommended',
+                            style: theme.textTheme.labelSmall?.copyWith(
+                              color: cs.onPrimaryContainer,
+                            ),
+                          ),
+                        ),
+                      ],
+                    ],
+                  ),
+                  const SizedBox(height: 2),
+                  Text(
+                    description,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: cs.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            Icon(
+              LucideIcons.chevronRight,
+              size: 20,
+              color: cs.onSurfaceVariant,
+            ),
           ],
         ),
       ),

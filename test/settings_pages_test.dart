@@ -4,8 +4,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vauleto/screens/backup_screen.dart';
+import 'package:vauleto/screens/lock_settings_screen.dart';
+import 'package:vauleto/screens/scan_languages_screen.dart';
 import 'package:vauleto/screens/settings_screen.dart';
 import 'package:vauleto/screens/theme_screen.dart';
+import 'package:vauleto/services/app_settings.dart';
 import 'package:vauleto/widgets/settings_tiles.dart';
 
 Future<void> _pump(WidgetTester tester, Widget home) async {
@@ -50,14 +53,45 @@ void main() {
       scrollable: find.descendant(of: find.byType(ListView), matching: find.byType(Scrollable)).first,
     );
 
+    // Lock after leaving opens a page; the choice applies at once and the
+    // row shows it on the way back.
+    expect(tester.widget<SettingsTile>(find.widgetWithText(SettingsTile, 'Lock after leaving')).chevron, isTrue);
     await tester.tap(find.text('Lock after leaving'));
     await tester.pumpAndSettle();
+    expect(find.byType(LockSettingsScreen), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Lock after leaving'), findsOneWidget);
     expect(find.byType(SettingsRadioTile), findsNWidgets(4));
+    expect(find.byType(SettingsFooter), findsOneWidget);
     await tester.tap(find.text('After 1 minute'));
     await tester.pumpAndSettle();
-    expect(find.text('After 1 minute'), findsOneWidget);
+    expect(tester.widget<SettingsRadioTile>(find.widgetWithText(SettingsRadioTile, 'After 1 minute')).selected, isTrue);
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getInt('lock_timeout_seconds'), 60);
+    await tester.pageBack();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+    expect(find.byType(LockSettingsScreen), findsNothing);
+    expect(find.text('After 1 minute'), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
+
+    // Scan languages: Latin always on, others toggle and persist.
+    expect(tester.widget<SettingsTile>(find.widgetWithText(SettingsTile, 'Scan languages')).chevron, isTrue);
+    await tester.tap(find.text('Scan languages'));
+    await tester.pumpAndSettle();
+    expect(find.byType(ScanLanguagesScreen), findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Scan languages'), findsOneWidget);
+    final latin = tester.widget<SettingsCheckboxTile>(find.widgetWithText(SettingsCheckboxTile, 'Latin'));
+    expect(latin.value, isTrue);
+    expect(latin.onChanged, isNull);
+    await tester.tap(find.text('Korean'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SettingsCheckboxTile>(find.widgetWithText(SettingsCheckboxTile, 'Korean')).value, isTrue);
+    expect(prefs.getStringList('scan_scripts'), contains('korean'));
+    expect(await AppSettings.getScanScripts(), contains('korean'));
+    await tester.pageBack();
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Korean'), findsOneWidget);
   });
 
   testWidgets('Theme page switches the mode', (tester) async {

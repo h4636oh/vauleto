@@ -12,18 +12,20 @@ import '../widgets/motion.dart';
 import 'onboarding_guide_screen.dart';
 import 'backup_screen.dart';
 import 'link_screen.dart';
+import 'lock_settings_screen.dart';
+import 'scan_languages_screen.dart';
 import 'theme_screen.dart';
 
 /// App version shown under the name. Keep in step with `version:` in
 /// pubspec.yaml (no package_info dependency just for this).
 const appVersion = '1.0.0';
 
-/// Font family of the "Vauleto" wordmark (bundled Grand Hotel, OFL).
+/// Font family of the "Vauleto" wordmark (bundled Mouse Memoirs, OFL).
 const vauletoWordmarkFont = 'VauletoWordmark';
 
 /// Settings, laid out like Android's settings: grouped sections under small
 /// headers, and icon rows with the current value underneath. Rows that open a
-/// page have a chevron; short pickers open a sheet.
+/// page have a chevron.
 class SettingsScreen extends ConsumerStatefulWidget {
   final bool isEmbedded;
   const SettingsScreen({super.key, this.isEmbedded = false});
@@ -39,13 +41,6 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool _lastBackupLoaded = false;
   bool? _linkEnabled;
 
-  static const _lockOptions = <(int, String)>[
-    (0, 'Immediately'),
-    (30, 'After 30 seconds'),
-    (60, 'After 1 minute'),
-    (300, 'After 5 minutes'),
-  ];
-
   @override
   void initState() {
     super.initState();
@@ -54,24 +49,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _loadStatus();
   }
 
-  static const _scriptOptions = [
-    ('devanagari', 'Devanagari', 'Hindi, Marathi, Nepali, Sanskrit'),
-    ('chinese', 'Chinese', 'Simplified and Traditional'),
-    ('japanese', 'Japanese', 'Kana and Kanji'),
-    ('korean', 'Korean', 'Hangul'),
-  ];
-
   Set<String>? _scanScripts;
-
-  String? get _scanScriptsLabel {
-    final s = _scanScripts;
-    if (s == null) return null;
-    return [
-      'Latin',
-      for (final (id, name, _) in _scriptOptions)
-        if (s.contains(id)) name,
-    ].join(', ');
-  }
 
   Future<void> _loadScanScripts() async {
     final scripts = await AppSettings.getScanScripts();
@@ -104,45 +82,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
 
   Future<void> _open(Widget page) async {
     await VauletoMotion.push(context, page);
-    if (mounted) await _loadStatus();
-  }
-
-  Future<void> _pickScanScripts(BuildContext context) async {
-    final chosen = Set.of(_scanScripts ?? await AppSettings.getScanScripts());
-    if (!context.mounted) return;
-    await showModalBottomSheet<void>(
-      context: context,
-      showDragHandle: true,
-      isScrollControlled: true,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setSheet) {
-          return SafeArea(
-            child: SingleChildScrollView(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SettingsSheetTitle('Scan languages'),
-                  const SettingsCheckboxTile(title: 'Latin', subtitle: 'Always on', value: true, onChanged: null),
-                  for (final (id, name, sub) in _scriptOptions)
-                    SettingsCheckboxTile(
-                      title: name,
-                      subtitle: sub,
-                      value: chosen.contains(id),
-                      onChanged: (v) {
-                        setSheet(() => v ? chosen.add(id) : chosen.remove(id));
-                        AppSettings.setScanScripts(chosen);
-                        setState(() => _scanScripts = Set.of(chosen));
-                      },
-                    ),
-                  const SettingsFooter('Latin letters are always read. Add the scripts your documents use.'),
-                ],
-              ),
-            ),
-          );
-        },
-      ),
-    );
+    if (!mounted) return;
+    await Future.wait([_loadStatus(), _loadLockTimeout(), _loadScanScripts()]);
   }
 
   Future<void> _loadLockTimeout() async {
@@ -154,15 +95,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     });
   }
 
-  String get _lockSubtitle {
-    if (_loadingLock) return '…';
-    return _lockOptions
-        .firstWhere(
-          (o) => o.$1 == _lockTimeoutSeconds,
-          orElse: () => (_lockTimeoutSeconds, 'After $_lockTimeoutSeconds seconds'),
-        )
-        .$2;
-  }
+  String get _lockSubtitle => _loadingLock ? '…' : LockSettingsScreen.summary(_lockTimeoutSeconds);
 
   @override
   Widget build(BuildContext context) {
@@ -216,7 +149,8 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 icon: LucideIcons.timer,
                 title: 'Lock after leaving',
                 subtitle: _lockSubtitle,
-                onTap: _loadingLock ? null : () => _pickLockTimeout(context),
+                chevron: true,
+                onTap: () => _open(const LockSettingsScreen()),
               ),
             ],
           ),
@@ -227,8 +161,9 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               SettingsTile(
                 icon: LucideIcons.languages,
                 title: 'Scan languages',
-                subtitle: _scanScriptsLabel,
-                onTap: () => _pickScanScripts(context),
+                subtitle: _scanScripts == null ? null : ScanLanguagesScreen.summary(_scanScripts!),
+                chevron: true,
+                onTap: () => _open(const ScanLanguagesScreen()),
               ),
             ],
           ),
@@ -308,21 +243,5 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
         ],
       ),
     );
-  }
-
-  Future<void> _pickLockTimeout(BuildContext context) async {
-    final selected = await showSettingsChoiceSheet<int>(
-      context: context,
-      title: 'Lock after leaving',
-      selected: _lockTimeoutSeconds,
-      choices: [
-        for (final (seconds, label) in _lockOptions) (value: seconds, title: label, subtitle: null, icon: null),
-      ],
-      footer: 'How long Vauleto stays unlocked after you switch to another app.',
-    );
-    if (selected == null) return;
-    await AppSettings.setLockTimeoutSeconds(selected);
-    if (!mounted) return;
-    setState(() => _lockTimeoutSeconds = selected);
   }
 }

@@ -7,7 +7,7 @@ import '../services/document_scanner_service.dart';
 import '../services/field_detector.dart';
 import 'motion.dart';
 import 'loading_indicator.dart';
-import 'swipe_actions.dart';
+import 'joined_cards.dart';
 
 /// One picked field. Lines are referenced by index: into `ocrLines` on
 /// photo pages, into `extractedLines` for PDFs.
@@ -730,24 +730,40 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
                 sliver: SliverToBoxAdapter(
-                  child: _fieldCard(theme, cs, target, picking: true),
+                  child: JoinedSurface(
+                    radius: joinedRadius(0, 1),
+                    color: _cardColor(theme, cs),
+                    child: _fieldCard(theme, cs, target, picking: true),
+                  ),
                 ),
               )
             else
               SliverPadding(
                 padding: EdgeInsets.fromLTRB(16, 4, 16, bottom),
-                sliver: SliverList.builder(
-                  itemCount: _picks.length,
-                  itemBuilder: (_, i) => Padding(
-                    key: ObjectKey(_picks[i]),
-                    padding: EdgeInsets.only(top: i == 0 ? 0 : 2),
-                    child: _fieldCard(
-                      theme,
-                      cs,
-                      _picks[i],
-                      first: i == 0,
-                      last: i == _picks.length - 1,
-                    ),
+                // The editor's joined cards: same swipe, same corners.
+                sliver: SliverToBoxAdapter(
+                  child: JoinedCardColumn(
+                    color: _cardColor(theme, cs),
+                    items: [
+                      for (final p in _picks)
+                        JoinedCardItem(
+                          key: ObjectKey(p),
+                          end: [
+                            JoinedAction(
+                              icon: Icons.delete_outline_rounded,
+                              label: 'Remove',
+                              background: Color.alphaBlend(
+                                cs.error.withValues(alpha: 0.16),
+                                _cardColor(theme, cs),
+                              ),
+                              foreground: cs.error,
+                              removes: true,
+                              onTap: () => _remove(p),
+                            ),
+                          ],
+                          child: _fieldCard(theme, cs, p),
+                        ),
+                    ],
                   ),
                 ),
               ),
@@ -778,6 +794,11 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
         ),
         AnimatedSwitcher(
           duration: VauletoMotion.fast,
+          // Full width and start-aligned (the default centres a shrunk child).
+          layoutBuilder: (current, previous) => Stack(
+            alignment: AlignmentDirectional.topStart,
+            children: [...previous, ?current],
+          ),
           child: _target != null
               ? Padding(
                   key: ValueKey('pick-${_aim.name}'),
@@ -786,7 +807,8 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
                 )
               : Padding(
                   key: const ValueKey('list'),
-                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                  // Lines up with the text inside the cards below.
+                  padding: const EdgeInsets.fromLTRB(32, 0, 16, 12),
                   child: ListenableBuilder(
                     listenable: _sheet,
                     builder: (context, _) {
@@ -864,34 +886,24 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
     );
   }
 
-  /// One field as one card, like the editor's: the name small on top, the
-  /// value under it, then the two ways to fill them from the page and
-  /// remove. Swiping it left also offers remove, as in the editor. [first]
-  /// and [last] round it as part of a connected group. [picking] shows it
-  /// read-only while a pick is under way.
+  Color _cardColor(ThemeData theme, ColorScheme cs) =>
+      theme.brightness == Brightness.dark
+      ? cs.surfaceContainerHighest
+      : cs.surfaceContainerHigh;
+
+  /// One field's content, like the editor's cards: the name small on top,
+  /// the value under it, then the two ways to fill them from the page.
+  /// It sits in a [JoinedCardColumn] (swipe left to remove). [picking]
+  /// shows it read-only while a pick is under way.
   Widget _fieldCard(
     ThemeData theme,
     ColorScheme cs,
     _Pick p, {
     bool picking = false,
-    bool first = true,
-    bool last = true,
   }) {
-    const bare = InputDecoration(
-      filled: false,
-      isDense: true,
-      border: InputBorder.none,
-      enabledBorder: InputBorder.none,
-      focusedBorder: InputBorder.none,
-      contentPadding: EdgeInsets.symmetric(vertical: 4),
-    );
-    final radius = BorderRadius.vertical(
-      top: Radius.circular(first ? 24 : 4),
-      bottom: Radius.circular(last ? 24 : 4),
-    );
-    final cardColor = theme.brightness == Brightness.dark
-        ? cs.surfaceContainerHighest
-        : cs.surfaceContainerHigh;
+    // An underline only where it can be typed in.
+    InputDecoration deco(String hint) =>
+        joinedFieldDecoration(cs, editable: !picking, hintText: hint);
 
     Widget action(_Aim aim, IconData icon, String text) {
       final on = picking && _aim == aim;
@@ -910,9 +922,8 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
       );
     }
 
-    final card = Container(
-      padding: const EdgeInsets.fromLTRB(16, 10, 10, 12),
-      decoration: BoxDecoration(color: cardColor, borderRadius: radius),
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 14),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
@@ -922,7 +933,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
             readOnly: picking,
             textCapitalization: TextCapitalization.sentences,
             style: theme.textTheme.labelLarge?.copyWith(color: cs.primary),
-            decoration: bare.copyWith(hintText: 'Name'),
+            decoration: deco('Name'),
           ),
           TextField(
             key: const ValueKey('field-value'),
@@ -931,7 +942,7 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
             minLines: 1,
             maxLines: 4,
             style: theme.textTheme.bodyLarge,
-            decoration: bare.copyWith(hintText: 'Value'),
+            decoration: deco('Value'),
             onChanged: (_) => setState(() {}),
           ),
           const SizedBox(height: 10),
@@ -940,37 +951,10 @@ class _ImageTextPickerState extends State<ImageTextPicker> {
               action(_Aim.label, LucideIcons.tag, 'Pick name'),
               const SizedBox(width: 8),
               action(_Aim.value, LucideIcons.listPlus, 'Add lines'),
-              if (!picking) ...[
-                const SizedBox(width: 4),
-                IconButton(
-                  tooltip: 'Remove field',
-                  onPressed: () => _remove(p),
-                  color: cs.error,
-                  icon: const Icon(LucideIcons.trash2, size: 20),
-                ),
-              ],
             ],
           ),
         ],
       ),
-    );
-    if (picking) return card;
-    return SwipeActions(
-      key: ObjectKey(p),
-      borderRadius: radius,
-      end: SwipeSide.reveal([
-        SwipeAction(
-          icon: Icons.delete_outline_rounded,
-          label: 'Remove',
-          background: Color.alphaBlend(
-            cs.error.withValues(alpha: 0.16),
-            cardColor,
-          ),
-          foreground: cs.error,
-          onTap: () => _remove(p),
-        ),
-      ]),
-      child: card,
     );
   }
 }

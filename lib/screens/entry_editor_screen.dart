@@ -21,6 +21,7 @@ import '../widgets/media_viewer_dialog.dart';
 import '../widgets/document_widgets.dart';
 import '../widgets/motion.dart';
 import '../widgets/person_picker.dart';
+import '../widgets/settings_tiles.dart';
 
 enum _EntryContentMode { simpleText, multiFields }
 
@@ -769,44 +770,58 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
     final choice = await showModalBottomSheet<String>(
       context: context,
       showDragHandle: true,
+      isScrollControlled: true,
       builder: (ctx) {
-        Widget tile(IconData icon, String label, String value) => Expanded(
-          child: Material(
-            color: cs.surfaceContainerHigh,
-            borderRadius: BorderRadius.circular(16),
-            child: InkWell(
-              borderRadius: BorderRadius.circular(16),
+        Widget option(IconData icon, String title, String sub, String value) =>
+            SettingsTile(
+              key: ValueKey('add-file-$value'),
+              leading: Icon(icon, color: cs.primary),
+              title: title,
+              subtitle: sub,
               onTap: () => Navigator.pop(ctx, value),
-              child: Padding(
-                padding: const EdgeInsets.symmetric(vertical: 14),
-                child: Column(
-                  children: [
-                    Icon(icon, color: cs.primary),
-                    const SizedBox(height: 6),
-                    Text(label, style: theme.textTheme.labelLarge),
-                  ],
-                ),
-              ),
-            ),
-          ),
-        );
+            );
         return SafeArea(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 20),
-            child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    tile(Icons.document_scanner_rounded, 'Camera', 'camera'),
-                    const SizedBox(width: 8),
-                    tile(Icons.photo_library_rounded, 'Photos', 'photos'),
-                    const SizedBox(width: 8),
-                    tile(Icons.picture_as_pdf_rounded, 'PDF', 'pdf'),
-                  ],
-                ),
-              ],
+          child: SingleChildScrollView(
+            child: Padding(
+              padding: const EdgeInsets.only(bottom: 16),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  const SettingsSheetTitle('Add a file'),
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+                    child: Text(
+                      'Fields found in it are filled in for you.',
+                      style: theme.textTheme.bodyMedium?.copyWith(
+                        color: cs.onSurfaceVariant,
+                      ),
+                    ),
+                  ),
+                  SettingsGroup(
+                    children: [
+                      option(
+                        Icons.document_scanner_rounded,
+                        'Camera',
+                        'Scan pages with the camera',
+                        'camera',
+                      ),
+                      option(
+                        Icons.photo_library_rounded,
+                        'Photo',
+                        'Pick from your photos',
+                        'photos',
+                      ),
+                      option(
+                        Icons.picture_as_pdf_rounded,
+                        'PDF',
+                        'Choose a PDF file',
+                        'pdf',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
             ),
           ),
         );
@@ -1058,13 +1073,13 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                           style: theme.textTheme.headlineSmall?.copyWith(
                             fontWeight: FontWeight.w700,
                           ),
-                          decoration: const InputDecoration(
+                          decoration: joinedFieldDecoration(
+                            cs,
                             hintText: 'Name',
-                            filled: false,
-                            border: InputBorder.none,
-                            enabledBorder: InputBorder.none,
-                            focusedBorder: InputBorder.none,
-                            contentPadding: EdgeInsets.symmetric(vertical: 8),
+                            isDense: null,
+                            contentPadding: const EdgeInsets.symmetric(
+                              vertical: 8,
+                            ),
                           ),
                           validator: (val) =>
                               (val == null || val.trim().isEmpty)
@@ -1103,6 +1118,18 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                         scrollDirection: Axis.horizontal,
                         clipBehavior: Clip.none,
                         children: [
+                          // Add comes first, so it's always in reach.
+                          Padding(
+                            padding: EdgeInsets.only(
+                              right: _attachments.isEmpty ? 0 : 10,
+                            ),
+                            child: _AddTile(
+                              onTap: _showAddFileSheet,
+                              label: _attachments.isEmpty
+                                  ? 'Scan or add'
+                                  : 'Add',
+                            ),
+                          ),
                           for (final a in _attachments)
                             Padding(
                               padding: const EdgeInsets.only(right: 10),
@@ -1119,10 +1146,6 @@ class _EntryEditorScreenState extends ConsumerState<EntryEditorScreen> {
                                 onOpen: () => _openAttachment(a),
                               ),
                             ),
-                          _AddTile(
-                            onTap: _showAddFileSheet,
-                            label: _attachments.isEmpty ? 'Scan or add' : 'Add',
-                          ),
                         ],
                       ),
                     ),
@@ -1399,14 +1422,6 @@ class _FieldCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final cs = theme.colorScheme;
-    const bare = InputDecoration(
-      filled: false,
-      isDense: true,
-      border: InputBorder.none,
-      enabledBorder: InputBorder.none,
-      focusedBorder: InputBorder.none,
-      contentPadding: EdgeInsets.symmetric(vertical: 4),
-    );
     return TweenAnimationBuilder<double>(
       tween: Tween(begin: 0, end: 1),
       duration: VauletoMotion.normal,
@@ -1434,14 +1449,14 @@ class _FieldCard extends StatelessWidget {
                     style: theme.textTheme.labelLarge?.copyWith(
                       color: cs.primary,
                     ),
-                    decoration: bare.copyWith(hintText: 'Label'),
+                    decoration: joinedFieldDecoration(cs, hintText: 'Label'),
                   ),
                   TextField(
                     controller: field.value,
                     minLines: 1,
                     maxLines: 4,
                     style: theme.textTheme.bodyLarge,
-                    decoration: bare.copyWith(hintText: 'Value'),
+                    decoration: joinedFieldDecoration(cs, hintText: 'Value'),
                   ),
                 ],
               ),
