@@ -142,11 +142,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
                 style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
               ),
             ),
-            SettingsTile(
-              icon: LucideIcons.camera,
-              title: 'Scan with camera',
-              onTap: () => Navigator.pop(ctx, true),
-            ),
+            SettingsTile(icon: LucideIcons.camera, title: 'Scan with camera', onTap: () => Navigator.pop(ctx, true)),
             SettingsTile(
               icon: LucideIcons.image,
               title: 'Choose a picture of the code',
@@ -187,8 +183,10 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
       builder: (ctx) => AlertDialog(
         icon: const Icon(LucideIcons.shieldOff),
         title: const Text('Stop all access while locked?'),
-        content: const Text('Every browser then works only while Vauleto is unlocked.\n'
-            'To allow one again, turn it on with a new PIN.'),
+        content: const Text(
+          'Every browser then works only while Vauleto is unlocked.\n'
+          'To allow one again, turn it on with a new PIN.',
+        ),
         actions: [
           TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
           FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Stop')),
@@ -204,12 +202,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
   String _browserSubtitle(PairedBrowser b, bool connected) {
     final used = b.lastUsed;
     final parts = <String>[
-      if (connected)
-        'Connected'
-      else if (used != null)
-        'Last used ${linkAgo(used)}'
-      else
-        'Not used yet',
+      if (connected) 'Connected' else if (used != null) 'Last used ${linkAgo(used)}' else 'Not used yet',
       if (_escrow.browsers.value[b.id] case final info?) lockedShort(info),
     ];
     return parts.join(' · ');
@@ -251,77 +244,97 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
                     ValueListenableBuilder<LinkServerInfo?>(
                       valueListenable: _server.info,
                       builder: (context, info, _) => info != null && info.addresses.isEmpty
-                          ? SettingsTile(
-                              icon: LucideIcons.wifiOff,
-                              title: 'Not on Wi-Fi',
-                              subtitle: 'Join the same Wi-Fi as your computer',
-                              trailing: IconButton(
-                                tooltip: 'Check again',
-                                icon: const Icon(LucideIcons.refreshCw),
-                                onPressed: _server.refreshAddresses,
-                              ),
+                          ? SettingsGroup(
+                              children: [
+                                SettingsTile(
+                                  icon: LucideIcons.wifiOff,
+                                  title: 'Not on Wi-Fi',
+                                  subtitle: 'Join the same Wi-Fi as your computer',
+                                  trailing: IconButton(
+                                    tooltip: 'Check again',
+                                    icon: const Icon(LucideIcons.refreshCw),
+                                    onPressed: _server.refreshAddresses,
+                                  ),
+                                ),
+                              ],
                             )
                           : const SizedBox.shrink(),
                     ),
                   if (conns.isNotEmpty) ...[
                     const SettingsSectionHeader('Connected now'),
-                    for (final c in conns)
-                      SettingsTile(
-                        icon: LucideIcons.plug,
-                        title: c.name,
-                        subtitle: '${c.locked ? 'With PIN · ' : ''}Since ${DateFormat.Hm().format(c.since)}',
-                        trailing: TextButton(
-                          onPressed: () => _server.disconnect(c.sessionId),
-                          child: const Text('Disconnect'),
-                        ),
-                      ),
+                    SettingsGroup(
+                      children: [
+                        for (final c in conns)
+                          SettingsTile(
+                            icon: LucideIcons.plug,
+                            title: c.name,
+                            subtitle: '${c.locked ? 'With PIN · ' : ''}Since ${DateFormat.Hm().format(c.since)}',
+                            trailing: TextButton(
+                              onPressed: () => _server.disconnect(c.sessionId),
+                              child: const Text('Disconnect'),
+                            ),
+                          ),
+                      ],
+                    ),
                   ],
                   const SettingsSectionHeader('Paired browsers'),
-                  for (final b in _paired)
-                    SettingsTile(
-                      icon: LucideIcons.laptop,
-                      title: b.name,
-                      subtitle: _browserSubtitle(b, conns.any((c) => c.browserId == b.id)),
-                      chevron: true,
-                      onTap: () => _open(LinkBrowserScreen(browser: b)),
-                    ),
-                  SettingsTile(
-                    icon: LucideIcons.plus,
-                    title: 'Pair a new browser',
-                    subtitle: _enabled ? 'Scan the code shown in the extension' : 'Turn on Browser link first',
-                    enabled: canPair,
-                    onTap: canPair ? _pair : null,
+                  SettingsGroup(
+                    children: [
+                      for (final b in _paired)
+                        SettingsTile(
+                          icon: LucideIcons.laptop,
+                          title: b.name,
+                          subtitle: _browserSubtitle(b, conns.any((c) => c.browserId == b.id)),
+                          chevron: true,
+                          onTap: () => _open(LinkBrowserScreen(browser: b)),
+                        ),
+                      SettingsTile(
+                        icon: LucideIcons.plus,
+                        title: 'Pair a new browser',
+                        subtitle: _enabled ? 'Scan the code shown in the extension' : 'Turn on Browser link first',
+                        enabled: canPair,
+                        onTap: canPair ? _pair : null,
+                      ),
+                    ],
                   ),
                   const SettingsSectionHeader('Security'),
-                  if (_escrow.browsers.value.isNotEmpty)
-                    SettingsTile(
-                      icon: LucideIcons.shieldOff,
-                      title: 'Stop all access while locked',
-                      subtitle: 'Browsers then work only while Vauleto is unlocked',
-                      destructive: true,
-                      onTap: _disableAllLocked,
-                    ),
-                  SettingsTile(
-                    icon: LucideIcons.shieldCheck,
-                    title: 'How it keeps your data safe',
-                    subtitle: 'Wi-Fi only, encrypted, paired browsers only',
-                    chevron: true,
-                    onTap: () => _open(const LinkSafetyScreen()),
+                  SettingsGroup(
+                    children: [
+                      if (_escrow.browsers.value.isNotEmpty)
+                        SettingsTile(
+                          icon: LucideIcons.shieldOff,
+                          title: 'Stop all access while locked',
+                          subtitle: 'Browsers then work only while Vauleto is unlocked',
+                          destructive: true,
+                          onTap: _disableAllLocked,
+                        ),
+                      SettingsTile(
+                        icon: LucideIcons.shieldCheck,
+                        title: 'How it keeps your data safe',
+                        subtitle: 'Wi-Fi only, encrypted, paired browsers only',
+                        chevron: true,
+                        onTap: () => _open(const LinkSafetyScreen()),
+                      ),
+                    ],
                   ),
                   const SettingsSectionHeader('Help'),
-                  SettingsTile(
-                    icon: LucideIcons.circleHelp,
-                    title: 'How to set up',
-                    subtitle: 'Three steps',
-                    chevron: true,
-                    onTap: () => _open(const LinkSetupScreen()),
-                  ),
-                  SettingsTile(
-                    icon: LucideIcons.lifeBuoy,
-                    title: 'Having trouble?',
-                    subtitle: 'Tips, and this phone\'s address',
-                    chevron: true,
-                    onTap: () => _open(const LinkTroubleScreen()),
+                  SettingsGroup(
+                    children: [
+                      SettingsTile(
+                        icon: LucideIcons.circleHelp,
+                        title: 'How to set up',
+                        subtitle: 'Three steps',
+                        chevron: true,
+                        onTap: () => _open(const LinkSetupScreen()),
+                      ),
+                      SettingsTile(
+                        icon: LucideIcons.lifeBuoy,
+                        title: 'Having trouble?',
+                        subtitle: 'Tips, and this phone\'s address',
+                        chevron: true,
+                        onTap: () => _open(const LinkTroubleScreen()),
+                      ),
+                    ],
                   ),
                   const SettingsFooter('Works while Vauleto is unlocked and both devices are on the same Wi-Fi.'),
                 ],

@@ -27,16 +27,20 @@ class LinkSetupScreen extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           const SettingsIntro('Pair once. After that, the browser connects by itself.'),
-          for (var i = 0; i < steps.length; i++)
-            SettingsTile(
-              leading: CircleAvatar(
-                radius: 14,
-                backgroundColor: cs.primaryContainer,
-                child: Text('${i + 1}', style: number),
-              ),
-              title: steps[i].$1,
-              subtitle: steps[i].$2,
-            ),
+          SettingsGroup(
+            children: [
+              for (var i = 0; i < steps.length; i++)
+                SettingsTile(
+                  leading: CircleAvatar(
+                    radius: 14,
+                    backgroundColor: cs.primaryContainer,
+                    child: Text('${i + 1}', style: number),
+                  ),
+                  title: steps[i].$1,
+                  subtitle: steps[i].$2,
+                ),
+            ],
+          ),
           const SettingsFooter('Both devices need to be on the same Wi-Fi, and Vauleto needs to be unlocked.'),
         ],
       ),
@@ -57,44 +61,53 @@ class LinkTroubleScreen extends StatelessWidget {
         padding: const EdgeInsets.only(bottom: 24),
         children: [
           const SettingsSectionHeader('Check these first'),
-          const SettingsTile(
-            icon: LucideIcons.lockKeyholeOpen,
-            title: 'Keep Vauleto open and unlocked',
-          ),
-          const SettingsTile(
-            icon: LucideIcons.wifi,
-            title: 'Use the same Wi-Fi on both',
-            subtitle: 'Guest Wi-Fi often keeps devices apart',
-          ),
-          const SettingsTile(
-            icon: LucideIcons.monitorSmartphone,
-            title: 'Still not found?',
-            subtitle: 'In the extension, choose "Can\'t find your phone?" and enter the address below',
+          const SettingsGroup(
+            children: [
+              SettingsTile(icon: LucideIcons.lockKeyholeOpen, title: 'Keep Vauleto open and unlocked'),
+              SettingsTile(
+                icon: LucideIcons.wifi,
+                title: 'Use the same Wi-Fi on both',
+                subtitle: 'Guest Wi-Fi often keeps devices apart',
+              ),
+              SettingsTile(
+                icon: LucideIcons.monitorSmartphone,
+                title: 'Still not found?',
+                subtitle: 'In the extension, choose "Can\'t find your phone?" and enter the address below',
+              ),
+            ],
           ),
           const SettingsSectionHeader('This phone\'s address'),
           ValueListenableBuilder<LinkServerInfo?>(
             valueListenable: server.info,
             builder: (context, info, _) {
               if (info == null) {
-                return const SettingsTile(
-                  icon: LucideIcons.wifiOff,
-                  title: 'Browser link is off',
-                  subtitle: 'Turn it on to get an address',
+                return const SettingsGroup(
+                  children: [
+                    SettingsTile(
+                      icon: LucideIcons.wifiOff,
+                      title: 'Browser link is off',
+                      subtitle: 'Turn it on to get an address',
+                    ),
+                  ],
                 );
               }
               if (info.addresses.isEmpty) {
-                return SettingsTile(
-                  icon: LucideIcons.wifiOff,
-                  title: 'Not on Wi-Fi',
-                  subtitle: 'Join the same Wi-Fi as your computer, or turn on the hotspot',
-                  trailing: IconButton(
-                    tooltip: 'Check again',
-                    icon: const Icon(LucideIcons.refreshCw),
-                    onPressed: server.refreshAddresses,
-                  ),
+                return SettingsGroup(
+                  children: [
+                    SettingsTile(
+                      icon: LucideIcons.wifiOff,
+                      title: 'Not on Wi-Fi',
+                      subtitle: 'Join the same Wi-Fi as your computer, or turn on the hotspot',
+                      trailing: IconButton(
+                        tooltip: 'Check again',
+                        icon: const Icon(LucideIcons.refreshCw),
+                        onPressed: server.refreshAddresses,
+                      ),
+                    ),
+                  ],
                 );
               }
-              return Column(
+              return SettingsGroup(
                 children: [
                   for (final a in info.addresses)
                     SettingsTile(
@@ -133,35 +146,35 @@ class LinkSafetyScreen extends StatelessWidget {
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
         children: const [
-          SettingsTile(
-            icon: LucideIcons.wifi,
-            title: 'Stays on your Wi-Fi',
-            subtitle: 'Nothing goes through the internet',
-          ),
-          SettingsTile(
-            icon: LucideIcons.lock,
-            title: 'Encrypted',
-            subtitle: 'Every connection is encrypted',
-          ),
-          SettingsTile(
-            icon: LucideIcons.scanQrCode,
-            title: 'Only browsers you pair',
-            subtitle: 'Pairing needs the code shown in your browser',
-          ),
-          SettingsTile(
-            icon: LucideIcons.bell,
-            title: 'You see every connection',
-            subtitle: 'A notice shows when a browser connects',
-          ),
-          SettingsTile(
-            icon: LucideIcons.lockKeyhole,
-            title: 'Off while Vauleto is locked',
-            subtitle: 'Unless you turn on Use while locked for a browser',
-          ),
-          SettingsTile(
-            icon: LucideIcons.keyRound,
-            title: 'Use while locked needs a PIN',
-            subtitle: '5 wrong PINs turn it off. It can expire by itself.',
+          SettingsGroup(
+            children: [
+              SettingsTile(
+                icon: LucideIcons.wifi,
+                title: 'Stays on your Wi-Fi',
+                subtitle: 'Nothing goes through the internet',
+              ),
+              SettingsTile(icon: LucideIcons.lock, title: 'Encrypted', subtitle: 'Every connection is encrypted'),
+              SettingsTile(
+                icon: LucideIcons.scanQrCode,
+                title: 'Only browsers you pair',
+                subtitle: 'Pairing needs the code shown in your browser',
+              ),
+              SettingsTile(
+                icon: LucideIcons.bell,
+                title: 'You see every connection',
+                subtitle: 'A notice shows when a browser connects',
+              ),
+              SettingsTile(
+                icon: LucideIcons.lockKeyhole,
+                title: 'Off while Vauleto is locked',
+                subtitle: 'Unless you turn on Use while locked for a browser',
+              ),
+              SettingsTile(
+                icon: LucideIcons.keyRound,
+                title: 'Use while locked needs a PIN',
+                subtitle: '5 wrong PINs turn it off. It can expire by itself.',
+              ),
+            ],
           ),
           SettingsFooter('You can remove a browser or stop all access while locked at any time.'),
         ],

@@ -762,6 +762,8 @@ function parseText(item) {
  *   resolve null to give up. `code` says why it is asked again: wrong_pin, try_later, bad_ticket.
  * @param {Uint8Array} [o.ticket] a remembered ticket, tried before asking for the PIN
  * @param {()=>void} [o.onTicketRejected] the phone did not accept [o.ticket] (forget it)
+ * @param {(name:string)=>void} [o.onDevice] the phone named itself ("Pixel 8"; `device` in pending / ready),
+ *   before any PIN is asked. Older phones send no name.
  * @param {(m:{label:string,value:string})=>void} [o.onPush]
  * @param {(f:{name:string,kind:string,mime:string,bytes:Uint8Array})=>void} [o.onPushFile]
  * @param {(p:{name:string,size:number,received:number})=>void} [o.onPushProgress]
@@ -834,6 +836,8 @@ export async function connect(o) {
     // has "Ask before connecting" on; older phones omit `why`) or a reason a
     // later phone adds (reported as-is, so new reasons need no new version).
     let msg = await readEncrypted(10000);
+    const tellDevice = (m) => { const d = deviceNameOf(m); if (d) o.onDevice?.(d); };
+    tellDevice(msg);
     if (msg.type === 'pending' && msg.why === 'pin' && (o.onPin || o.ticket)) {
       msg = await unlockWithPin(ws, cipher, readEncrypted, await unlockBinding(keys, transcript), msg, o, status);
     } else if (msg.type === 'pending') {
@@ -842,6 +846,7 @@ export async function connect(o) {
       msg = await readEncrypted(o.approvalTimeoutMs || 90000);
     }
     if (msg.type !== 'ready') throw new LinkError('protocol', 'unexpected message');
+    tellDevice(msg);
     return new LinkSession(ws, inbox, cipher, msg, o);
   } catch (e) {
     return fail(e instanceof LinkError ? e : new LinkError('protocol', String(e && e.message || e)));
@@ -886,11 +891,36 @@ async function unlockWithPin(ws, cipher, readEncrypted, bindBytes, pending, o, s
   }
 }
 
+/**
+ * The phone's friendly name from an encrypted `pending` or `ready` (`device`,
+ * optional; PROTOCOL.md section 3): trimmed, control characters dropped, at
+ * most 40 characters. Null when absent (older phones) or empty.
+ */
+export function deviceNameOf(msg) {
+  if (!msg || typeof msg.device !== 'string') return null;
+  // eslint-disable-next-line no-control-regex
+  let s = msg.device.replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/g, ' ').replace(/\s+/g, ' ').trim();
+  const chars = [...s];
+  if (chars.length > 40) s = `${chars.slice(0, 39).join('').trimEnd()}…`;
+  return s || null;
+}
+
+/**
+ * How the popup names the phone: its device name, else "your phone"
+ * ([capital]: "Your phone", for the start of a sentence).
+ */
+export function phoneLabel(name, capital = false) {
+  if (typeof name === 'string' && name) return name;
+  return capital ? 'Your phone' : 'your phone';
+}
+
 export class LinkSession {
   constructor(ws, inbox, cipher, ready, o) {
     this.ws = ws;
     this.cipher = cipher;
     this.phoneName = typeof ready.phone === 'string' ? ready.phone : 'Phone';
+    /** The phone's own name ("Pixel 8"), or null from phones that do not send one. */
+    this.deviceName = deviceNameOf(ready);
     /** Connected with the PIN while the phone is locked (section 9). */
     this.locked = ready.locked === true;
     /** A new remembered ticket the phone issued (store it as the user chose), or null. */

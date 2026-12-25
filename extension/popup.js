@@ -5,7 +5,7 @@
 // background.js): then it uses the room it has, and the toolbar popup defers
 // to it, so only one page at a time holds a connection to the phone.
 import {
-  LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, pairingQrText,
+  LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, pairingQrText, phoneLabel,
 } from './src/protocol.js';
 import { encodeQr, qrPath } from './src/qr.js';
 
@@ -21,7 +21,7 @@ const toastEl = document.getElementById('toast');
 const menuButton = document.getElementById('menu-button');
 const menuEl = document.getElementById('menu');
 
-let pairing = null; // {v, extPrivJwk, extPub, secret, name, created, state}
+let pairing = null; // {v, extPrivJwk, extPub, secret, name, created, state, phoneName?}
 let known = []; // phone addresses that worked, most recent first
 let session = null;
 let search = null; // AbortController of the running discovery
@@ -35,6 +35,19 @@ let openAsWindow = false; // toolbar button opens the window instead of the popu
 let pendingCopy = null; // {label, value} pushed while the window had no focus
 
 // ------------------------------------------------------------ helpers ----
+
+/**
+ * The paired phone's name as it last told us ("Pixel 8", kept with the
+ * pairing), else "your phone" ([capital]: "Your phone").
+ */
+function phoneName(capital = false) {
+  return phoneLabel(pairing?.phoneName, capital);
+}
+
+/** "Pixel 8 is locked", or "Phone locked" while the phone's name is unknown. */
+function lockedTitle() {
+  return pairing?.phoneName ? `${pairing.phoneName} is locked` : 'Phone locked';
+}
 
 /** Tiny DOM builder; text only goes in via textContent. */
 function h(tag, attrs = {}, ...children) {
@@ -57,6 +70,7 @@ function show(...nodes) {
 }
 
 function setStatus(text, on = false) {
+  statusEl.title = text;
   statusEl.textContent = text;
   statusEl.classList.toggle('on', on);
 }
@@ -218,7 +232,7 @@ window.addEventListener('focus', async () => {
   const { label, value } = pendingCopy;
   pendingCopy = null;
   const ok = await copySecret(value);
-  toast(ok ? `${label || 'Value'} from phone copied · clears in 30 s` : 'Could not copy the value from your phone');
+  toast(ok ? `${label || 'Value'} from ${phoneName()} copied · clears in 30 s` : `Could not copy the value from ${phoneName()}`);
 });
 
 // -------------------------------------------------------------- scans ----
@@ -286,9 +300,9 @@ const FILE_ERRORS = {
   too_large: (e) => `Too large to send (limit ${formatSize(e.max || 0)})`,
   rate_limited: () => 'Too many downloads, wait a moment',
   busy: () => 'Another download is still running',
-  not_found: () => 'That scan changed on the phone, refresh',
-  locked: () => 'Vauleto is locked on the phone',
-  unsupported: () => 'Update Vauleto on the phone to get scans',
+  not_found: () => `That scan changed on ${phoneName()}, refresh`,
+  locked: () => `Vauleto is locked on ${phoneName()}`,
+  unsupported: () => `Update Vauleto on ${phoneName()} to get scans`,
 };
 
 function setThumb(row, url) {
@@ -401,7 +415,7 @@ function renderIncoming(progress) {
   incomingEl.replaceChildren(
     fileIcon(f.kind),
     h('span', { class: 'file-text' }, h('span', { class: 'file-name', title: f.name }, f.name),
-      h('span', { class: 'file-meta' }, `From phone · ${formatSize(f.bytes.length)}`)),
+      h('span', { class: 'file-meta' }, `From ${phoneName()} · ${formatSize(f.bytes.length)}`)),
     ...(f.kind === 'image' ? [h('button', { class: 'file-action', type: 'button', onclick: () => fileAction(f, 'copy') }, 'Copy')] : []),
     h('button', { class: 'file-action', type: 'button', onclick: () => fileAction(f, 'download') }, 'Download'),
     h('button', { class: 'icon-button', type: 'button', 'aria-label': 'Dismiss', onclick: () => { pushed = null; renderIncoming(); } },
@@ -411,7 +425,7 @@ function renderIncoming(progress) {
 function onPushFile(file) {
   pushed = file;
   renderIncoming();
-  toast(`Phone sent ${file.name}`);
+  toast(`${phoneName(true)} sent ${file.name}`);
 }
 
 // --------------------------------------------------------------- menu ----
@@ -457,7 +471,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
 
 function standardMenu() {
   const items = [];
-  if (session) items.push(['Disconnect', () => { closeMenu(); disconnect(); showOffline(); }, '', 'logOut']);
+  if (session) items.push([`Disconnect from ${phoneName()}`, () => { closeMenu(); disconnect(); showOffline(); }, '', 'logOut']);
   items.push(windowSetting());
   let armed = false;
   items.push(['Unpair this browser', (e) => {
@@ -598,12 +612,12 @@ function showPairing(error) {
 
 /** Paired, looking for the phone (fast path: its last address). */
 function showSearching() {
-  setStatus('Connecting to your phone');
+  setStatus(`Connecting to ${phoneName()}`);
   standardMenu();
   show(h('div', { class: 'card center' },
     h('div', { class: 'spinner', 'aria-hidden': 'true' }),
-    h('p', { id: 'search-text', role: 'status' }, 'Connecting to your phone…'),
-    h('p', { class: 'muted small' }, 'Keep Vauleto unlocked on your phone with Browser link on.'),
+    h('p', { id: 'search-text', role: 'status' }, `Connecting to ${phoneName()}…`),
+    h('p', { class: 'muted small' }, `Keep Vauleto unlocked on ${phoneName()} with Browser link on.`),
     h('button', { class: 'secondary wide', type: 'button', onclick: () => { stopSearch(); showOffline(); } }, 'Cancel')),
   troubleHelp());
   startSearch();
@@ -611,17 +625,17 @@ function showSearching() {
 
 /** The vault locked on the phone: wait for it, reconnect by itself. */
 function showPhoneLocked() {
-  setStatus('Phone locked');
+  setStatus(lockedTitle());
   standardMenu();
   show(h('div', { class: 'card center' },
     h('div', { class: 'locked-badge', 'aria-hidden': 'true' }, icon('lock')),
-    h('h1', {}, 'Phone locked'),
-    h('p', { class: 'muted' }, 'Unlock Vauleto on your phone. This reconnects by itself.'),
+    h('h1', {}, lockedTitle()),
+    h('p', { class: 'muted' }, `Unlock Vauleto on ${phoneName()}. This reconnects by itself.`),
     searchingRow(),
     h('button', { class: 'secondary wide', type: 'button', onclick: () => { stopSearch(); showOffline(); } }, 'Cancel')),
   troubleHelp());
   const t = document.getElementById('search-text');
-  if (t) t.textContent = 'Waiting for your phone…';
+  if (t) t.textContent = `Waiting for ${phoneName()}…`;
   startSearch();
 }
 
@@ -632,7 +646,7 @@ function showPhoneLocked() {
  */
 function askPin(info = {}) {
   return new Promise((resolve) => {
-    setStatus('Phone locked');
+    setStatus(lockedTitle());
     standardMenu();
     let done = false;
     const finish = (v) => {
@@ -695,11 +709,11 @@ function askPin(info = {}) {
     });
     show(h('div', { class: 'card center' },
       h('div', { class: 'locked-badge', 'aria-hidden': 'true' }, icon('lock')),
-      h('h1', {}, 'Phone locked'),
-      h('p', { class: 'muted' }, 'Enter the PIN you chose for this browser in Vauleto › Browser link.'),
+      h('h1', {}, lockedTitle()),
+      h('p', { class: 'muted', id: 'pin-prompt' }, `Enter the PIN for ${phoneName()}: the one you chose for this browser in Vauleto › Browser link.`),
       form),
     h('p', { class: 'note', style: 'margin-top:12px' }, icon('shield', 'sm'),
-      h('span', {}, 'The PIN goes to your phone encrypted and is never stored. Your phone shows every use.')));
+      h('span', {}, `The PIN goes to ${phoneName()} encrypted and is never stored. ${phoneName(true)} shows every use.`)));
     input.focus();
   });
 }
@@ -711,7 +725,7 @@ function showOffline(error) {
     icon('refresh', 'sm'), 'Connect again');
   show(h('div', { class: 'card stack' },
     h('h1', {}, 'Not connected'),
-    h('p', { class: error ? 'error' : 'muted' }, error || 'Open Vauleto on your phone, then search again.'),
+    h('p', { class: error ? 'error' : 'muted' }, error || `Open Vauleto on ${phoneName()}, then search again.`),
     again),
   troubleHelp());
   again.focus();
@@ -762,21 +776,21 @@ function showConnecting(text) {
 }
 
 const ERRORS = {
-  unreachable: () => 'Can’t reach the phone. Is Browser link on, and are both on the same Wi-Fi?',
-  timeout: () => 'The phone did not answer in time.',
+  unreachable: () => `Can’t reach ${phoneName()}. Is Browser link on, and are both on the same Wi-Fi?`,
+  timeout: () => `${phoneName(true)} did not answer in time.`,
   unknown_browser: () => 'The phone does not know this browser any more. Unpair (menu) and pair again.',
   phone_auth_failed: () => 'That phone does not hold this pairing. Unpair (menu) and pair again.',
   bad_confirm: () => 'The phone rejected this browser’s keys. Unpair (menu) and pair again.',
-  denied: () => 'The connection was denied on the phone.',
-  cancelled: () => 'Cancelled. Unlock Vauleto on your phone, or connect again to enter the PIN.',
-  pin_locked: () => 'Too many wrong PINs: access while locked was turned off on your phone. Unlock Vauleto to turn it on again.',
+  denied: () => `The connection was denied on ${phoneName()}.`,
+  cancelled: () => `Cancelled. Unlock Vauleto on ${phoneName()}, or connect again to enter the PIN.`,
+  pin_locked: () => `Too many wrong PINs: access while locked was turned off on ${phoneName()}. Unlock Vauleto to turn it on again.`,
   expired: () => 'Access while locked has ended. Turn it on again in Vauleto › Browser link.',
-  not_enabled: () => 'Access while locked is off for this browser. Unlock Vauleto on your phone.',
-  revoked: () => 'Access while locked was turned off on your phone.',
-  idle: () => 'Closed after 5 minutes without use while your phone is locked.',
+  not_enabled: () => `Access while locked is off for this browser. Unlock Vauleto on ${phoneName()}.`,
+  revoked: () => `Access while locked was turned off on ${phoneName()}.`,
+  idle: () => `Closed after 5 minutes without use while ${phoneName()} is locked.`,
   version: () => 'Update Vauleto on the phone and this extension.',
   address: () => 'Enter the address shown on your phone, e.g. 192.168.1.23:47123',
-  closed: () => 'The phone closed the connection.',
+  closed: () => `${phoneName(true)} closed the connection.`,
 };
 
 let connectSeq = 0;
@@ -808,12 +822,19 @@ async function startConnect(input, { fromSearch = false } = {}) {
       },
       onStatus: (st) => {
         if (st === 'checking_pin' || st === 'checking_ticket') {
-          showConnecting(st === 'checking_pin' ? 'Checking the PIN on your phone…' : 'Phone locked. Connecting…');
+          showConnecting(st === 'checking_pin' ? `Checking the PIN on ${phoneName()}…` : `${lockedTitle()}. Connecting…`);
           return;
         }
         const p = document.getElementById('connect-text');
-        if (p && st === 'awaiting_approval') p.textContent = 'Tap “Allow” on your phone.';
-        else if (p && st === 'waiting') p.textContent = 'Waiting for your phone…';
+        if (p && st === 'awaiting_approval') p.textContent = `Tap “Allow” on ${phoneName()}.`;
+        else if (p && st === 'waiting') p.textContent = `Waiting for ${phoneName()}…`;
+      },
+      // The phone names itself before any PIN is asked; kept with the pairing
+      // (renaming the phone shows up on the next connect).
+      onDevice: (name) => {
+        if (seq !== connectSeq || !pairing || pairing.phoneName === name) return;
+        pairing = { ...pairing, phoneName: name };
+        save({ pairing });
       },
       onPush: onPush,
       onPushFile: onPushFile,
@@ -826,7 +847,7 @@ async function startConnect(input, { fromSearch = false } = {}) {
         // The vault locked on the phone: wait for it and reconnect (with the
         // PIN, if this browser may use it while locked).
         if (e?.code === 'locked') { showPhoneLocked(); return; }
-        showOffline(ERRORS[e?.code]?.() || 'Disconnected from the phone.');
+        showOffline(ERRORS[e?.code]?.() || `Disconnected from ${phoneName()}.`);
       },
     });
     if (seq !== connectSeq) { s.close(); return; } // cancelled meanwhile
@@ -887,10 +908,10 @@ async function onPush({ label, value }) {
   const ok = await copySecret(value);
   if (!ok && windowMode && !document.hasFocus()) {
     pendingCopy = { label, value };
-    toast(`${label || 'Value'} from phone: click this window to copy it`);
+    toast(`${label || 'Value'} from ${phoneName()}: click this window to copy it`);
     return;
   }
-  toast(ok ? `${label || 'Value'} from phone copied` : 'Could not copy the value from your phone');
+  toast(ok ? `${label || 'Value'} from ${phoneName()} copied` : `Could not copy the value from ${phoneName()}`);
 }
 
 async function refreshDocs() {
@@ -901,7 +922,7 @@ async function refreshDocs() {
     showOffline('Could not load documents.');
     return;
   }
-  setStatus(session.locked ? `Connected · ${session.phoneName} is locked` : `Connected to ${session.phoneName}`, true);
+  setStatus(session.locked ? `Connected · ${phoneName(true)} is locked` : `Connected to ${phoneName()}`, true);
   standardMenu();
   showDocs();
 }
@@ -927,8 +948,8 @@ async function copyField(doc, field, button) {
     const ok = await copySecret(value);
     toast(ok ? `Copied ${label || field.label} · clears in 30 s` : 'Could not write to the clipboard');
   } catch (e) {
-    const msg = { rate_limited: 'Too many requests, wait a moment', not_found: 'That field changed on the phone, refresh',
-      locked: 'Vauleto is locked on the phone' }[e.code] || 'Could not get the value';
+    const msg = { rate_limited: 'Too many requests, wait a moment', not_found: `That field changed on ${phoneName()}, refresh`,
+      locked: `Vauleto is locked on ${phoneName()}` }[e.code] || 'Could not get the value';
     toast(msg);
   } finally {
     button?.removeAttribute('aria-busy');
@@ -963,7 +984,7 @@ function renderList(listEl) {
     const files = Array.isArray(d.files) ? d.files : [];
     const scans = open && (files.length || d.filesPending) ? h('ul', { class: 'files' },
       files.map((f) => fileRow(d, f)),
-      d.filesPending ? h('li', { class: 'file-meta pending' }, 'Scans still loading on the phone — refresh in a moment') : null) : null;
+      d.filesPending ? h('li', { class: 'file-meta pending' }, `Scans still loading on ${phoneName()} — refresh in a moment`) : null) : null;
     return h('li', { class: `doc${open ? ' open' : ''}` }, h('div', { class: 'doc-row' }, toggle, quick), fields, scans);
   }));
 }

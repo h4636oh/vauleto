@@ -2,8 +2,10 @@ package com.h4636oh.vauleto
 
 import android.content.Context
 import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.provider.Settings
 import io.flutter.plugin.common.BinaryMessenger
 import io.flutter.plugin.common.MethodChannel
 
@@ -19,6 +21,9 @@ import io.flutter.plugin.common.MethodChannel
  * notifications and a CPU wake lock while a locked-mode browser is active.
  * When the service's Stop is tapped (or Vauleto is closed from Recents)
  * Dart is told through "stopRequested".
+ *
+ * "deviceName" gives the phone's friendly name for the paired browsers
+ * ("Connected to Pixel 8").
  */
 object LinkNetwork {
     private const val CHANNEL = "com.h4636oh.vauleto/link"
@@ -64,6 +69,7 @@ object LinkNetwork {
                     result.success(true)
                 }
                 "serviceRunning" -> result.success(LinkService.running)
+                "deviceName" -> result.success(deviceName(app))
                 "awake" -> {
                     LinkService.awake(app, (call.argument<Any>("ms") as? Number)?.toLong() ?: 0L)
                     result.success(true)
@@ -78,6 +84,33 @@ object LinkNetwork {
                 }
                 else -> result.notImplemented()
             }
+        }
+    }
+
+    /**
+     * The name the user gave the phone (Settings › About phone › Device name,
+     * Settings.Global "device_name", readable without a permission on every
+     * API level we support), else the model without a repeated maker:
+     * "Pixel 8", or "Samsung SM-S911B" when the model is only a code.
+     */
+    fun deviceName(context: Context): String {
+        try {
+            val n = Settings.Global.getString(context.contentResolver, "device_name")
+            if (!n.isNullOrBlank()) return n.trim()
+        } catch (_: Exception) {
+        }
+        val maker = Build.MANUFACTURER?.trim().orEmpty()
+        var model = Build.MODEL?.trim().orEmpty()
+        if (maker.isNotEmpty() && model.startsWith(maker, ignoreCase = true)) {
+            model = model.substring(maker.length).trim()
+        }
+        val prettyMaker = maker.replaceFirstChar { it.titlecase() }
+        return when {
+            model.isEmpty() -> prettyMaker.ifEmpty { "Android phone" }
+            // A bare model code ("SM-S911B") says little without the maker.
+            !model.contains(' ') && Regex("^[A-Z0-9]+-[A-Z0-9-]+$").matches(model) && prettyMaker.isNotEmpty() ->
+                "$prettyMaker $model"
+            else -> model
         }
     }
 

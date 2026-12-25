@@ -15,7 +15,8 @@ import { connect as tcpConnect } from 'node:net';
 import { createInterface } from 'node:readline';
 import {
   LinkError, addressToUrl, b64uDecode, b64uEncode, buildTranscript, confirmExt, connect, createPairing,
-  deriveSessionKeys, discover, findPhone, generateX25519, pairingQrText, probe, probeOnce, probeTag, randomBytes, x25519,
+  deriveSessionKeys, deviceNameOf, discover, findPhone, generateX25519, pairingQrText, phoneLabel, probe, probeOnce, probeTag,
+  randomBytes, x25519,
 } from '../src/protocol.js';
 
 const port = Number(process.argv[2]);
@@ -154,8 +155,10 @@ async function main() {
   const pushes = [];
   let closedWith = null;
   const pushedFiles = [];
+  const devices = [];
   const session = await connect({
     url, pairing: good,
+    onDevice: (d) => devices.push(d),
     onStatus: (s) => statuses.push(s),
     onPush: (p) => pushes.push(p),
     onPushFile: (f) => pushedFiles.push(f),
@@ -164,6 +167,13 @@ async function main() {
   assert(!statuses.includes('awaiting_approval') && !statuses.includes('waiting'),
     `auto-pair: freshly paired browser connected (handshake ${Date.now() - tConnect} ms) with no Allow tap (statuses: ${statuses.join(',')})`);
   assert(session.phoneName === 'Vauleto Test Phone', 'ready message names the phone');
+  // This server has no device name (an older phone, or none known): the
+  // extension falls back to "your phone".
+  assert(session.deviceName === null && devices.length === 0 && phoneLabel(session.deviceName) === 'your phone'
+    && phoneLabel(null, true) === 'Your phone', 'no device name from the phone: "your phone"');
+  assert(deviceNameOf({ device: '  Pixel\n 8 ' }) === 'Pixel 8' && deviceNameOf({ device: 7 }) === null
+    && deviceNameOf({ device: '   ' }) === null && [...deviceNameOf({ device: 'x'.repeat(60) })].length === 40,
+  'device names are cleaned (whitespace, control characters, 40 characters at most)');
 
   step = 'list';
   const docs = await session.list();

@@ -62,7 +62,9 @@ void main() {
       },
     );
     final store = MemoryPairingStore();
-    final server = LinkServer(store: store)..lockedAccess = escrow;
+    final server = LinkServer(store: store)
+      ..lockedAccess = escrow
+      ..deviceName = 'Pixel 8';
     escrow.browsers.addListener(() => server.lockedAccessChanged()); // as LinkController does
     final events = <LinkEvent>[];
     final sub = server.events.listen(events.add);

@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Vauleto Link",
   "short_name": "Vauleto",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Copy fields from the Vauleto app on your phone over your own Wi-Fi. End-to-end encrypted, no servers, no tracking.",
   "action": {
     "default_popup": "popup.html",

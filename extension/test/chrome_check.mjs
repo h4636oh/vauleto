@@ -239,7 +239,10 @@ async function drive(evaluate, waitFor, qrText, s) {
   assert(!sawAllow, 'no "Allow" step on either side after the scan');
   assert(await evaluate('[...document.querySelectorAll("input[type=text]")].every(i => i.value === "")'),
     'address field never used');
-  assert((await evaluate('document.getElementById("status").innerText')).startsWith('Connected to'), 'popup connected and listed documents');
+  const header = await evaluate('document.getElementById("status").innerText');
+  assert(header === 'Connected to Pixel 8', `header names the phone: "${header}"`);
+  assert((await evaluate('chrome.storage.local.get("pairing").then(r => r.pairing.phoneName)')) === 'Pixel 8',
+    'phone name kept with the pairing');
   const titles = await evaluate('[...document.querySelectorAll(".doc-title")].map(e => e.textContent)');
   assert(titles.includes('Passport'), `documents shown: ${titles.join(', ')}`);
   await snap('3-docs');
@@ -334,8 +337,8 @@ async function drive(evaluate, waitFor, qrText, s) {
   step = 'phone locks';
   const ask = async (cmd) => { console.log(cmd); return nextLine(); };
   assert((await ask('LOCK')) === 'LOCKED 0', 'vault locked on the phone (no Use while locked)');
-  await waitFor('document.getElementById("status").innerText === "Phone locked"', 10000);
-  assert((await evaluate('document.querySelector("main").innerText')).includes('Unlock Vauleto on your phone'),
+  await waitFor('document.getElementById("status").innerText === "Pixel 8 is locked"', 10000);
+  assert((await evaluate('document.querySelector("main").innerText')).includes('Unlock Vauleto on Pixel 8'),
     'popup says the phone is locked (not a generic disconnect)');
   await snap('6-phone-locked');
   await sleep(1500);
@@ -348,6 +351,9 @@ async function drive(evaluate, waitFor, qrText, s) {
   assert((await ask('LOCK')) === 'LOCKED 1', 'vault locked, server keeps serving this browser');
   await waitFor('!!document.querySelector(".pin-input")', 15000);
   ok('popup asks for the PIN when the phone is locked');
+  const pinPrompt = await evaluate('document.getElementById("pin-prompt").textContent');
+  assert(pinPrompt.startsWith('Enter the PIN for Pixel 8') && (await evaluate('document.querySelector("main h1").textContent')) === 'Pixel 8 is locked',
+    `PIN prompt names the phone: "${pinPrompt}"`);
   await snap('7-pin');
   const pinInfo = await evaluate(`(() => { const i = document.querySelector('.pin-input'); return { type: i.type, focused: document.activeElement === i,
     ac: i.getAttribute('autocomplete'), im: i.getAttribute('inputmode'), sc: i.getAttribute('spellcheck'),

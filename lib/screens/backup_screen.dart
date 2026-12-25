@@ -14,7 +14,30 @@ import '../services/app_settings.dart';
 import '../services/auto_backup.dart';
 import '../services/share_service.dart';
 import '../widgets/loading_indicator.dart';
+import '../widgets/settings_tiles.dart';
 
+/// "today", "yesterday", "3 days ago", "2 weeks ago", "5 months ago"...
+String relativeBackupDate(DateTime at, DateTime now) {
+  final days = DateTime(now.year, now.month, now.day).difference(DateTime(at.year, at.month, at.day)).inDays;
+  if (days <= 0) return 'today';
+  if (days == 1) return 'yesterday';
+  if (days < 14) return '$days days ago';
+  if (days < 60) return '${days ~/ 7} weeks ago';
+  if (days < 730) return '${days ~/ 30} months ago';
+  return '${days ~/ 365} years ago';
+}
+
+String _capitalised(String s) => s.isEmpty ? s : s[0].toUpperCase() + s.substring(1);
+
+Widget _spinner(BuildContext context) => SizedBox(
+  width: 18,
+  height: 18,
+  child: LoadingIndicator(size: 18, color: Theme.of(context).colorScheme.onSurfaceVariant),
+);
+
+/// Settings › Backup and restore, laid out like Android's settings: a short
+/// intro, then "Back up now" (password, create, save or share), "Automatic
+/// backups" (main switch, folder, schedule, password) and "Restore".
 class BackupScreen extends ConsumerStatefulWidget {
   const BackupScreen({super.key});
 
@@ -54,25 +77,6 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     });
   }
 
-  /// "today", "yesterday", "3 days ago", "2 weeks ago", "5 months ago"...
-  static String _relativeDate(DateTime at, DateTime now) {
-    final days = DateTime(now.year, now.month, now.day)
-        .difference(DateTime(at.year, at.month, at.day))
-        .inDays;
-    if (days <= 0) return 'today';
-    if (days == 1) return 'yesterday';
-    if (days < 14) return '$days days ago';
-    if (days < 60) return '${days ~/ 7} weeks ago';
-    if (days < 730) return '${days ~/ 30} months ago';
-    return '${days ~/ 365} years ago';
-  }
-
-  String get _lastBackupText {
-    final at = _lastBackupAt;
-    if (at == null) return 'Never backed up';
-    return 'Last backup: ${_relativeDate(at, DateTime.now())}';
-  }
-
   @override
   void dispose() {
     _exportPasswordController.dispose();
@@ -102,19 +106,12 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       await ref.read(vaultProvider.notifier).attachmentsReady;
       final entries = <VaultEntry>[];
       for (final e in ref.read(vaultProvider).entries) {
-        entries.add(
-          e.attachmentsLoaded
-              ? e
-              : e.copyWith(attachments: await VaultDatabase.getAttachments(e.id)),
-        );
+        entries.add(e.attachmentsLoaded ? e : e.copyWith(attachments: await VaultDatabase.getAttachments(e.id)));
       }
       final jsonList = entries.map((e) => e.toJson()).toList();
       final rawJson = jsonEncode(jsonList);
 
-      final encryptedVault = await CryptoService.createEncryptedArchive(
-        jsonContent: rawJson,
-        password: password,
-      );
+      final encryptedVault = await CryptoService.createEncryptedArchive(jsonContent: rawJson, password: password);
 
       if (!mounted) return;
       setState(() {
@@ -122,15 +119,11 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         _isProcessing = false;
       });
 
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Backup ready')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Backup ready')));
     } catch (e) {
       if (!mounted) return;
       setState(() => _isProcessing = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Backup failed: $e')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text('Backup failed: $e')));
     }
   }
 
@@ -138,10 +131,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     final payload = _exportedPayload;
     if (payload == null) return;
     final stamp = DateTime.now().toIso8601String().replaceAll(':', '-');
-    final ok = await ShareService.shareVaultFile(
-      payload,
-      filename: 'vauleto-backup-$stamp.vault',
-    );
+    final ok = await ShareService.shareVaultFile(payload, filename: 'vauleto-backup-$stamp.vault');
     if (ok) {
       // The share sheet returned without error: the archive was written and
       // handed over. (The platform does not tell us whether the user then
@@ -150,18 +140,13 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       await AppSettings.setLastBackupAt(now);
       if (mounted) setState(() => _lastBackupAt = now);
     } else if (mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Could not share backup file')),
-      );
+      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not share backup file')));
     }
   }
 
   Future<void> _pickImportFile() async {
     final result = await AppLifecycleManager.runWithPickerIgnore(() async {
-      return FilePicker.platform.pickFiles(
-        type: FileType.any,
-        withData: true,
-      );
+      return FilePicker.platform.pickFiles(type: FileType.any, withData: true);
     });
     if (result == null || result.files.isEmpty) return;
 
@@ -172,9 +157,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     }
     if (content == null || content.trim().isEmpty) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not read the selected file')),
-        );
+        ScaffoldMessenger.of(context).showSnackBar(const SnackBar(content: Text('Could not read the selected file')));
       }
       return;
     }
@@ -190,9 +173,9 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
     final payload = _pickedImportContent?.trim() ?? '';
 
     if (password.isEmpty || payload.isEmpty) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('Choose a backup file and enter its password')),
-      );
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(const SnackBar(content: Text('Choose a backup file and enter its password')));
       return;
     }
 
@@ -202,9 +185,7 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         context: context,
         builder: (ctx) => AlertDialog(
           title: const Text('Restore into this vault?'),
-          content: Text(
-            'Documents that are also in the backup will be replaced.',
-          ),
+          content: Text('Documents that are also in the backup will be replaced.'),
           actions: [
             TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
             FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Restore')),
@@ -227,17 +208,12 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         _isProcessing = false;
         _importDone = _importTotal = null;
       });
-      messenger.showSnackBar(
-        SnackBar(content: Text(message), backgroundColor: Colors.redAccent),
-      );
+      messenger.showSnackBar(SnackBar(content: Text(message), backgroundColor: Colors.redAccent));
     }
 
     final String decryptedJson;
     try {
-      decryptedJson = await CryptoService.decryptArchive(
-        archiveJson: payload,
-        password: password,
-      );
+      decryptedJson = await CryptoService.decryptArchive(archiveJson: payload, password: password);
     } catch (_) {
       fail('Wrong password or damaged file');
       return;
@@ -258,17 +234,19 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
 
     try {
       if (mounted) setState(() => _importTotal = entries.length);
-      final result = await ref.read(vaultProvider.notifier).importEntriesDetailed(
-        entries,
-        onProgress: (done, total) {
-          if (mounted) {
-            setState(() {
-              _importDone = done;
-              _importTotal = total;
-            });
-          }
-        },
-      );
+      final result = await ref
+          .read(vaultProvider.notifier)
+          .importEntriesDetailed(
+            entries,
+            onProgress: (done, total) {
+              if (mounted) {
+                setState(() {
+                  _importDone = done;
+                  _importTotal = total;
+                });
+              }
+            },
+          );
 
       final parts = [
         if (result.added > 0) '${result.added} new',
@@ -297,199 +275,127 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
+    final lastAt = _lastBackupAt;
 
-    return DefaultTabController(
-      length: 2,
-      child: Scaffold(
-        appBar: AppBar(
-          title: const Text('Backup and restore'),
-          bottom: const TabBar(
-            tabs: [
-              Tab(icon: Icon(LucideIcons.fileUp), text: 'Back up'),
-              Tab(icon: Icon(LucideIcons.fileDown), text: 'Restore'),
-            ],
-          ),
-        ),
-        body: TabBarView(
-          children: [
-            ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                Card(
-                  color: colorScheme.surfaceContainerHigh,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Back up now',
-                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _exportPasswordController,
-                          obscureText: true,
-                          onChanged: (_) => setState(() {}),
-                          decoration: const InputDecoration(
-                            labelText: 'Backup password',
-                            prefixIcon: Icon(Icons.lock_outline_rounded),
-                          ),
-                        ),
-                        if (_lastBackupLoaded) ...[
-                          const SizedBox(height: 8),
-                          Row(
-                            children: [
-                              Icon(
-                                _lastBackupAt == null
-                                    ? Icons.history_toggle_off_rounded
-                                    : Icons.history_rounded,
-                                size: 16,
-                                color: colorScheme.onSurfaceVariant,
-                              ),
-                              const SizedBox(width: 6),
-                              Text(
-                                _lastBackupText,
-                                style: theme.textTheme.bodySmall
-                                    ?.copyWith(color: colorScheme.onSurfaceVariant),
-                              ),
-                            ],
-                          ),
-                        ],
-                        _PasswordStrength(password: _exportPasswordController.text, minLength: _minPasswordLength),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            icon: _isProcessing
-                                ? SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
-                                  )
-                                : const Icon(LucideIcons.fileUp),
-                            label: const Text('Create backup'),
-                            onPressed: _isProcessing ? null : _exportBackup,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
+    return Scaffold(
+      appBar: AppBar(title: const Text('Backup and restore')),
+      body: ListView(
+        padding: const EdgeInsets.only(bottom: 24),
+        children: [
+          const SettingsIntro('Keep a copy of your documents in an encrypted file, and bring them back from one.'),
+
+          const SettingsSectionHeader('Back up now'),
+          SettingsGroup(
+            children: [
+              if (_lastBackupLoaded)
+                SettingsTile(
+                  icon: LucideIcons.history,
+                  title: 'Last backup',
+                  subtitle: lastAt == null
+                      ? 'Never backed up'
+                      : _capitalised(relativeBackupDate(lastAt, DateTime.now())),
                 ),
-                if (_exportedPayload != null) ...[
-                  const SizedBox(height: 16),
-                  Card(
-                    color: colorScheme.surfaceContainerHighest,
-                    child: Padding(
-                      padding: const EdgeInsets.all(16),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            'Backup ready',
-                            style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.bold),
-                          ),
-                          const SizedBox(height: 12),
-                          SizedBox(
-                            width: double.infinity,
-                            child: FilledButton.tonalIcon(
-                              onPressed: _shareExportedFile,
-                              icon: const Icon(Icons.share_rounded),
-                              label: const Text('Save or share file'),
-                            ),
-                          ),
-                        ],
+              SettingsBlock(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    TextField(
+                      controller: _exportPasswordController,
+                      obscureText: true,
+                      onChanged: (_) => setState(() {}),
+                      decoration: const InputDecoration(
+                        labelText: 'Backup password',
+                        prefixIcon: Icon(Icons.lock_outline_rounded),
                       ),
                     ),
-                  ),
-                ],
-                const SizedBox(height: 16),
-                _AutoBackupCard(onBackedUp: _loadLastBackup),
-              ],
-            ),
-            ListView(
-              padding: const EdgeInsets.all(16),
-              children: [
-                Card(
-                  color: colorScheme.surfaceContainerHigh,
-                  child: Padding(
-                    padding: const EdgeInsets.all(16),
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          'Restore from file',
-                          style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: OutlinedButton.icon(
-                            icon: const Icon(LucideIcons.folderOpen),
-                            label: Text(
-                              _pickedImportPath?.split('/').last ?? 'Choose backup file',
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                            onPressed: _isProcessing ? null : _pickImportFile,
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        TextField(
-                          controller: _importPasswordController,
-                          obscureText: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Backup password',
-                            prefixIcon: Icon(Icons.key_rounded),
-                          ),
-                        ),
-                        const SizedBox(height: 16),
-                        SizedBox(
-                          width: double.infinity,
-                          child: FilledButton.icon(
-                            icon: _isProcessing
-                                ? SizedBox(
-                                    width: 18,
-                                    height: 18,
-                                    child: LoadingIndicator(size: 18, color: colorScheme.onSurfaceVariant),
-                                  )
-                                : const Icon(LucideIcons.fileDown),
-                            label: const Text('Restore'),
-                            onPressed: _isProcessing ? null : _importBackup,
-                          ),
-                        ),
-                        if (_importTotal != null) ...[
-                          const SizedBox(height: 16),
-                          ClipRRect(
-                            borderRadius: BorderRadius.circular(4),
-                            child: LinearProgressIndicator(
-                              value: _importDone == null ? null : _importDone! / _importTotal!,
-                              minHeight: 6,
-                            ),
-                          ),
-                          const SizedBox(height: 6),
-                          Text(
-                            _importDone == null
-                                ? 'Preparing ${_importTotal!} document(s)…'
-                                : _importDone! < _importTotal!
-                                    ? 'Encrypting ${_importDone!} of ${_importTotal!}…'
-                                    : 'Saving ${_importTotal!} document(s)…',
-                            style: theme.textTheme.bodySmall
-                                ?.copyWith(color: colorScheme.onSurfaceVariant),
-                          ),
-                        ],
-                      ],
-                    ),
+                    _PasswordStrength(password: _exportPasswordController.text, minLength: _minPasswordLength),
+                  ],
+                ),
+              ),
+              SettingsBlock(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: _isProcessing ? _spinner(context) : const Icon(LucideIcons.fileUp),
+                    label: const Text('Create backup'),
+                    onPressed: _isProcessing ? null : _exportBackup,
                   ),
                 ),
-              ],
-            ),
-          ],
-        ),
+              ),
+              if (_exportedPayload != null)
+                SettingsTile(
+                  icon: LucideIcons.share2,
+                  title: 'Save or share file',
+                  subtitle: 'Backup ready',
+                  onTap: _shareExportedFile,
+                ),
+            ],
+          ),
+          const SettingsFooter('You need this password to restore. Vauleto cannot recover it.'),
+
+          _AutoBackupSection(onBackedUp: _loadLastBackup),
+
+          const SettingsSectionHeader('Restore'),
+          SettingsGroup(
+            children: [
+              SettingsTile(
+                icon: LucideIcons.folderOpen,
+                title: 'Choose backup file',
+                subtitle: _pickedImportPath?.split('/').last ?? 'A .vault file you saved before',
+                enabled: !_isProcessing,
+                onTap: _isProcessing ? null : _pickImportFile,
+              ),
+              SettingsBlock(
+                child: TextField(
+                  controller: _importPasswordController,
+                  obscureText: true,
+                  decoration: const InputDecoration(labelText: 'Backup password', prefixIcon: Icon(Icons.key_rounded)),
+                ),
+              ),
+              SettingsBlock(
+                child: SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    icon: _isProcessing ? _spinner(context) : const Icon(LucideIcons.fileDown),
+                    label: const Text('Restore'),
+                    onPressed: _isProcessing ? null : _importBackup,
+                  ),
+                ),
+              ),
+              if (_importTotal != null)
+                SettingsBlock(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      ClipRRect(
+                        borderRadius: BorderRadius.circular(4),
+                        child: LinearProgressIndicator(
+                          value: _importDone == null ? null : _importDone! / _importTotal!,
+                          minHeight: 6,
+                        ),
+                      ),
+                      const SizedBox(height: 6),
+                      Text(
+                        _importDone == null
+                            ? 'Preparing ${_importTotal!} document(s)…'
+                            : _importDone! < _importTotal!
+                            ? 'Encrypting ${_importDone!} of ${_importTotal!}…'
+                            : 'Saving ${_importTotal!} document(s)…',
+                        style: theme.textTheme.bodySmall?.copyWith(color: colorScheme.onSurfaceVariant),
+                      ),
+                    ],
+                  ),
+                ),
+            ],
+          ),
+          const SettingsFooter(
+            'Documents that are also in the backup are replaced. If anything goes wrong, nothing is changed.',
+          ),
+        ],
       ),
     );
   }
 }
-
 
 /// A rough guide to how hard a backup password is to guess.
 class _PasswordStrength extends StatelessWidget {
@@ -526,8 +432,8 @@ class _PasswordStrength extends StatelessWidget {
     final hint = password.length < minLength
         ? '${minLength - password.length} more characters needed'
         : s < 3
-            ? 'Longer, or mix in capitals, numbers and symbols'
-            : null;
+        ? 'Longer, or mix in capitals, numbers and symbols'
+        : null;
     return Padding(
       padding: const EdgeInsets.only(top: 10),
       child: Column(
@@ -553,19 +459,19 @@ class _PasswordStrength extends StatelessWidget {
   }
 }
 
-/// Settings for automatic backups into a folder of the user's choice.
-class _AutoBackupCard extends ConsumerStatefulWidget {
+/// The "Automatic backups" group: backups into a folder of the user's choice.
+class _AutoBackupSection extends ConsumerStatefulWidget {
   /// Called after a backup made from here, so the screen's "last backup"
   /// line can refresh.
   final VoidCallback onBackedUp;
 
-  const _AutoBackupCard({required this.onBackedUp});
+  const _AutoBackupSection({required this.onBackedUp});
 
   @override
-  ConsumerState<_AutoBackupCard> createState() => _AutoBackupCardState();
+  ConsumerState<_AutoBackupSection> createState() => _AutoBackupSectionState();
 }
 
-class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
+class _AutoBackupSectionState extends ConsumerState<_AutoBackupSection> {
   static const int _minPasswordLength = _BackupScreenState._minPasswordLength;
 
   final TextEditingController _password = TextEditingController();
@@ -601,8 +507,7 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
     if (mounted) setState(() => _config = c);
   }
 
-  void _snack(String text) =>
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
+  void _snack(String text) => ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(text)));
 
   Future<void> _chooseFolder() async {
     try {
@@ -619,9 +524,11 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
   Future<void> _savePassword() async {
     final pw = _password.text;
     if (_PasswordStrength.score(pw, _minPasswordLength) < 2) {
-      _snack(pw.length < _minPasswordLength
-          ? 'Use at least $_minPasswordLength characters'
-          : 'Too easy to guess: use more different characters');
+      _snack(
+        pw.length < _minPasswordLength
+            ? 'Use at least $_minPasswordLength characters'
+            : 'Too easy to guess: use more different characters',
+      );
       return;
     }
     setState(() => _busy = true);
@@ -685,182 +592,156 @@ class _AutoBackupCardState extends ConsumerState<_AutoBackupCard> {
     await _reload();
   }
 
+  /// The main switch: on starts set-up by choosing a folder; off forgets
+  /// the folder and password (after asking).
+  Future<void> _toggle(bool on) => on ? _chooseFolder() : _turnOff();
+
+  Future<void> _pickFrequency(AutoBackupConfig c) async {
+    final f = await showSettingsChoiceSheet<AutoBackupFrequency>(
+      context: context,
+      title: 'How often',
+      selected: c.frequency,
+      choices: [for (final f in AutoBackupFrequency.values) (value: f, title: f.label, subtitle: null, icon: null)],
+    );
+    if (f != null) await _setFrequency(f);
+  }
+
+  Future<void> _pickKeep(AutoBackupConfig c) async {
+    final n = await showSettingsChoiceSheet<int>(
+      context: context,
+      title: 'Keep',
+      selected: c.keep,
+      choices: [
+        for (final n in {3, 5, 10, 20, c.keep}.toList()..sort())
+          (value: n, title: 'The newest $n backups', subtitle: null, icon: null),
+      ],
+      footer: 'Older automatic backups in the folder are deleted.',
+    );
+    if (n != null) await _setKeep(n);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final cs = theme.colorScheme;
     final c = _config;
     if (c == null) return const SizedBox.shrink();
     final running = AutoBackup.running.value;
-    final muted = theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant);
+    final setUp = c.folderUri != null || c.hasPassword;
     final showPasswordField = !c.hasPassword || _editingPassword;
+    final now = DateTime.now();
 
-    return Card(
-      color: cs.surfaceContainerHigh,
-      child: Padding(
-        padding: const EdgeInsets.all(16),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Row(
-              children: [
-                Icon(LucideIcons.folderSync, size: 20, color: cs.primary),
-                const SizedBox(width: 8),
-                Expanded(
-                  child: Text(
-                    'Automatic backups',
-                    style: theme.textTheme.titleMedium?.copyWith(fontWeight: FontWeight.bold),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        const SettingsSectionHeader('Automatic backups'),
+        SettingsMainSwitch(
+          title: 'Use automatic backups',
+          subtitle: c.enabled
+              ? c.frequency.label
+              : c.folderUri == null && c.hasPassword
+              ? 'Choose a folder to start'
+              : c.folderUri != null
+              ? 'Set a backup password to start'
+              : null,
+          value: setUp,
+          onChanged: running ? null : _toggle,
+        ),
+        if (setUp)
+          SettingsGroup(
+            children: [
+              SettingsTile(
+                icon: LucideIcons.folderOpen,
+                title: 'Folder',
+                subtitle: c.folderName ?? 'No folder chosen',
+                enabled: !running,
+                onTap: running ? null : _chooseFolder,
+              ),
+              SettingsTile(
+                icon: LucideIcons.repeat,
+                title: 'How often',
+                subtitle: c.frequency.label,
+                onTap: () => _pickFrequency(c),
+              ),
+              SettingsTile(
+                icon: LucideIcons.layers,
+                title: 'Keep',
+                subtitle: 'The newest ${c.keep} backups',
+                onTap: () => _pickKeep(c),
+              ),
+              if (showPasswordField) ...[
+                SettingsBlock(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      TextField(
+                        controller: _password,
+                        obscureText: true,
+                        onChanged: (_) => setState(() {}),
+                        decoration: const InputDecoration(
+                          labelText: 'Backup password',
+                          prefixIcon: Icon(Icons.lock_outline_rounded),
+                        ),
+                      ),
+                      _PasswordStrength(password: _password.text, minLength: _minPasswordLength),
+                    ],
                   ),
                 ),
-                if (c.enabled)
-                  Text('On', style: theme.textTheme.labelLarge?.copyWith(color: cs.primary)),
-              ],
-            ),
-            const SizedBox(height: 8),
-            const SizedBox(height: 8),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(LucideIcons.folderOpen),
-              title: Text(c.folderName ?? 'No folder chosen'),
-              subtitle: const Text('Folder'),
-              trailing: TextButton(
-                onPressed: running ? null : _chooseFolder,
-                child: Text(c.folderUri == null ? 'Choose' : 'Change'),
-              ),
-            ),
-            const SizedBox(height: 4),
-            Text('How often', style: muted),
-            const SizedBox(height: 6),
-            SizedBox(
-              width: double.infinity,
-              child: SegmentedButton<AutoBackupFrequency>(
-                segments: [
-                  for (final f in AutoBackupFrequency.values)
-                    ButtonSegment(value: f, label: Text(f.label)),
-                ],
-                selected: {c.frequency},
-                showSelectedIcon: false,
-                onSelectionChanged: (s) => _setFrequency(s.first),
-              ),
-            ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Expanded(child: Text('Keep the newest', style: muted)),
-                DropdownButton<int>(
-                  value: c.keep,
-                  underline: const SizedBox.shrink(),
-                  items: [
-                    for (final n in {3, 5, 10, 20, c.keep}.toList()..sort())
-                      DropdownMenuItem(value: n, child: Text('$n backups')),
-                  ],
-                  onChanged: (n) => n == null ? null : _setKeep(n),
-                ),
-              ],
-            ),
-            const SizedBox(height: 8),
-            if (showPasswordField) ...[
-              TextField(
-                controller: _password,
-                obscureText: true,
-                onChanged: (_) => setState(() {}),
-                decoration: const InputDecoration(
-                  labelText: 'Backup password',
-                  prefixIcon: Icon(Icons.lock_outline_rounded),
-                ),
-              ),
-              _PasswordStrength(password: _password.text, minLength: _minPasswordLength),
-              const SizedBox(height: 8),
-              Row(
-                children: [
-                  if (c.hasPassword) ...[
-                    OutlinedButton(
-                      onPressed: () => setState(() {
-                        _editingPassword = false;
-                        _password.clear();
-                      }),
-                      child: const Text('Cancel'),
-                    ),
-                    const SizedBox(width: 8),
-                  ],
-                  Expanded(
-                    child: FilledButton.tonal(
-                      onPressed: _busy ? null : _savePassword,
-                      child: const Text('Save password'),
-                    ),
-                  ),
-                ],
-              ),
-              Text('Needed to restore. Remember it.', style: muted),
-            ] else
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.lock_outline_rounded),
-                title: const Text('Backup password set'),
-                trailing: TextButton(
-                  onPressed: () => setState(() => _editingPassword = true),
-                  child: const Text('Change'),
-                ),
-              ),
-            const SizedBox(height: 8),
-            Row(
-              children: [
-                Icon(
-                  c.lastAt == null ? Icons.history_toggle_off_rounded : Icons.history_rounded,
-                  size: 16,
-                  color: cs.onSurfaceVariant,
-                ),
-                const SizedBox(width: 6),
-                Expanded(
-                  child: Text(
-                    c.lastAt == null
-                        ? 'No backup yet'
-                        : 'Last backup: ${_BackupScreenState._relativeDate(c.lastAt!, DateTime.now())}',
-                    style: muted,
+                SettingsBlock(
+                  child: Row(
+                    children: [
+                      if (c.hasPassword) ...[
+                        OutlinedButton(
+                          onPressed: () => setState(() {
+                            _editingPassword = false;
+                            _password.clear();
+                          }),
+                          child: const Text('Cancel'),
+                        ),
+                        const SizedBox(width: 8),
+                      ],
+                      Expanded(
+                        child: FilledButton.tonal(
+                          onPressed: _busy ? null : _savePassword,
+                          child: const Text('Save password'),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
-              ],
-            ),
-            if (c.error != null) ...[
-              const SizedBox(height: 8),
-              Container(
-                width: double.infinity,
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                  color: cs.errorContainer,
-                  borderRadius: BorderRadius.circular(12),
+              ] else
+                SettingsTile(
+                  icon: Icons.lock_outline_rounded,
+                  title: 'Backup password',
+                  subtitle: 'Set · Tap to change',
+                  onTap: () => setState(() => _editingPassword = true),
                 ),
-                child: Text(
-                  '${c.error!.$1} (${_BackupScreenState._relativeDate(c.error!.$2, DateTime.now())})',
-                  style: theme.textTheme.bodySmall?.copyWith(color: cs.onErrorContainer),
+              SettingsTile(
+                icon: LucideIcons.history,
+                title: 'Last automatic backup',
+                subtitle: c.lastAt == null ? 'None yet' : _capitalised(relativeBackupDate(c.lastAt!, now)),
+              ),
+              if (c.error != null)
+                SettingsTile(
+                  icon: LucideIcons.triangleAlert,
+                  title: 'Last try failed',
+                  subtitle: '${c.error!.$1} (${relativeBackupDate(c.error!.$2, now)})',
+                  destructive: true,
                 ),
+              SettingsTile(
+                icon: LucideIcons.fileUp,
+                title: 'Back up now',
+                subtitle: c.enabled ? 'Save a backup to the folder' : 'Choose a folder and a password first',
+                enabled: c.enabled && !running,
+                onTap: c.enabled && !running ? _backUpNow : null,
+                trailing: running ? _spinner(context) : null,
               ),
             ],
-            const SizedBox(height: 12),
-            Row(
-              children: [
-                if (c.folderUri != null || c.hasPassword) ...[
-                  OutlinedButton(onPressed: running ? null : _turnOff, child: const Text('Turn off')),
-                  const SizedBox(width: 8),
-                ],
-                Expanded(
-                  child: FilledButton.icon(
-                  icon: running
-                      ? SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: LoadingIndicator(size: 18, color: cs.onSurfaceVariant),
-                        )
-                      : const Icon(LucideIcons.fileUp),
-                  label: const Text('Back up now'),
-                  onPressed: c.enabled && !running ? _backUpNow : null,
-                  ),
-                ),
-              ],
-            ),
-          ],
+          ),
+        SettingsFooter(
+          setUp
+              ? 'You need the backup password to restore. Turning this off keeps backups already in the folder.'
+              : 'Save an encrypted backup to a folder on a schedule, for example a folder that syncs to the cloud.',
         ),
-      ),
+      ],
     );
   }
 }

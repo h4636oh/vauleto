@@ -132,6 +132,15 @@ class LinkRejectedEvent extends LinkEvent {
   const LinkRejectedEvent(this.reason, [this.name]);
 }
 
+/// A phone name fit to send: trimmed, control characters dropped, at most
+/// 40 characters; null when nothing is left.
+String? cleanDeviceName(String? name) {
+  if (name == null) return null;
+  var s = name.replaceAll(RegExp(r'[\u0000-\u001f\u007f-\u009f\u2028\u2029]'), ' ').replaceAll(RegExp(r'\s+'), ' ').trim();
+  if (s.runes.length > 40) s = '${String.fromCharCodes(s.runes.take(39)).trimRight()}…';
+  return s.isEmpty ? null : s;
+}
+
 class LinkServerInfo {
   final int port;
 
@@ -168,8 +177,30 @@ class LinkServer {
 
   PairingStore store;
 
-  /// Shown to the browser once connected.
+  /// Sent to the browser once connected (`ready.phone`; older extensions
+  /// show it as "Connected to …").
   String phoneName = 'Vauleto';
+
+  /// This phone's friendly name ("Pixel 8"), sent encrypted in `pending` and
+  /// `ready` as `device` so the extension can say "Connected to Pixel 8".
+  /// Null: read from Android on each [start] (the user's device name, else
+  /// the model); left out when unknown (the extension then says "your phone").
+  String? deviceName;
+  String? _platformName;
+
+  /// Reads [deviceName] from the platform. Replaceable in tests.
+  Future<String?> Function() deviceNameLookup = _platformDeviceName;
+  static Future<String?> _platformDeviceName() async {
+    try {
+      return await _channel.invokeMethod<String>('deviceName');
+    } catch (_) {
+      return null; // Not on Android.
+    }
+  }
+
+  /// [deviceName] as sent: trimmed, no control characters, at most 40
+  /// characters; null when empty.
+  String? get _deviceLabel => cleanDeviceName(deviceName ?? _platformName);
 
   /// Decides approvals instead of the UI (tests). Null: ask the user through
   /// [approvals]. Only consulted for browsers with "Ask before connecting".
@@ -278,6 +309,7 @@ class LinkServer {
     final c = Completer<void>();
     _starting = c.future;
     try {
+      if (deviceName == null) _platformName = await deviceNameLookup();
       final address = bindAddress ?? InternetAddress.anyIPv4;
       HttpServer? server;
       for (final p in [if (port != 0) ...[port, port + 1, port + 2, port + 3, port + 4], 0]) {
@@ -874,14 +906,19 @@ class _Session {
       _unlockBind = await unlockBinding(keys, transcript);
       _state = _State.pin;
       _deadline = Timer(server.pinTimeout, () => _sendErrorAndClose('timeout'));
-      await sendMessage({'type': 'pending', 'why': 'pin', 'left': access.attemptsLeft(browser!.id)});
+      await sendMessage({
+        'type': 'pending',
+        'why': 'pin',
+        'left': access.attemptsLeft(browser!.id),
+        'device': ?server._deviceLabel,
+      });
       return;
     }
     _state = _State.approval;
     // "why" tells the extension what it is waiting for; future reasons
     // (e.g. unlocking the phone) can be added without a version bump.
     if (browser!.ask && !server._trusted.contains(browser!.id)) {
-      await sendMessage({'type': 'pending', 'why': 'approval'});
+      await sendMessage({'type': 'pending', 'why': 'approval', 'device': ?server._deviceLabel});
     }
     unawaited(_awaitApproval());
   }
@@ -909,6 +946,7 @@ class _Session {
     await sendMessage({
       'type': 'ready',
       'phone': server.phoneName,
+      'device': ?server._deviceLabel,
       'v': linkProtocolVersion,
       'features': ['files'],
     });
@@ -972,6 +1010,7 @@ class _Session {
         await sendMessage({
           'type': 'ready',
           'phone': server.phoneName,
+          'device': ?server._deviceLabel,
           'v': linkProtocolVersion,
           'features': ['files', 'locked'],
           'locked': true,

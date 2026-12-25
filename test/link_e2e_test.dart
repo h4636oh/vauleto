@@ -157,6 +157,7 @@ void main() {
     final store = MemoryPairingStore();
     var asked = 0;
     final server = LinkServer(store: store)
+      ..deviceName = 'Pixel 8'
       ..approvalHook = (r) async {
         asked++;
         await Future<void>.delayed(const Duration(milliseconds: 1500));

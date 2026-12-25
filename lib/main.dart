@@ -95,7 +95,7 @@ class KeyVaultApp extends ConsumerWidget {
             darkTheme: AppTheme.build(AppTheme.scheme(themeSettings.themeId, Brightness.dark, darkDynamic)),
             themeMode: themeSettings.mode,
             themeAnimationDuration: const Duration(milliseconds: 300),
-            builder: (context, child) => LinkOverlay(child: _SolidNavigationBar(child: child!)),
+            builder: (context, child) => LinkOverlay(navigatorKey: _navigatorKey, child: _SolidNavigationBar(child: child!)),
             home: const VaultHomeScreen(),
           ),
         );

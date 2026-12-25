@@ -1,8 +1,10 @@
 // Android-Settings-style building blocks: a short intro, a main on/off
 // switch, small primary section headers, icon rows (title + one-line
-// subtitle, chevron or switch on the right) and an "ⓘ" footer note. Rows use
-// the same insets and type as the rows on the Settings screen, so pages built
-// from these line up with it.
+// subtitle, chevron, switch, radio or checkbox on the right) that sit in
+// connected rounded cards when put in a [SettingsGroup], padded blocks for
+// fields and buttons, an "ⓘ" footer note, and short picker sheets. The
+// Settings screen and every page under it are built from these, so they all
+// line up.
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -10,6 +12,68 @@ import 'motion.dart';
 
 const _sideInset = 20.0;
 const _leadingWidth = 28.0;
+
+/// Page margin around a [SettingsGroup], and the side inset inside its rows.
+const _groupMargin = 16.0;
+const _groupInset = 16.0;
+const _groupGap = 2.0;
+const _bigRadius = 24.0;
+const _smallRadius = 4.0;
+
+/// A section's rows as connected cards (Android 16 settings): each row its
+/// own rounded surface, 2 px apart; the first row has large top corners, the
+/// last large bottom corners, a lone row is fully rounded. [SettingsTile]s
+/// and [SettingsBlock]s inside take the card's inset instead of their own.
+class SettingsGroup extends StatelessWidget {
+  const SettingsGroup({super.key, required this.children});
+  final List<Widget> children;
+
+  /// The card colour: surfaceContainer, one step up in dark mode.
+  static Color colorOf(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return theme.brightness == Brightness.dark ? cs.surfaceContainerHigh : cs.surfaceContainer;
+  }
+
+  static bool _inGroup(BuildContext context) => context.getInheritedWidgetOfExactType<_SettingsGroupScope>() != null;
+
+  @override
+  Widget build(BuildContext context) {
+    if (children.isEmpty) return const SizedBox.shrink();
+    final colour = colorOf(context);
+    final n = children.length;
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: _groupMargin),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          for (var i = 0; i < n; i++)
+            Padding(
+              padding: EdgeInsets.only(top: i == 0 ? 0 : _groupGap),
+              child: Material(
+                color: colour,
+                clipBehavior: Clip.antiAlias,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.vertical(
+                    top: Radius.circular(i == 0 ? _bigRadius : _smallRadius),
+                    bottom: Radius.circular(i == n - 1 ? _bigRadius : _smallRadius),
+                  ),
+                ),
+                child: _SettingsGroupScope(child: children[i]),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
+class _SettingsGroupScope extends InheritedWidget {
+  const _SettingsGroupScope({required super.child});
+
+  @override
+  bool updateShouldNotify(_SettingsGroupScope oldWidget) => false;
+}
 
 /// One plain paragraph at the top of a page that says what it is for.
 class SettingsIntro extends StatelessWidget {
@@ -108,7 +172,7 @@ class SettingsSectionHeader extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     return Padding(
-      padding: const EdgeInsets.fromLTRB(_sideInset + _leadingWidth + 16, 20, _sideInset, 4),
+      padding: const EdgeInsets.fromLTRB(_groupMargin + _groupInset, 20, _groupMargin, 8),
       child: Semantics(
         header: true,
         child: Text(
@@ -157,12 +221,13 @@ class SettingsTile extends StatelessWidget {
     final cs = theme.colorScheme;
     final colour = destructive ? cs.error : cs.onSurface;
     final lead = leading ?? (icon == null ? null : Icon(icon, size: 24, color: colour));
+    final inGroup = SettingsGroup._inGroup(context);
     return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: _sideInset, vertical: 2),
+      padding: inGroup ? EdgeInsets.zero : const EdgeInsets.symmetric(horizontal: _sideInset, vertical: 2),
       child: ListTile(
         enabled: enabled,
-        contentPadding: EdgeInsets.zero,
-        minVerticalPadding: 14,
+        contentPadding: inGroup ? const EdgeInsets.symmetric(horizontal: _groupInset) : EdgeInsets.zero,
+        minVerticalPadding: inGroup ? 16 : 14,
         leading: SizedBox(
           width: _leadingWidth,
           child: lead == null ? null : Align(alignment: Alignment.centerLeft, child: lead),
@@ -174,8 +239,7 @@ class SettingsTile extends StatelessWidget {
         subtitle: subtitle == null
             ? null
             : Text(subtitle!, style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant)),
-        trailing: trailing ??
-            (chevron ? Icon(LucideIcons.chevronRight, size: 20, color: cs.onSurfaceVariant) : null),
+        trailing: trailing ?? (chevron ? Icon(LucideIcons.chevronRight, size: 20, color: cs.onSurfaceVariant) : null),
         onTap: onTap == null
             ? null
             : () {
@@ -228,7 +292,7 @@ class SettingsFooter extends StatelessWidget {
     final theme = Theme.of(context);
     final muted = theme.colorScheme.onSurfaceVariant;
     return Padding(
-      padding: const EdgeInsets.fromLTRB(_sideInset, 20, 24, 8),
+      padding: const EdgeInsets.fromLTRB(_groupMargin + _groupInset, 16, _groupMargin + _groupInset, 8),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -239,4 +303,141 @@ class SettingsFooter extends StatelessWidget {
       ),
     );
   }
+}
+
+/// A row in a pick-one list (sheets, small pages): a radio mark on the right.
+class SettingsRadioTile extends StatelessWidget {
+  const SettingsRadioTile({
+    super.key,
+    this.icon,
+    required this.title,
+    this.subtitle,
+    required this.selected,
+    required this.onTap,
+  });
+  final IconData? icon;
+  final String title;
+  final String? subtitle;
+  final bool selected;
+  final VoidCallback? onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final cs = Theme.of(context).colorScheme;
+    return Semantics(
+      inMutuallyExclusiveGroup: true,
+      checked: selected,
+      child: SettingsTile(
+        icon: icon,
+        title: title,
+        subtitle: subtitle,
+        enabled: onTap != null,
+        onTap: onTap,
+        trailing: Icon(
+          selected ? Icons.radio_button_checked_rounded : Icons.radio_button_unchecked_rounded,
+          color: selected ? cs.primary : cs.onSurfaceVariant,
+        ),
+      ),
+    );
+  }
+}
+
+/// A row in a pick-many list: a checkbox on the right; tapping anywhere
+/// toggles it.
+class SettingsCheckboxTile extends StatelessWidget {
+  const SettingsCheckboxTile({
+    super.key,
+    this.icon,
+    required this.title,
+    this.subtitle,
+    required this.value,
+    required this.onChanged,
+  });
+  final IconData? icon;
+  final String title;
+  final String? subtitle;
+  final bool value;
+
+  /// Null disables the row.
+  final ValueChanged<bool>? onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    return SettingsTile(
+      icon: icon,
+      title: title,
+      subtitle: subtitle,
+      enabled: onChanged != null,
+      onTap: onChanged == null ? null : () => onChanged!(!value),
+      trailing: Checkbox(value: value, onChanged: onChanged == null ? null : (v) => onChanged!(v ?? false)),
+    );
+  }
+}
+
+/// Fields and buttons inside a page, with the rows' side insets.
+class SettingsBlock extends StatelessWidget {
+  const SettingsBlock({super.key, required this.child, this.top = 8, this.bottom = 8});
+  final Widget child;
+  final double top;
+  final double bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final side = SettingsGroup._inGroup(context) ? _groupInset : _sideInset;
+    final extra = SettingsGroup._inGroup(context) ? 6.0 : 0.0;
+    return Padding(padding: EdgeInsets.fromLTRB(side, top + extra, side, bottom + extra), child: child);
+  }
+}
+
+/// The heading of a settings sheet: the same words as the row that opened it.
+class SettingsSheetTitle extends StatelessWidget {
+  const SettingsSheetTitle(this.text, {super.key});
+  final String text;
+
+  @override
+  Widget build(BuildContext context) {
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
+      child: Text(text, style: Theme.of(context).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold)),
+    );
+  }
+}
+
+/// One choice in [showSettingsChoiceSheet].
+typedef SettingsChoice<T> = ({T value, String title, String? subtitle, IconData? icon});
+
+/// A short pick-one sheet: a title, radio rows and an optional footer.
+/// Returns the picked value, or null when dismissed.
+Future<T?> showSettingsChoiceSheet<T>({
+  required BuildContext context,
+  required String title,
+  required List<SettingsChoice<T>> choices,
+  required T? selected,
+  String? footer,
+}) {
+  return showModalBottomSheet<T>(
+    context: context,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (ctx) => SafeArea(
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            SettingsSheetTitle(title),
+            for (final c in choices)
+              SettingsRadioTile(
+                icon: c.icon,
+                title: c.title,
+                subtitle: c.subtitle,
+                selected: c.value == selected,
+                onTap: () => Navigator.pop(ctx, c.value),
+              ),
+            if (footer != null) SettingsFooter(footer) else const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    ),
+  );
 }

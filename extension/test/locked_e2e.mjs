@@ -130,13 +130,16 @@ async function main() {
   const raw = await rawUntilPending(good);
   assert(raw.pending.type === 'pending' && raw.pending.why === 'pin' && raw.pending.left === 5,
     'phone asks for the PIN: pending why=pin, 5 tries left');
+  assert(raw.pending.device === 'Pixel 8', 'pending names the phone (device "Pixel 8"), encrypted');
   raw.ws.send(await raw.cipher.seal({ type: 'unlock', bind: b64uEncode(randomBytes(32)), pin: '493817' }));
   await raw.next();
   assert(raw.isClosed(), 'an unlock not bound to this handshake closes the connection');
 
   step = 'wrong then right PIN';
   const asked = [];
+  const devices = [];
   ({ session, closed } = await open(good, {
+    onDevice: (d) => devices.push([d, asked.length]),
     onPin: async (info) => {
       asked.push(info);
       if (asked.length === 1) return { pin: '111112' };
@@ -148,6 +151,8 @@ async function main() {
     'wrong PIN reported with 4 tries left, then asked again');
   assert(asked[1].wait > 0, `wrong PIN gives a delay (${asked[1].wait} ms)`);
   assert(session.locked && session.ticket instanceof Uint8Array, 'right PIN: ready (locked) with a remember ticket');
+  assert(devices.length >= 1 && devices[0][0] === 'Pixel 8' && devices[0][1] === 0 && session.deviceName === 'Pixel 8',
+    'the phone named itself before the PIN was asked, and again in ready');
   const docs = await session.list();
   const passport = docs.find((d) => d.title === 'Passport');
   assert(passport, 'listed documents while locked');

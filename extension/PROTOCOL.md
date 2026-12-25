@@ -191,12 +191,13 @@ ext -> phone  {"t":"confirm","c":b64u(confirmExt)}
   mismatch → `{"t":"error","code":"bad_confirm"}`, close.
 - From here on every frame is an encrypted binary frame (section 4). A paired
   browser is connected at once: the phone sends
-  `{"type":"ready","phone":"Vauleto","v":1,"features":["files"]}` and shows a
-  non-blocking "<name> connected" notice with a one-tap Disconnect (and a
-  "Connected to <name>" pill that also offers Disconnect). Only when the user
+  `{"type":"ready","phone":"Vauleto","device":"Pixel 8","v":1,"features":["files"]}`
+  and shows a non-blocking "<name> connected" notice with a one-tap
+  Disconnect (and a small link icon that opens the connected browsers, each
+  with Disconnect). Only when the user
   turned on **Ask before connecting** for that browser (Settings › Browser
   link, per browser, off by default) does the phone first send
-  `{"type":"pending","why":"approval"}` and ask "<name> wants to connect"
+  `{"type":"pending","why":"approval","device":"Pixel 8"}` and ask "<name> wants to connect"
   (Allow / Deny, optionally "Don't ask again until Vauleto locks"); no answer
   within 60 s counts as Deny, which sends `{"type":"error","code":"denied"}`
   and closes. The browser may send nothing before `ready`; anything it sends
@@ -208,6 +209,13 @@ ext -> phone  {"t":"confirm","c":b64u(confirmExt)}
   "Waiting for your phone…" for any other value, and wait up to 90 s for
   `ready` or `error` either way — so a later phone can add reasons (for
   example unlocking with a PIN) without a version change.
+- `device` (optional, in `pending` and `ready`, so encrypted) is the phone's
+  friendly name: the device name the user set on Android (Settings › About
+  phone), else its model ("Pixel 8"); trimmed, no control characters, at
+  most 40 characters. The extension keeps it with the pairing and names the
+  phone with it ("Connected to Pixel 8", "Enter the PIN for Pixel 8");
+  without it (older phones) it says "your phone". `phone` stays "Vauleto"
+  (older extensions show "Connected to Vauleto").
 - The handshake must finish within 15 s of connecting (approval excluded).
 
 ## 4. Encrypted frames
@@ -338,8 +346,9 @@ and stops when the user switches the link off.
   extension: they live in memory and in blob: URLs that are revoked after 60 s
   or when the popup (or its window) closes; photo thumbnails in the pop-out
   window are blob: URLs revoked on disconnect. Gets are rate
-  limited. The phone shows a "Connected to <name>" pill and a snackbar for
-  every value sent.
+  limited. While a browser is connected the phone shows a small link icon
+  (tap: the connected browsers, Disconnect) and a snackbar for every value
+  sent.
 
 ## 7. Versioning and extensions
 
@@ -446,7 +455,7 @@ answer while locked) and runs the handshake (section 3). Instead of `ready`,
 the phone sends
 
 ```
-{"type":"pending","why":"pin","left":5}
+{"type":"pending","why":"pin","left":5,"device":"Pixel 8"}
 ```
 
 `left` is how many wrong PINs remain. The extension shows a PIN field (typed on the keyboard) and sends,

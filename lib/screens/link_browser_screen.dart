@@ -84,7 +84,12 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
   Future<void> _loadLog() async {
     final log = await _escrow.log.all();
     if (!mounted) return;
-    setState(() => _log = [for (final e in log) if (e.browser == _b.name || e.browser == 'All browsers') e]);
+    setState(
+      () => _log = [
+        for (final e in log)
+          if (e.browser == _b.name || e.browser == 'All browsers') e,
+      ],
+    );
   }
 
   void _snack(String text) {
@@ -129,9 +134,11 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
         lifetime: choice.lifetime,
       );
       unawaited(NativeBridge.requestNotificationPermission());
-      _snack(level == 'software'
-          ? 'On. Warning: this phone has no secure hardware for the key.'
-          : 'On. Type the PIN in the extension when Vauleto is locked.');
+      _snack(
+        level == 'software'
+            ? 'On. Warning: this phone has no secure hardware for the key.'
+            : 'On. Type the PIN in the extension when Vauleto is locked.',
+      );
     } catch (e) {
       _snack('Could not turn it on: $e');
     } finally {
@@ -186,61 +193,71 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   const SettingsSectionHeader('Connected now'),
-                  for (final c in mine)
-                    SettingsTile(
-                      icon: LucideIcons.plug,
-                      title: c.locked ? 'Connected with PIN' : 'Connected',
-                      subtitle: 'Since ${DateFormat.Hm().format(c.since)}',
-                      trailing: TextButton(
-                        onPressed: () => _server.disconnect(c.sessionId),
-                        child: const Text('Disconnect'),
-                      ),
-                    ),
+                  SettingsGroup(
+                    children: [
+                      for (final c in mine)
+                        SettingsTile(
+                          icon: LucideIcons.plug,
+                          title: c.locked ? 'Connected with PIN' : 'Connected',
+                          subtitle: 'Since ${DateFormat.Hm().format(c.since)}',
+                          trailing: TextButton(
+                            onPressed: () => _server.disconnect(c.sessionId),
+                            child: const Text('Disconnect'),
+                          ),
+                        ),
+                    ],
+                  ),
                 ],
               );
             },
           ),
           const SettingsSectionHeader('Connecting'),
-          SettingsSwitchTile(
-            icon: LucideIcons.handshake,
-            title: 'Ask before connecting',
-            subtitle: _b.ask ? 'You tap Allow each time' : 'Connects by itself and shows a notice',
-            value: _b.ask,
-            onChanged: _setAsk,
+          SettingsGroup(
+            children: [
+              SettingsSwitchTile(
+                icon: LucideIcons.handshake,
+                title: 'Ask before connecting',
+                subtitle: _b.ask ? 'You tap Allow each time' : 'Connects by itself and shows a notice',
+                value: _b.ask,
+                onChanged: _setAsk,
+              ),
+            ],
           ),
           const SettingsSectionHeader('While Vauleto is locked'),
-          SettingsSwitchTile(
-            icon: LucideIcons.lockKeyholeOpen,
-            title: 'Use while locked',
-            subtitle: lockedSubtitle(locked),
-            value: locked != null,
-            onChanged: _busy ? null : _setLocked,
-          ),
-          if (locked != null) ...[
-            SettingsTile(
-              icon: LucideIcons.keyRound,
-              title: 'Change PIN or expiry',
-              subtitle: 'Set a new PIN for this browser',
-              chevron: true,
-              onTap: _busy ? null : _enableLocked,
-            ),
-            if (locked.remembered > 0)
-              SettingsTile(
-                icon: LucideIcons.eraser,
-                title: 'Forget PIN on the browser',
-                subtitle: 'The extension asks for the PIN again',
-                onTap: _forget,
+          SettingsGroup(
+            children: [
+              SettingsSwitchTile(
+                icon: LucideIcons.lockKeyholeOpen,
+                title: 'Use while locked',
+                subtitle: lockedSubtitle(locked),
+                value: locked != null,
+                onChanged: _busy ? null : _setLocked,
               ),
-          ],
+              if (locked != null) ...[
+                SettingsTile(
+                  icon: LucideIcons.keyRound,
+                  title: 'Change PIN or expiry',
+                  subtitle: 'Set a new PIN for this browser',
+                  chevron: true,
+                  onTap: _busy ? null : _enableLocked,
+                ),
+                if (locked.remembered > 0)
+                  SettingsTile(
+                    icon: LucideIcons.eraser,
+                    title: 'Forget PIN on the browser',
+                    subtitle: 'The extension asks for the PIN again',
+                    onTap: _forget,
+                  ),
+              ],
+            ],
+          ),
           const SettingsSectionHeader('Recent activity'),
           LockedAccessLog(entries: _log, showBrowser: false),
-          const SizedBox(height: 8),
-          const Divider(indent: 20, endIndent: 20),
-          SettingsTile(
-            icon: LucideIcons.trash2,
-            title: 'Remove browser',
-            destructive: true,
-            onTap: _remove,
+          const SizedBox(height: 16),
+          SettingsGroup(
+            children: [
+              SettingsTile(icon: LucideIcons.trash2, title: 'Remove browser', destructive: true, onTap: _remove),
+            ],
           ),
           const SettingsFooter('Activity lists uses while Vauleto was locked, and changes to Use while locked.'),
         ],
