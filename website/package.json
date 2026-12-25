@@ -1,0 +1,23 @@
+{
+  "name": "vauleto-website",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && vite build --ssr src/entry-server.jsx --outDir .ssr && node scripts/prerender.mjs",
+    "preview": "vite preview",
+    "images": "bash scripts/images.sh",
+    "og": "google-chrome-stable --headless=new --disable-gpu --hide-scrollbars --allow-file-access-from-files --window-size=1200,630 --virtual-time-budget=3000 --screenshot=public/og.png \"file://$PWD/scripts/og.html\""
+  },
+  "dependencies": {
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.3.5",
+    "@vitejs/plugin-react": "^6.4.0",
+    "tailwindcss": "^4.3.5",
+    "vite": "^8.4.6"
+  }
+}

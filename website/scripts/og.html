@@ -1,0 +1,47 @@
+<!doctype html>
+<!-- Social preview card. Rendered to public/og.png by `npm run og`. -->
+<html>
+<head>
+<meta charset="utf-8" />
+<style>
+  @font-face { font-family: Outfit; src: url("../public/fonts/outfit.woff2"); font-weight: 100 900; }
+  @font-face { font-family: Fraunces; src: url("../public/fonts/fraunces-italic.woff2"); font-style: italic; font-weight: 100 900; }
+  @font-face { font-family: Plex; src: url("../public/fonts/plex-mono.woff2"); }
+  * { box-sizing: border-box; margin: 0; }
+  body { width: 1200px; height: 630px; overflow: hidden; background: #fcedda; color: #262223; font-family: Outfit; position: relative; }
+  .copy { position: absolute; left: 80px; top: 78px; width: 640px; }
+  .brand { display: flex; align-items: center; gap: 14px; }
+  .brand svg { width: 64px; height: 64px; }
+  .tag { font-family: Plex; font-size: 17px; letter-spacing: .12em; text-transform: uppercase; color: #5c534c; margin-top: 56px; }
+  h1 { font-weight: 400; font-size: 68px; margin-top: 70px !important; line-height: .98; letter-spacing: -.045em; margin-top: 18px; }
+  h1 em { font-family: Fraunces; font-weight: 440; color: #b0371f; letter-spacing: -.03em; }
+  .sub { margin-top: 30px; font-size: 25px; color: #5c534c; }
+  .phone { position: absolute; right: 120px; top: 60px; width: 300px; border-radius: 44px; padding: 10px; background: linear-gradient(145deg,#3a3536,#1c191a 60%); box-shadow: 0 40px 60px -30px rgba(38,34,35,.55); transform: rotate(4deg); }
+  .phone img { display: block; width: 100%; border-radius: 35px; }
+  .card { position: absolute; border-radius: 18px; box-shadow: 0 24px 40px -24px rgba(38,34,35,.45); }
+  .pass { right: 360px; top: 400px; width: 260px; height: 170px; background: #7a2e2a; color: #f4d9b0; padding: 20px; transform: rotate(-14deg); }
+  .pass b { display:block; font-family: Plex; font-weight: 400; font-size: 12px; letter-spacing: .25em; }
+  .pass i { font-family: Fraunces; font-size: 30px; }
+</style>
+</head>
+<body>
+
+  <div class="phone"><img src="../../docs/screenshots/home.png" /></div>
+  <div class="copy">
+    <div class="brand">
+      <svg viewBox="25.5 29 57 57"><path fill="#fcedda" stroke="#fa6e5a" stroke-width="3.2" stroke-linejoin="round" d="M28.93,35.76L62.42,35.76L56.40,46.18L34.95,46.18ZM37.26,50.18L49.29,50.18L60.02,68.76L54.00,79.18ZM67.04,35.76L73.05,46.18L62.33,64.76L56.31,54.34Z"/><path fill="#fcedda" stroke="#fa6e5a" stroke-width="2.4" stroke-linejoin="round" d="M71.65,35.76L79.07,35.76L75.36,42.18Z"/></svg>
+      <svg id="wm" style="width:auto;height:46px" fill="#262223"></svg>
+    </div>
+    
+    <h1>Your IDs and papers, locked in <em>your phone.</em></h1>
+    <p class="sub">No account. No cloud. No tracking.</p>
+  </div>
+  <script type="module">
+    import { WORDMARK_PATH, WORDMARK_VIEWBOX } from '../src/assets/wordmark-path.js'
+    const wm = document.getElementById('wm')
+    wm.setAttribute('viewBox', WORDMARK_VIEWBOX)
+    wm.style.width = `${46 * 2902 / 741}px`
+    wm.innerHTML = `<path d="${WORDMARK_PATH}"/>`
+  </script>
+</body>
+</html>
