@@ -127,50 +127,178 @@ void main() {
     },
   );
 
-  testWidgets('corners follow the finger frame by frame while dragging', (
+  Future<TestGesture> grab(WidgetTester tester, String label) =>
+      tester.startGesture(
+        tester.getTopRight(_surfaceOf(label)) + const Offset(-6, 6),
+      );
+
+  testWidgets('drag start detaches: corners spring to round, neighbours too', (
+    tester,
+  ) async {
+    await _pump(tester, ['Name', 'Number', 'Country', 'Notes']);
+    final gesture = await grab(tester, 'Number');
+    // Past the touch slop: the drag starts, the card detaches. The finger
+    // then holds still: shape follows state, not distance.
+    await gesture.moveBy(const Offset(-30, 0));
+    await tester.pump();
+    final self = <double>[], up = <double>[], down = <double>[];
+    for (var i = 0; i < 40; i++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      self.add(_radius(tester, 'Number').topLeft.x);
+      expect(
+        _radius(tester, 'Number').bottomLeft.x,
+        moreOrLessEquals(self.last, epsilon: 0.01),
+      );
+      up.add(_radius(tester, 'Name').bottomLeft.x);
+      down.add(_radius(tester, 'Country').topLeft.x);
+      // Corners not touching the card keep their place.
+      expect(_radius(tester, 'Name').topLeft.x, joinedBigRadius);
+      expect(_radius(tester, 'Country').bottomLeft.x, joinedSmallRadius);
+    }
+    for (final s in [self, up, down]) {
+      // Animated, not snapped: the first frame is on its way.
+      expect(s.first, greaterThan(joinedSmallRadius));
+      expect(s.first, lessThan(joinedBigRadius - 1));
+      // Rising until the target; the 0.6 damping overshoots a little.
+      final peak = s.indexOf(s.reduce((a, b) => a > b ? a : b));
+      for (var i = 1; i <= peak; i++) {
+        expect(s[i], greaterThanOrEqualTo(s[i - 1]));
+      }
+      expect(s[peak], greaterThan(joinedBigRadius));
+      expect(s[peak], lessThan(joinedBigRadius + 3));
+      expect(s.last, moreOrLessEquals(joinedBigRadius, epsilon: 0.01));
+    }
+    // Unswipe: everything springs back to its place in the group.
+    await gesture.moveBy(const Offset(30, 0));
+    await gesture.up();
+    await tester.pumpAndSettle();
+    _expectCorners(tester, 'Name', _big, _small);
+    _expectCorners(tester, 'Number', _small, _small);
+    _expectCorners(tester, 'Country', _small, _small);
+    _expectCorners(tester, 'Notes', _small, _big);
+  });
+
+  testWidgets('closing: the shape springs back while the card slides home', (
     tester,
   ) async {
     await _pump(tester, ['Name', 'Number', 'Country']);
     final column = tester.getRect(find.byType(JoinedCardColumn));
-
-    final gesture = await tester.startGesture(
+    await tester.dragFrom(
       tester.getTopRight(_surfaceOf('Number')) + const Offset(-6, 6),
+      const Offset(-200, 0),
     );
-    // Past the touch slop, then small steps, one frame each.
-    await gesture.moveBy(const Offset(-20, 0));
+    await tester.pumpAndSettle();
+    _expectCorners(tester, 'Number', _big, _big);
+    final open = tester.getRect(_surfaceOf('Number'));
+    expect(open.left, lessThan(column.left - 50));
+
+    await tester.tapAt(open.center);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 32));
+    // Corners are already well on their way while the card still moves.
+    final left = tester.getRect(_surfaceOf('Number')).left;
+    expect(left, lessThan(column.left - 10));
+    expect(_radius(tester, 'Number').topLeft.x, lessThan(joinedBigRadius - 4));
+    expect(_radius(tester, 'Name').bottomLeft.x, lessThan(joinedBigRadius - 4));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(_surfaceOf('Number')).left, column.left);
+    _expectCorners(tester, 'Number', _small, _small);
+    _expectCorners(tester, 'Name', _big, _small);
+    _expectCorners(tester, 'Country', _small, _big);
+  });
+
+  testWidgets('reversing mid-animation continues from where it is', (
+    tester,
+  ) async {
+    await _pump(tester, ['Name', 'Number', 'Country']);
+    final gesture = await grab(tester, 'Number');
+    await gesture.moveBy(const Offset(-30, 0));
     await tester.pump();
     final seen = <double>[];
-    for (var i = 0; i < 16; i++) {
-      await gesture.moveBy(const Offset(-4, 0));
-      await tester.pump(); // a single frame: no settling
-      final dx = column.left - tester.getRect(_surfaceOf('Number')).left;
-      final want =
-          joinedSmallRadius +
-          (joinedBigRadius - joinedSmallRadius) *
-              (dx.abs() / joinedLiftDistance).clamp(0.0, 1.0);
-      final r = _radius(tester, 'Number');
-      expect(r.topLeft.x, moreOrLessEquals(want, epsilon: 0.01));
-      expect(r.bottomLeft.x, moreOrLessEquals(want, epsilon: 0.01));
-      // The neighbours' touching corners move with it; the far ones stay.
-      expect(
-        _radius(tester, 'Name').bottomLeft.x,
-        moreOrLessEquals(want, epsilon: 0.01),
-      );
-      expect(_radius(tester, 'Name').topLeft.x, joinedBigRadius);
-      expect(
-        _radius(tester, 'Country').topLeft.x,
-        moreOrLessEquals(want, epsilon: 0.01),
-      );
-      seen.add(want);
+    for (var i = 0; i < 4; i++) {
+      await tester.pump(const Duration(milliseconds: 8));
+      seen.add(_radius(tester, 'Number').topLeft.x);
     }
-    final mid = seen.where((r) => r > joinedSmallRadius + 1 && r < 23);
-    expect(mid.length, greaterThanOrEqualTo(3));
-    for (var i = 1; i < seen.length; i++) {
-      expect(seen[i], greaterThanOrEqualTo(seen[i - 1]));
+    final mid = seen.last;
+    expect(mid, inExclusiveRange(joinedSmallRadius + 2, joinedBigRadius - 2));
+    final step = seen.last - seen[seen.length - 2];
+
+    // Let go short of the threshold: the target flips back to the base.
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 8));
+    final next = _radius(tester, 'Number').topLeft.x;
+    // No jump to either end: one frame moves no further than the spring
+    // was already moving.
+    expect((next - mid).abs(), lessThanOrEqualTo(step.abs() + 0.5));
+    expect(next, inExclusiveRange(joinedSmallRadius + 1, joinedBigRadius - 1));
+    await tester.pumpAndSettle();
+    _expectCorners(tester, 'Number', _small, _small);
+  });
+
+  testWidgets('offset follows the finger 1:1 while dragging', (tester) async {
+    await _pump(tester, ['Name', 'Number', 'Country']);
+    final gesture = await grab(tester, 'Number');
+    await gesture.moveBy(const Offset(-24, 0));
+    await tester.pump();
+    final x0 = tester.getRect(_surfaceOf('Number')).left;
+    for (var i = 1; i <= 6; i++) {
+      await gesture.moveBy(const Offset(-7, 0));
+      await tester.pump();
+      expect(
+        tester.getRect(_surfaceOf('Number')).left,
+        moreOrLessEquals(x0 - 7 * i, epsilon: 0.01),
+      );
     }
-    await gesture.moveBy(const Offset(100, 0));
+    for (var i = 5; i >= 0; i--) {
+      await gesture.moveBy(const Offset(7, 0));
+      await tester.pump();
+      expect(
+        tester.getRect(_surfaceOf('Number')).left,
+        moreOrLessEquals(x0 - 7 * i, epsilon: 0.01),
+      );
+    }
     await gesture.up();
     await tester.pumpAndSettle();
+  });
+
+  testWidgets('release: short and slow closes, far opens, a fast fling opens', (
+    tester,
+  ) async {
+    await _pump(tester, ['Name', 'Number', 'Country']);
+    final column = tester.getRect(find.byType(JoinedCardColumn));
+    Offset from() =>
+        tester.getTopRight(_surfaceOf('Number')) + const Offset(-6, 6);
+    double offset() => tester.getRect(_surfaceOf('Number')).left - column.left;
+
+    // Slow (60 px/s) and short of 56 px: back to rest.
+    await tester.timedDragFrom(
+      from(),
+      const Offset(-60, 0),
+      const Duration(seconds: 1),
+    );
+    await tester.pumpAndSettle();
+    expect(offset(), 0);
+    _expectCorners(tester, 'Number', _small, _small);
+
+    // Slow but past 56 px: opens on the action.
+    await tester.timedDragFrom(
+      from(),
+      const Offset(-100, 0),
+      const Duration(seconds: 2),
+    );
+    await tester.pumpAndSettle();
+    expect(offset(), moreOrLessEquals(-joinedActionExtent, epsilon: 0.01));
+    _expectCorners(tester, 'Number', _big, _big);
+    await tester.tapAt(tester.getCenter(_surfaceOf('Number')));
+    await tester.pumpAndSettle();
+    expect(offset(), 0);
+
+    // Short of 56 px but fast: the fling decides, and opens it.
+    await tester.flingFrom(from(), const Offset(-60, 0), 1500);
+    await tester.pumpAndSettle();
+    expect(offset(), moreOrLessEquals(-joinedActionExtent, epsilon: 0.01));
+    _expectCorners(tester, 'Number', _big, _big);
+    _expectCorners(tester, 'Name', _big, _big);
   });
 
   testWidgets('start and end actions have the same geometry', (tester) async {
