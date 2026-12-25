@@ -37,6 +37,11 @@ class MainActivity : FlutterFragmentActivity() {
         Thread { KeyboardCredentialStore.purgeRemovedFeatureData(applicationContext) }.start()
     }
 
+    override fun onDestroy() {
+        LinkNetwork.release()
+        super.onDestroy()
+    }
+
     override fun onResume() {
         super.onResume()
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -117,6 +122,7 @@ class MainActivity : FlutterFragmentActivity() {
         KeyGuard.register(flutterEngine.dartExecutor.binaryMessenger, this)
         DisplayControl.register(flutterEngine.dartExecutor.binaryMessenger, this)
         BackupFolder.register(flutterEngine.dartExecutor.binaryMessenger, this)
+        LinkNetwork.register(flutterEngine.dartExecutor.binaryMessenger, this)
         publishAppShortcuts()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

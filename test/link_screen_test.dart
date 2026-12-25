@@ -33,7 +33,7 @@ void main() {
     expect(find.textContaining('choose "Pair with phone"'), findsOneWidget);
     expect(find.textContaining('scan the code. That\'s it'), findsOneWidget);
     expect(find.textContaining('address'), findsNothing); // nothing to type
-    expect(find.textContaining('you approve each connection'), findsOneWidget);
+    expect(find.textContaining('Only browsers you paired can connect, and you see when one does'), findsOneWidget);
     expect(find.text('Pair a browser'), findsOneWidget);
     expect(_button(tester, 'Pair a browser').onPressed, isNull);
     final sw = tester.widget<SwitchListTile>(find.byType(SwitchListTile));
@@ -69,5 +69,20 @@ void main() {
     await tester.tap(find.text('How to use'));
     await tester.pumpAndSettle();
     expect(find.text('Turn on Browser link.'), findsOneWidget);
+  });
+
+  testWidgets('"Ask before connecting" per browser: off by default, stored when switched on', (tester) async {
+    await _open(tester, {'vauleto_link_enabled_v1': '1', ..._paired});
+    final tile = find.widgetWithText(SwitchListTile, 'Ask before connecting');
+    expect(tile, findsOneWidget);
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(find.text('Connects by itself; you see a notice'), findsOneWidget);
+    await tester.tap(tile);
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 300)));
+    await tester.pump();
+    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    expect(find.text('You tap Allow each time'), findsOneWidget);
+    final stored = await tester.runAsync(() => const FlutterSecureStorage().read(key: 'vauleto_link_pairings_v1'));
+    expect(stored, contains('"ask":true'));
   });
 }

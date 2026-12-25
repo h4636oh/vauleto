@@ -4,6 +4,7 @@
 //
 // Line protocol on stdio with the Dart test:
 //   node -> dart  "PAIR <qr text>"   register this pairing on the phone
+//   node -> dart  "ASK <extPub>"     turn on "Ask before connecting" for that pairing
 //   node -> dart  "PAIRS_DONE"       dart answers "GO" once all are stored
 //   node -> dart  "WAITPUSH"         dart calls pushValue('OTP','424242'), answers "PUSHED"
 //   node -> dart  "WAITPUSHFILE"     dart calls pushFile(photo), answers "PUSHED"
@@ -14,7 +15,7 @@ import { connect as tcpConnect } from 'node:net';
 import { createInterface } from 'node:readline';
 import {
   LinkError, addressToUrl, b64uDecode, b64uEncode, buildTranscript, confirmExt, connect, createPairing,
-  deriveSessionKeys, discover, findPhone, generateX25519, pairingQrText, probe, probeTag, randomBytes, x25519,
+  deriveSessionKeys, discover, findPhone, generateX25519, pairingQrText, probe, probeOnce, probeTag, randomBytes, x25519,
 } from '../src/protocol.js';
 
 const port = Number(process.argv[2]);
@@ -88,6 +89,7 @@ async function main() {
   step = 'pairing';
   const good = await createPairing('E2E Browser');
   const denied = await createPairing('Denied Browser');
+  const asking = await createPairing('Asking Browser');
   const unknown = await createPairing('Never Paired');
 
   step = 'silent before pairing';
@@ -96,6 +98,9 @@ async function main() {
 
   console.log(`PAIR ${pairingQrText(good)}`);
   console.log(`PAIR ${pairingQrText(denied)}`);
+  console.log(`PAIR ${pairingQrText(asking)}`);
+  console.log(`ASK ${denied.extPub}`);
+  console.log(`ASK ${asking.extPub}`);
   console.log('PAIRS_DONE');
   assert((await nextLine()) === 'GO', 'phone stored the pairings');
 
@@ -119,6 +124,9 @@ async function main() {
   await new Promise((r) => decoy.listen(0, '127.0.0.1', r));
   const decoyAddr = `127.0.0.1:${decoy.address().port}`;
   assert(!(await probe(decoyAddr, good)), 'a server without the pairing secret cannot pass the probe');
+  const detail = await probeOnce(phone, good);
+  assert(detail.hit && detail.ip === phone, `probe reply vouches for the phone's address (${detail.ip})`);
+  assert(!(await probeOnce(phone, unknown)).hit, 'an unpaired browser gets no reply');
   const candidates = [
     '127.0.0.2:' + port, // nothing listening (refused)
     '127.0.0.1:1', // refused
@@ -141,6 +149,7 @@ async function main() {
   const { url } = addressToUrl(found);
 
   step = 'connect';
+  const tConnect = Date.now();
   const statuses = [];
   const pushes = [];
   let closedWith = null;
@@ -152,7 +161,8 @@ async function main() {
     onPushFile: (f) => pushedFiles.push(f),
     onClose: (e) => (closedWith = e),
   });
-  assert(statuses.includes('awaiting_approval'), 'waited for approval on the phone');
+  assert(!statuses.includes('awaiting_approval') && !statuses.includes('waiting'),
+    `auto-pair: freshly paired browser connected (handshake ${Date.now() - tConnect} ms) with no Allow tap (statuses: ${statuses.join(',')})`);
   assert(session.phoneName === 'Vauleto Test Phone', 'ready message names the phone');
 
   step = 'list';
@@ -249,13 +259,35 @@ async function main() {
     assert(closed, 'phone closes the connection on a tampered frame');
   }
 
+  step = 'reconnect';
+  {
+    const t0 = Date.now();
+    let lane = null;
+    const again = await findPhone({ pairing: good, known: [phone], mdns: false, subnets: false, onFound: (i) => (lane = i.lane) });
+    const st = [];
+    const s3 = await connect({ url: addressToUrl(again).url, pairing: good, onStatus: (x) => st.push(x) });
+    const ms = Date.now() - t0;
+    assert(again === phone && lane === 'known' && !st.includes('awaiting_approval') && ms < 1000,
+      `reconnect via the remembered address: found and connected in ${ms} ms, no prompt`);
+    s3.close();
+  }
+
+  step = 'ask before connecting';
+  {
+    const st = [];
+    const s4 = await connect({ url, pairing: asking, onStatus: (x) => st.push(x) });
+    assert(st.includes('awaiting_approval'), '"Ask before connecting" on: the phone asked (Allow) before ready');
+    assert((await s4.list()).length === 3, 'allowed browser can list');
+    s4.close();
+  }
+
   step = 'negative handshakes';
   await expectError(connect({ url, pairing: unknown }), 'unreachable', 'unpaired browser cannot even open a socket');
   await expectError(mismatchedHello(good, denied), 'unknown_browser', 'tag of one browser with the key of another rejected');
   await expectError(connect({ url, pairing: { ...good, secret: b64uEncode(randomBytes(32)) }, tag: await probeTag(good) }),
     'phone_auth_failed',
     'wrong pairing secret rejected by the extension');
-  await expectError(connect({ url, pairing: denied }), 'denied', 'user denial reported');
+  await expectError(connect({ url, pairing: denied }), 'denied', '"Ask before connecting" + Deny: denial reported');
   await expectError(maliciousConfirm(good), 'bad_confirm', 'confirm made with a wrong secret rejected by the phone');
   await expectError(connect({ url: addressToUrl('127.0.0.1:1').url, pairing: good }), 'unreachable', 'unreachable address');
 

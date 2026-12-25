@@ -16,7 +16,9 @@ import '../providers/vault_provider.dart';
 /// Settings › Browser link: switch the phone↔browser link on or off, pair
 /// and remove browsers. The extension finds the phone by itself; the address
 /// is only shown under "Having trouble?". Pairing is only offered while the
-/// link is on.
+/// link is on. Scanning a browser's code pairs it at once (the scan is the
+/// approval); paired browsers then connect by themselves, each with an
+/// optional "Ask before connecting".
 class LinkScreen extends ConsumerStatefulWidget {
   const LinkScreen({super.key});
 
@@ -108,7 +110,10 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
           children: [
             const ListTile(
               title: Text('Pair a browser'),
-              subtitle: Text('On your computer, open the Vauleto Link extension, choose "Pair with phone", and scan the code it shows.'),
+              subtitle: Text(
+                'On your computer, open the Vauleto Link extension, choose "Pair with phone", and scan the code it '
+                'shows. Only scan a code from your own browser: once paired, it connects by itself.',
+              ),
             ),
             ListTile(
               leading: const Icon(LucideIcons.camera),
@@ -141,25 +146,19 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
         _snack('No Vauleto pairing code found. Hold the phone steady and fill the frame with the code.');
         return;
       case PairingScanFound(:final code):
-        final ok = await showDialog<bool>(
-          context: context,
-          builder: (ctx) => AlertDialog(
-            title: Text('Pair with ${code.name}?'),
-            content: const Text(
-              'Only pair a browser you just set up yourself. You will still be asked to allow each connection.',
-            ),
-            actions: [
-              TextButton(onPressed: () => Navigator.pop(ctx, false), child: const Text('Cancel')),
-              FilledButton(onPressed: () => Navigator.pop(ctx, true), child: const Text('Pair')),
-            ],
-          ),
-        );
-        if (ok != true) return;
+        // Scanning the code is the approval: no extra dialog, and the
+        // browser's first connection goes through without an Allow tap.
         await _server.store.add(PairedBrowser.fromCode(code));
         _server.pairingsChanged();
         await _loadPaired();
-        _snack('Paired with ${code.name}. It will find this phone in a moment.');
+        _snack('Paired with ${code.name}. It connects in a moment.');
     }
+  }
+
+  Future<void> _setAsk(PairedBrowser b, bool ask) async {
+    await _server.store.setAsk(b.id, ask);
+    _server.pairingsChanged();
+    await _loadPaired();
   }
 
   Future<void> _remove(PairedBrowser b) async {
@@ -209,8 +208,8 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
           const SizedBox(width: 12),
           Expanded(
             child: Text(
-              'Stays on your Wi-Fi and is encrypted. Works only while Vauleto is unlocked, '
-              'and you approve each connection.',
+              'Stays on your Wi-Fi and is encrypted. Works only while Vauleto is unlocked and Browser link is on. '
+              'Only browsers you paired can connect, and you see when one does.',
               style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
             ),
           ),
@@ -351,7 +350,7 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
 
   List<Widget> _pairedSection(ColorScheme cs) => [
         const _Header('Paired browsers'),
-        for (final b in _paired)
+        for (final b in _paired) ...[
           ListTile(
             leading: const Icon(LucideIcons.laptop),
             title: Text(b.name),
@@ -362,12 +361,21 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
               onPressed: () => _remove(b),
             ),
           ),
+          SwitchListTile(
+            contentPadding: const EdgeInsets.only(left: 72, right: 16),
+            dense: true,
+            title: const Text('Ask before connecting'),
+            subtitle: Text(b.ask ? 'You tap Allow each time' : 'Connects by itself; you see a notice'),
+            value: b.ask,
+            onChanged: (v) => _setAsk(b, v),
+          ),
+        ],
       ];
 
   static const _howItWorks = [
     'Turn on Browser link.',
     'On your computer, open the Vauleto Link extension (Chrome or Firefox) and choose "Pair with phone".',
-    'Tap "Pair a browser" and scan the code. That\'s it: the extension finds this phone by itself.',
+    'Tap "Pair a browser" and scan the code. That\'s it: the extension finds this phone and connects by itself.',
   ];
 
   static String _pairedSubtitle(PairedBrowser b) {

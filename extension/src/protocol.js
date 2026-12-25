@@ -222,9 +222,16 @@ export function addressToUrl(input) {
 }
 
 // ------------------------------------------------------------ discovery ----
-// Browsers cannot use mDNS or see their own LAN address, so the extension
-// looks for the phone by probing likely addresses (PROTOCOL.md section 2).
-// The phone answers only a probe that carries this pairing's tag.
+// Browsers cannot see their own LAN address or send UDP, so the extension
+// finds the phone by racing several ways at once (PROTOCOL.md section 2):
+//   1. the phone's last addresses (instant reconnect);
+//   2. its mDNS name, `<label>-<random>.local`, resolved by the OS;
+//   3. live-subnet detection: the .1 gateway of each likely subnet refuses
+//      the probe within milliseconds when that subnet is ours (an absent
+//      subnet times out), then only that /24 is swept, all at once;
+//   4. the old rounds over common subnets, as a slow fallback.
+// The phone answers only a probe that carries this pairing's tag, and only
+// a reply with the right proof counts.
 
 const PROBE_TAG_LEN = 16;
 const PROBE_NONCE_LEN = 16;
@@ -239,7 +246,30 @@ const EVERY_ROUND_SUBNETS = 2;
 /** Candidates from the rotating part per round (about 8 s at 64 x 450 ms). */
 const ROTATING_PER_ROUND = 1100;
 
+/** Timings of the fast search (ms). Exported for tests and documentation. */
+export const FAST = {
+  knownTimeoutMs: 2500,
+  mdnsTimeoutMs: 3000,
+  mdnsEveryMs: 1000,
+  gatewayTimeoutMs: 1500,
+  /** A gateway probe that FAILS (not times out) quicker than this marks a live subnet. */
+  liveMs: 1200,
+  /** Wait this long after the first live gateway for faster ones before sweeping. */
+  liveGraceMs: 60,
+  maxLiveSubnets: 4,
+  /** Sweep only subnets that failed within max(3 x fastest, fastest + 50 ms); the rest go to the fallback rounds. */
+  liveSpreadMs: 50,
+  /** More fast failures than this means the signal says nothing (e.g. a firewall rejects all). */
+  maxFastFailures: 12,
+  sweepTimeoutMs: 1000,
+  fallbackAfterMs: 2500,
+  /** In-flight probes per kind (the known/mDNS ones are few and never wait). Chrome allows 256 sockets. */
+  gatewayConcurrency: 96,
+  concurrency: 112,
+};
+
 const tagCache = new Map();
+const labelCache = new Map();
 
 /** b64u(HMAC-SHA256(S, "vauleto-link probe v1")[0..16]): opens the phone's door. */
 export async function probeTag(pairing) {
@@ -257,44 +287,101 @@ export async function probeProof(secret, nonce) {
   return hmacSha256(secret, concat(te.encode('vauleto-link probe reply v1'), nonce));
 }
 
+/** HMAC-SHA256(S, "vauleto-link probe addr v1" || nonce || h): vouches for the address the phone reports. */
+export async function probeAddressProof(secret, nonce, hostPort) {
+  return hmacSha256(secret, concat(te.encode('vauleto-link probe addr v1'), nonce, te.encode(hostPort)));
+}
+
+/** hex(HMAC-SHA256(S, "vauleto-link mdns v1")[0..8]): the phone's mDNS label for this pairing. */
+export async function mdnsLabel(pairing) {
+  let label = labelCache.get(pairing.secret);
+  if (!label) {
+    const mac = await hmacSha256(b64uDecode(pairing.secret, KEY_LEN), te.encode('vauleto-link mdns v1'));
+    label = [...mac.subarray(0, 8)].map((b) => b.toString(16).padStart(2, '0')).join('');
+    labelCache.set(pairing.secret, label);
+  }
+  return label;
+}
+
+/**
+ * `<label>-<6 random [a-z0-9]>.local`. A fresh suffix per lookup defeats
+ * negative caches (Firefox keeps failed lookups for 60 s, and so may the OS)
+ * while the phone answers any suffix of its label.
+ */
+export function mdnsHostname(label) {
+  const abc = 'abcdefghijklmnopqrstuvwxyz0123456789';
+  const r = randomBytes(6);
+  return `${label}-${[...r].map((b) => abc[b % 36]).join('')}.local`;
+}
+
 function splitAddress(address) {
   const m = /^(\[[0-9a-fA-F:.]+\]|[A-Za-z0-9.-]+):(\d{1,5})$/.exec(String(address));
   return m ? { host: m[1], port: Number(m[2]) } : null;
+}
+
+const IPV4_PORT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/;
+
+/** A private (or loopback) IPv4 "a.b.c.d:port", or null. */
+function privateIpv4(hostPort) {
+  const m = IPV4_PORT.exec(String(hostPort || ''));
+  if (!m) return null;
+  const [a, b, c, d, port] = m.slice(1).map(Number);
+  if ([a, b, c, d].some((x) => x > 255) || port < 1 || port > 65535) return null;
+  const priv = a === 10 || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || a === 127;
+  return priv ? hostPort : null;
+}
+
+/**
+ * One probe: {hit, ip?, ms, timedOut}. hit only for a valid proof; ip is
+ * the "a.b.c.d:port" the phone reported, only if its own proof checks out.
+ * @param {string} address "host:port"
+ * @param {object} pairing
+ * @param {{timeoutMs?:number, signal?:AbortSignal, tag?:string, fetchImpl?:Function}} [o]
+ */
+export async function probeOnce(address, pairing, o = {}) {
+  const t0 = Date.now();
+  const miss = (timedOut = false) => ({ hit: false, ms: Date.now() - t0, timedOut });
+  if (o.signal?.aborted || !splitAddress(address)) return miss();
+  const tag = o.tag || await probeTag(pairing);
+  const nonce = randomBytes(PROBE_NONCE_LEN);
+  const ctl = new AbortController();
+  const onAbort = () => ctl.abort();
+  o.signal?.addEventListener('abort', onAbort);
+  let timedOut = false;
+  const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, o.timeoutMs || 450);
+  try {
+    const res = await (o.fetchImpl || globalThis.fetch)(`http://${address}/v1/probe?k=${tag}&n=${b64uEncode(nonce)}`, {
+      signal: ctl.signal, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
+    });
+    if (res.status !== 200) return miss();
+    const text = await res.text();
+    if (text.length > 1024) return miss();
+    const body = JSON.parse(text);
+    if (!body || body.v !== PROTOCOL_VERSION) return miss();
+    const secret = b64uDecode(pairing.secret, KEY_LEN);
+    if (!ctEqual(b64uDecode(body.p, 32), await probeProof(secret, nonce))) return miss();
+    let ip;
+    if (typeof body.h === 'string' && typeof body.hp === 'string' && privateIpv4(body.h)) {
+      try {
+        if (ctEqual(b64uDecode(body.hp, 32), await probeAddressProof(secret, nonce, body.h))) ip = body.h;
+      } catch { /* no usable address */ }
+    }
+    return { hit: true, ip, ms: Date.now() - t0, timedOut: false };
+  } catch {
+    return miss(timedOut);
+  } finally {
+    clearTimeout(timer);
+    o.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 /**
  * Asks "host:port" whether it is the phone holding this pairing. Resolves
  * true only for a valid proof; false for silence, errors, timeouts and any
  * other server.
- * @param {string} address "host:port"
- * @param {object} pairing
- * @param {{timeoutMs?:number, signal?:AbortSignal, tag?:string, fetchImpl?:Function}} [o]
  */
 export async function probe(address, pairing, o = {}) {
-  if (o.signal?.aborted || !splitAddress(address)) return false;
-  const tag = o.tag || await probeTag(pairing);
-  const nonce = randomBytes(PROBE_NONCE_LEN);
-  const ctl = new AbortController();
-  const onAbort = () => ctl.abort();
-  o.signal?.addEventListener('abort', onAbort);
-  const timer = setTimeout(() => ctl.abort(), o.timeoutMs || 450);
-  try {
-    const res = await (o.fetchImpl || globalThis.fetch)(`http://${address}/v1/probe?k=${tag}&n=${b64uEncode(nonce)}`, {
-      signal: ctl.signal, cache: 'no-store', credentials: 'omit', redirect: 'error', referrerPolicy: 'no-referrer',
-    });
-    if (res.status !== 200) return false;
-    const text = await res.text();
-    if (text.length > 512) return false;
-    const body = JSON.parse(text);
-    if (!body || body.v !== PROTOCOL_VERSION) return false;
-    const want = await probeProof(b64uDecode(pairing.secret, KEY_LEN), nonce);
-    return ctEqual(b64uDecode(body.p, 32), want);
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
-    o.signal?.removeEventListener('abort', onAbort);
-  }
+  return (await probeOnce(address, pairing, o)).hit;
 }
 
 /** Host numbers in the order we try them: .1 (hotspot phones are the gateway), then 2..254. */
@@ -305,14 +392,16 @@ function hostOrder() {
 }
 
 /**
- * The candidates of one discovery round, best first, as {address, timeoutMs}:
+ * The candidates of one fallback round, best first, as {address, timeoutMs}:
  * known addresses (all ports, longer timeout) → the whole /24 of each known
- * address → the most common home subnets → a rotating slice of the other
- * common subnets and the 192.168.x.1 hotspot gateways.
+ * address and of [extraPrefixes] (live subnets) → the most common home
+ * subnets → a rotating slice of the other common subnets and the
+ * 192.168.x.1 hotspot gateways.
  * @param {string[]} known "host:port", most recent first
  * @param {number} round 0, 1, 2… (selects the rotating slice)
+ * @param {string[]} [extraPrefixes] "a.b.c" subnets to sweep early
  */
-export function discoveryRound(known = [], round = 0) {
+export function discoveryRound(known = [], round = 0, extraPrefixes = []) {
   const out = [];
   const seen = new Set();
   const add = (host, port, timeoutMs) => {
@@ -329,6 +418,7 @@ export function discoveryRound(known = [], round = 0) {
     const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}$/.exec(host);
     if (m && !prefixes.has(m[1])) prefixes.set(m[1], port);
   }
+  for (const p of extraPrefixes) if (!prefixes.has(p)) prefixes.set(p, DEFAULT_PORT);
   for (const s of COMMON_SUBNETS.slice(0, EVERY_ROUND_SUBNETS)) if (!prefixes.has(s)) prefixes.set(s, DEFAULT_PORT);
   for (const [prefix, port] of prefixes) for (const n of hostOrder()) add(`${prefix}.${n}`, port, 450);
 
@@ -345,6 +435,87 @@ export function discoveryRound(known = [], round = 0) {
   }
   return out;
 }
+
+/**
+ * Gateways whose reaction tells which subnet this computer is on, as
+ * {prefix, address}: .1 of the known /24s and of the common subnets, .254 of
+ * the common subnets, and .1 of every 192.168.x (hotspots and odd routers).
+ * The phone itself answers here when it IS the gateway (hotspot).
+ */
+export function gatewayCandidates(known = []) {
+  const out = [];
+  const seen = new Set();
+  const add = (prefix, n, port = DEFAULT_PORT) => {
+    const address = `${prefix}.${n}:${port}`;
+    if (seen.has(address)) return;
+    seen.add(address);
+    out.push({ prefix, address, port });
+  };
+  for (const a of known) {
+    const m = /^(\d{1,3}\.\d{1,3}\.\d{1,3})\.\d{1,3}:(\d{1,5})$/.exec(a);
+    if (m) add(m[1], 1, Number(m[2]));
+  }
+  for (const s of COMMON_SUBNETS) add(s, 1);
+  for (const s of COMMON_SUBNETS) add(s, 254);
+  for (let z = 0; z <= 255; z++) add(`192.168.${z}`, 1);
+  for (const s of ['10.0.2', '10.10.10', '10.1.10', '10.0.10', '172.16.0', '172.16.1', '10.42.0', '10.49.0']) add(s, 1);
+  return out;
+}
+
+/**
+ * Runs probes with an in-flight limit per group ({group: limit}); within the
+ * queue, lower priority numbers go first. A group without a limit never waits.
+ */
+class ProbePool {
+  constructor(limits, signal) {
+    this.limits = limits;
+    this.signal = signal;
+    this.active = {};
+    this.queue = []; // {prio, seq, group, task, resolve}
+    this.seq = 0;
+    this.total = 0;
+    this.maxTotal = 0;
+  }
+  run(group, prio, task) {
+    return new Promise((resolve) => {
+      this.queue.push({ prio, seq: this.seq++, group, task, resolve });
+      this.queue.sort((a, b) => a.prio - b.prio || a.seq - b.seq);
+      this._pump();
+    });
+  }
+  _pump() {
+    for (let i = 0; i < this.queue.length;) {
+      const job = this.queue[i];
+      if (this.signal.aborted) {
+        this.queue.splice(i, 1);
+        job.resolve(null);
+        continue;
+      }
+      const limit = this.limits[job.group] ?? Infinity;
+      if ((this.active[job.group] || 0) >= limit) { i++; continue; }
+      this.queue.splice(i, 1);
+      this.active[job.group] = (this.active[job.group] || 0) + 1;
+      this.total++;
+      this.maxTotal = Math.max(this.maxTotal, this.total);
+      Promise.resolve().then(job.task).then(job.resolve, () => job.resolve(null)).finally(() => {
+        this.active[job.group]--;
+        this.total--;
+        this._pump();
+      });
+    }
+  }
+  /** Drops queued jobs (aborted search). */
+  clear() {
+    for (const job of this.queue.splice(0)) job.resolve(null);
+  }
+}
+
+const delay = (ms, signal) => new Promise((resolve) => {
+  if (signal?.aborted) return resolve();
+  const done = () => { clearTimeout(t); signal?.removeEventListener('abort', done); resolve(); };
+  const t = setTimeout(done, ms);
+  signal?.addEventListener('abort', done);
+});
 
 /**
  * Probes [candidates] in order, at most [concurrency] at a time. Resolves the
@@ -382,30 +553,144 @@ export async function discover(o) {
 }
 
 /**
- * Looks for the phone round after round until found (resolves "host:port")
- * or [signal] aborts (resolves null).
- * @param {{pairing:object, known?:string[], candidates?:string[], signal?:AbortSignal, pauseMs?:number,
- *   concurrency?:number, onRound?:(n:number)=>void, fetchImpl?:Function}} o
- *   candidates replaces the computed list (tests).
+ * Looks for the phone until found or [signal] aborts (then null). Races the
+ * known addresses, the mDNS name and the live-subnet sweep, with the old
+ * rounds as a fallback. Resolves "host:port" to connect to: for an mDNS hit
+ * the IPv4 address the phone vouched for (else the name).
+ * @param {object} o
+ * @param {object} o.pairing
+ * @param {string[]} [o.known] "host:port", most recent first
+ * @param {AbortSignal} [o.signal]
+ * @param {(string|{address:string,timeoutMs?:number})[]} [o.candidates] replaces the fallback rounds (tests);
+ *   also turns mdns/subnets off unless they are set explicitly
+ * @param {boolean} [o.mdns] look up the mDNS name (default on)
+ * @param {boolean} [o.subnets] gateway timing + live-subnet sweep (default on)
+ * @param {{prefix:string,address:string}[]} [o.gateways] replaces gatewayCandidates() (tests)
+ * @param {(info:{lane:string,address:string,ip?:string,ms:number})=>void} [o.onFound]
+ * @param {(prefix:string, ms:number)=>void} [o.onLiveSubnet]
+ * @param {(n:number)=>void} [o.onRound] fallback round n started
+ * @param {number} [o.pauseMs] between fallback rounds
+ * @param {Partial<typeof FAST>} [o.timing]
+ * @param {Function} [o.fetchImpl]
  */
 export async function findPhone(o) {
-  for (let round = 0; !o.signal?.aborted; round++) {
-    o.onRound?.(round);
-    const candidates = o.candidates || discoveryRound(o.known || [], round);
-    const found = await discover({ ...o, candidates });
-    if (found) return found;
-    if (o.signal?.aborted) break;
-    await new Promise((resolve) => {
-      const done = () => {
-        clearTimeout(t);
-        o.signal?.removeEventListener('abort', done);
-        resolve();
-      };
-      const t = setTimeout(done, o.pauseMs ?? 1500);
-      o.signal?.addEventListener('abort', done);
-    });
-  }
-  return null;
+  const T = { ...FAST, ...(o.timing || {}) };
+  const testList = Array.isArray(o.candidates);
+  const useMdns = o.mdns ?? !testList;
+  const useSubnets = o.subnets ?? !testList;
+  const known = (o.known || []).filter((a) => splitAddress(a));
+  const t0 = Date.now();
+  const ctl = new AbortController();
+  const onOuterAbort = () => ctl.abort();
+  if (o.signal?.aborted) return null;
+  o.signal?.addEventListener('abort', onOuterAbort);
+  const signal = ctl.signal;
+  const pool = new ProbePool({ gateway: T.gatewayConcurrency, bulk: o.concurrency || T.concurrency }, signal);
+  const tag = await probeTag(o.pairing);
+  const label = await mdnsLabel(o.pairing);
+  let result = null;
+  let resolveDone;
+  const done = new Promise((r) => (resolveDone = r));
+  const finish = (lane, address, ip) => {
+    if (result) return;
+    const target = splitAddress(address)?.host.endsWith('.local') && ip ? ip : address;
+    result = target;
+    o.onFound?.({ lane, address, ip, ms: Date.now() - t0 });
+    ctl.abort();
+    resolveDone();
+  };
+  signal.addEventListener('abort', () => { pool.clear(); resolveDone(); });
+
+  const GROUP = { known: 'fast', mdns: 'fast', gateway: 'gateway', subnet: 'bulk', fallback: 'bulk' };
+  const tryAddress = async (lane, prio, address, timeoutMs) => {
+    const r = await pool.run(GROUP[lane], prio, () => probeOnce(address, o.pairing, { tag, signal, timeoutMs, fetchImpl: o.fetchImpl }));
+    if (r?.hit) finish(lane, address, r.ip);
+    return r;
+  };
+
+  // 1. Known addresses: their own port first, then the others.
+  const knownLane = async () => {
+    const jobs = known.map((a) => tryAddress('known', 0, a, T.knownTimeoutMs));
+    for (const a of known) {
+      const { host } = splitAddress(a);
+      for (const p of PORTS) if (!known.includes(`${host}:${p}`)) jobs.push(tryAddress('known', 1, `${host}:${p}`, 1500));
+    }
+    await Promise.all(jobs);
+  };
+
+  // 2. mDNS: a fresh name every mdnsEveryMs, all ports at once (one lookup).
+  const mdnsLane = async () => {
+    while (!signal.aborted) {
+      const host = mdnsHostname(label);
+      for (const p of PORTS) tryAddress('mdns', 0, `${host}:${p}`, T.mdnsTimeoutMs);
+      await delay(T.mdnsEveryMs, signal);
+    }
+  };
+
+  // 3. Live-subnet detection by timing, then a sweep of those /24s.
+  const live = [];
+  const maybe = []; // looked live but slower than the rest: fallback rounds only
+  const subnetLane = async () => {
+    const gws = o.gateways || gatewayCandidates(known);
+    const fast = [];
+    let sweeping = 0;
+    let graceTimer = null;
+    const sweep = (prefix, port, gatewayAddress) => {
+      if (live.includes(prefix)) return;
+      live.push(prefix);
+      o.onLiveSubnet?.(prefix, Date.now() - t0);
+      // Interleaved by host number, so several live subnets advance together.
+      for (const n of hostOrder()) {
+        const address = `${prefix}.${n}:${port}`;
+        if (address !== gatewayAddress) tryAddress('subnet', 2 + n / 1000, address, T.sweepTimeoutMs);
+      }
+    };
+    const pickLive = () => {
+      graceTimer = null;
+      if (fast.length > T.maxFastFailures) return; // everything fails fast: no signal
+      fast.sort((a, b) => a.ms - b.ms);
+      const cutoff = Math.max(3 * fast[0].ms, fast[0].ms + T.liveSpreadMs);
+      for (const f of fast) {
+        if (live.includes(f.prefix) || maybe.includes(f.prefix)) continue;
+        if (sweeping >= T.maxLiveSubnets || f.ms > cutoff) {
+          maybe.push(f.prefix);
+          continue;
+        }
+        sweeping++;
+        sweep(f.prefix, f.port, f.address);
+      }
+    };
+    await Promise.all(gws.map(async (g) => {
+      const r = await tryAddress('gateway', 1, g.address, T.gatewayTimeoutMs);
+      if (!r || r.hit || r.timedOut || signal.aborted || r.ms > T.liveMs) return;
+      fast.push({ ...g, ms: r.ms });
+      if (!graceTimer) graceTimer = setTimeout(pickLive, T.liveGraceMs);
+    }));
+    if (graceTimer) { clearTimeout(graceTimer); pickLive(); }
+  };
+
+  // 4. The old rounds, later and at the lowest priority.
+  const fallbackLane = async () => {
+    if (!testList) await delay(T.fallbackAfterMs, signal);
+    for (let round = 0; !signal.aborted; round++) {
+      o.onRound?.(round);
+      const list = testList ? o.candidates.map((c) => (typeof c === 'string' ? { address: c } : c))
+        : discoveryRound(known, round, [...live, ...maybe]);
+      await Promise.all(list.map((c) => tryAddress('fallback', 3, c.address, c.timeoutMs || 450)));
+      if (signal.aborted) break;
+      await delay(o.pauseMs ?? 1500, signal);
+    }
+  };
+
+  const lanes = [knownLane()];
+  if (useMdns) lanes.push(mdnsLane());
+  if (useSubnets) lanes.push(subnetLane());
+  lanes.push(fallbackLane());
+  for (const l of lanes) l.catch(() => {});
+  await done;
+  o.signal?.removeEventListener('abort', onOuterAbort);
+  findPhone.lastPoolMax = pool.maxTotal;
+  return result;
 }
 
 // ------------------------------------------------------------- session ----
@@ -461,13 +746,13 @@ function parseText(item) {
 }
 
 /**
- * Connects to the phone and runs the handshake. Resolves once the user has
- * approved the connection on the phone.
+ * Connects to the phone and runs the handshake. Resolves once the phone is
+ * ready (at once for a paired browser; after Allow when the phone asks).
  * @param {object} o
  * @param {string} o.url ws URL from addressToUrl (the discovery tag is added here)
  * @param {object} o.pairing record from createPairing
  * @param {string} [o.tag] discovery tag; defaults to the pairing's (tests override it)
- * @param {(s:string)=>void} [o.onStatus] 'connecting' | 'awaiting_approval'
+ * @param {(s:string, why?:string)=>void} [o.onStatus] 'connecting' | 'awaiting_approval' | 'waiting' (with the phone's reason)
  * @param {(m:{label:string,value:string})=>void} [o.onPush]
  * @param {(f:{name:string,kind:string,mime:string,bytes:Uint8Array})=>void} [o.onPushFile]
  * @param {(p:{name:string,size:number,received:number})=>void} [o.onPushProgress]
@@ -535,9 +820,14 @@ export async function connect(o) {
       if (msg.type === 'error') throw new LinkError(String(msg.code || 'error'));
       return msg;
     };
+    // Paired browsers normally get `ready` at once. `pending` means the phone
+    // waits for something first: `why` "approval" (Allow / Deny, the browser
+    // has "Ask before connecting" on; older phones omit `why`) or a reason a
+    // later phone adds (reported as-is, so new reasons need no new version).
     let msg = await readEncrypted(10000);
     if (msg.type === 'pending') {
-      status('awaiting_approval');
+      const why = typeof msg.why === 'string' ? msg.why : 'approval';
+      status(why === 'approval' ? 'awaiting_approval' : 'waiting', why);
       msg = await readEncrypted(o.approvalTimeoutMs || 90000);
     }
     if (msg.type !== 'ready') throw new LinkError('protocol', 'unexpected message');

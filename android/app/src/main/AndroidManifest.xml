@@ -73,6 +73,8 @@
 
     <!-- Browser link: a local-network socket. Android needs this for any socket. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Browser link: receive the paired computer's mDNS questions (lib/link/link_mdns.dart). Normal permission, granted at install. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.USE_BIOMETRIC" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.USE_FINGERPRINT" />

@@ -14,12 +14,18 @@ class PairedBrowser {
   final int created;
   final int? lastUsed;
 
+  /// "Ask before connecting": show Allow / Deny for each connection. Off by
+  /// default: scanning the browser's code is the approval, and later
+  /// connections only show a "connected" notice with Disconnect.
+  final bool ask;
+
   const PairedBrowser({
     required this.id,
     required this.secret,
     required this.name,
     required this.created,
     this.lastUsed,
+    this.ask = false,
   });
 
   factory PairedBrowser.fromCode(LinkPairingCode code) => PairedBrowser(
@@ -29,12 +35,13 @@ class PairedBrowser {
         created: DateTime.now().millisecondsSinceEpoch,
       );
 
-  PairedBrowser copyWith({int? lastUsed}) => PairedBrowser(
+  PairedBrowser copyWith({int? lastUsed, bool? ask}) => PairedBrowser(
         id: id,
         secret: secret,
         name: name,
         created: created,
         lastUsed: lastUsed ?? this.lastUsed,
+        ask: ask ?? this.ask,
       );
 
   Map<String, Object?> toJson() => {
@@ -43,6 +50,7 @@ class PairedBrowser {
         'name': name,
         'created': created,
         if (lastUsed != null) 'lastUsed': lastUsed,
+        if (ask) 'ask': true,
       };
 
   static PairedBrowser? tryFromJson(Object? j) {
@@ -55,6 +63,7 @@ class PairedBrowser {
       name: name,
       created: created,
       lastUsed: j['lastUsed'] is int ? j['lastUsed'] as int : null,
+      ask: j['ask'] == true,
     );
   }
 }
@@ -86,6 +95,10 @@ abstract class PairingStore {
 
   Future<void> remove(String id) async =>
       saveAll((await all()).where((x) => x.id != id).toList());
+
+  /// Turns "Ask before connecting" on or off for one browser.
+  Future<void> setAsk(String id, bool ask) async =>
+      saveAll([for (final b in await all()) b.id == id ? b.copyWith(ask: ask) : b]);
 
   Future<void> touch(String id) async {
     final now = DateTime.now().millisecondsSinceEpoch;

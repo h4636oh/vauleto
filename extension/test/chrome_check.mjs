@@ -2,8 +2,8 @@
 // (Extensions.loadUnpacked; branded Chrome ignores --load-extension), opens
 // popup.html as a tab and checks for console errors. It then clicks
 // "Pair with phone", screenshots the page and decodes the QR with zbarimg.
-// Discovery probes are pointed at a test candidate list (window.vauletoTestCandidates)
-// so the test never scans the real network.
+// Discovery probes are pointed at a test candidate list (window.vauletoTestDiscovery,
+// with the mDNS and subnet lanes off) so pairing never scans the real network.
 //
 //   node extension/test/chrome_check.mjs            static checks only
 //   node extension/test/chrome_check.mjs <port>     also drives the popup against
@@ -113,7 +113,7 @@ async function main() {
     for (const scheme of ['light', 'dark']) {
       await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: scheme }] });
       await sleep(150);
-      const shot = await s('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 340, height: 560, scale: 1 } });
+      const shot = await s('Page.captureScreenshot', { format: 'png', clip: { x: 0, y: 0, width: 360, height: 590, scale: 1 } });
       writeFileSync(join(shotsDir, `${name}-${scheme}.png`), Buffer.from(shot.data, 'base64'));
     }
     await s('Emulation.setEmulatedMedia', { features: [] });
@@ -129,6 +129,18 @@ async function main() {
 
   assert((await evaluate('document.querySelector("main").innerText')).includes('Copy from your phone'), 'popup shows the welcome view');
   assert(await evaluate('typeof chrome.storage.local.get === "function"'), 'storage API available');
+  await evaluate('document.fonts.ready');
+  assert(await evaluate('document.fonts.check("16px Outfit") && [...document.fonts].some(f => f.family.replace(/"/g, "") === "Outfit" && f.status === "loaded")'),
+    'bundled Outfit font loaded');
+  const look = await evaluate(`(() => { const b = getComputedStyle(document.body); const p = getComputedStyle(document.querySelector('button.primary'));
+    return { w: document.body.getBoundingClientRect().width, font: b.fontFamily, bg: b.backgroundColor, radius: p.borderRadius, pbg: p.backgroundColor }; })()`);
+  assert(look.w === 360 && /^"?Outfit/.test(look.font) && look.bg === 'rgb(255, 248, 246)' && look.pbg === 'rgb(144, 75, 64)' &&
+    parseFloat(look.radius) >= 22, `app look: 360 px, Outfit, app surface and primary colours, pill buttons (${JSON.stringify(look)})`);
+  await s('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value: 'dark' }] });
+  assert(await evaluate('getComputedStyle(document.body).backgroundColor') === 'rgb(26, 17, 16)', 'follows dark mode (app dark surface)');
+  await s('Emulation.setEmulatedMedia', { features: [] });
+  const fontReqs = logs.filter((l) => /fonts\.(googleapis|gstatic)/.test(l));
+  assert(fontReqs.length === 0, 'no remote font requests');
   await snap('1-welcome');
 
   step = 'pair';
@@ -136,7 +148,7 @@ async function main() {
   const candidates = port !== null
     ? [`127.0.0.2:${target.split(':').pop()}`, '127.0.0.1:1', `192.0.2.1:${target.split(':').pop()}`, target]
     : ['127.0.0.1:9'];
-  await evaluate(`window.vauletoTestCandidates = ${JSON.stringify(candidates)}`);
+  await evaluate(`window.vauletoTestDiscovery = ${JSON.stringify({ candidates, mdns: false, subnets: false })}`);
   await evaluate('document.querySelector("button.primary").click()');
   await waitFor('!!document.querySelector(".qr-card svg path")');
   ok('QR code rendered');
@@ -174,8 +186,15 @@ async function drive(evaluate, waitFor, qrText) {
   console.log('PAIRS_DONE');
   assert((await nextLine()) === 'GO', 'phone scanned the code');
   const t0 = Date.now();
-  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
-  ok(`popup found the phone and connected ${Date.now() - t0} ms after the scan, nothing typed`);
+  let sawAllow = false;
+  for (let t = 0; t < 20000; t += 50) {
+    if (await evaluate('!!document.querySelector("ul.docs li.doc")')) break;
+    if ((await evaluate('document.getElementById("connect-text")?.textContent || ""')).includes('Allow')) sawAllow = true;
+    await sleep(50);
+  }
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 100);
+  ok(`auto-pair: popup found the phone and connected ${Date.now() - t0} ms after the scan, nothing typed`);
+  assert(!sawAllow, 'no "Allow" step on either side after the scan');
   assert(await evaluate('[...document.querySelectorAll("input[type=text]")].every(i => i.value === "")'),
     'address field never used');
   assert((await evaluate('document.getElementById("status").innerText')).startsWith('Connected to'), 'popup connected and listed documents');
@@ -254,9 +273,21 @@ async function drive(evaluate, waitFor, qrText) {
   step = 'reconnect';
   await reloadPopup();
   await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
-  assert(await evaluate('window.vauletoTestCandidates === undefined'), 'reopened popup reconnected via its remembered address (no test list)');
+  assert(await evaluate('window.vauletoTestDiscovery === undefined'), 'reopened popup reconnected by itself (real discovery, no test list)');
+  const lf = await evaluate('window.vauletoLastFound');
+  assert(lf && lf.lane === 'known' && lf.ms < 1000, `reconnect via the remembered address in ${lf && lf.ms} ms (lane ${lf && lf.lane}), no prompt`);
   const stored = await evaluate('chrome.storage.local.get("addresses").then(r => r.addresses)');
   assert(Array.isArray(stored) && stored[0] === target, `address remembered: ${JSON.stringify(stored)}`);
+
+  step = 'ask before connecting';
+  const extPub = await evaluate('chrome.storage.local.get("pairing").then(r => r.pairing.extPub)');
+  console.log(`ASK ${extPub}`);
+  await sleep(300);
+  await reloadPopup();
+  await waitFor('(document.getElementById("connect-text")?.textContent || "").includes("Allow")', 10000);
+  ok('"Ask before connecting" on the phone brings the Allow step back');
+  await waitFor('!!document.querySelector("ul.docs li.doc")', 20000);
+  ok('connected after Allow');
 
   const leaked = await evaluate('chrome.storage.local.get(null).then(r => JSON.stringify(r))');
   assert(!leaked.includes('P1234567') && !leaked.includes('424242') && leaked.length < 2000, 'no values or file bytes in extension storage');

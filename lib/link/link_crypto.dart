@@ -143,6 +143,22 @@ Future<Uint8List> probeTag(List<int> secret) async =>
 Future<Uint8List> probeProof(List<int> secret, List<int> nonce) =>
     hmacSha256(secret, _concat([utf8.encode('vauleto-link probe reply v1'), nonce]));
 
+/// Authenticates the address the phone reports in a probe reply ("h"):
+/// HMAC-SHA256(S, "vauleto-link probe addr v1" || nonce || utf8(h)).
+Future<Uint8List> probeAddressProof(List<int> secret, List<int> nonce, String hostPort) =>
+    hmacSha256(secret, _concat([utf8.encode('vauleto-link probe addr v1'), nonce, utf8.encode(hostPort)]));
+
+/// Length in bytes of the mDNS name label (16 hex characters).
+const int linkMdnsLabelBytes = 8;
+
+/// The phone's mDNS host label for one pairing (PROTOCOL.md section 2):
+/// lowercase hex of HMAC-SHA256(S, "vauleto-link mdns v1")[0..8]. Meaningless
+/// to anyone without S; the extension looks up `<label>-<random>.local`.
+Future<String> mdnsLabel(List<int> secret) async {
+  final mac = await hmacSha256(secret, utf8.encode('vauleto-link mdns v1'));
+  return mac.sublist(0, linkMdnsLabelBytes).map((b) => b.toRadixString(16).padLeft(2, '0')).join();
+}
+
 Future<Uint8List> confirmExt(LinkSessionKeys k, List<int> transcript) =>
     hmacSha256(k.macExt, _concat([utf8.encode('ext'), transcript]));
 

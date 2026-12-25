@@ -191,13 +191,14 @@ final List<GuideStep> guideSteps = [
     'Pair your computer',
     'Install the Vauleto Link extension in Chrome or Firefox and choose *Pair with phone*. On the phone, go to '
         '*Settings*, then *Browser link*, turn it on, tap *Pair a browser* and scan the code. That\'s all: the '
-        'extension finds your phone by itself.',
+        'extension finds your phone and connects by itself.',
     () => const MockBrowserLink(pairing: true),
   ),
   GuideStep(
     _link,
     'Copy to your computer',
-    'Open the extension to copy fields and scans straight into a website. Approve the connection on your phone first.',
+    'Open the extension to copy fields and scans straight into a website. It reconnects by itself while Vauleto '
+        'is unlocked; your phone shows when it does, with *Disconnect*.',
     () => const MockBrowserLink(),
   ),
 

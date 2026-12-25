@@ -31,6 +31,9 @@ Future<(int, String)> _drive(LinkServer server, MemoryPairingStore store, List<S
       expect(code, isNotNull, reason: 'QR text parses: $line');
       await store.add(PairedBrowser.fromCode(code!));
       server.pairingsChanged(); // as the link screen does after pairing
+    } else if (line.startsWith('ASK ')) {
+      await store.setAsk(line.substring(4), true);
+      server.pairingsChanged();
     } else if (line == 'PAIRS_DONE') {
       proc.stdin.writeln('GO');
     } else if (line == 'WAITPUSH') {
@@ -61,6 +64,7 @@ bool _hasNode() {
 void main() {
   test('extension protocol module against the real LinkServer', () async {
     final store = MemoryPairingStore();
+    final asked = <String>[];
     final server = LinkServer(store: store)
       ..phoneName = 'Vauleto Test Phone'
       ..getBurst = 6
@@ -69,6 +73,7 @@ void main() {
       ..fileRefill = const Duration(seconds: 60)
       ..maxFileBytes = 4 * 1024 * 1024
       ..approvalHook = (r) async {
+        asked.add(r.name);
         await Future<void>.delayed(const Duration(milliseconds: 50));
         return r.name != 'Denied Browser';
       };
@@ -100,6 +105,13 @@ void main() {
     expect(events.whereType<LinkRejectedEvent>().map((e) => e.reason),
         containsAll(['unknown_browser', 'bad_confirm', 'denied']));
     expect(events.whereType<LinkConnectedEvent>(), isNotEmpty);
+    // Only browsers with "Ask before connecting" were ever asked about; the
+    // freshly paired one connected (and reconnected) with zero taps.
+    expect(asked.toSet(), {'Asking Browser', 'Denied Browser'});
+    final auto = events.whereType<LinkConnectedEvent>().where((e) => e.name == 'E2E Browser').toList();
+    expect(auto.length, greaterThanOrEqualTo(2));
+    expect(auto.every((e) => e.automatic && e.sessionId != null), isTrue);
+    expect(events.whereType<LinkConnectedEvent>().where((e) => e.name == 'Asking Browser').single.automatic, isFalse);
     expect((await store.find((await store.all()).first.id))!.lastUsed, isNotNull);
 
     await server.stop();
@@ -111,7 +123,13 @@ void main() {
   // Opt-in (needs Chrome): the real popup in headless Chrome against the server.
   test('extension popup in headless Chrome against the real LinkServer', () async {
     final store = MemoryPairingStore();
-    final server = LinkServer(store: store)..approvalHook = (r) async => true;
+    var asked = 0;
+    final server = LinkServer(store: store)
+      ..approvalHook = (r) async {
+        asked++;
+        await Future<void>.delayed(const Duration(milliseconds: 1500));
+        return true;
+      };
     // VAULETO_LINK_HOST=<this machine's LAN IPv4> exercises a real LAN address
     // (browser local-network rules) instead of loopback.
     final host = Platform.environment['VAULETO_LINK_HOST'] ?? '127.0.0.1';
@@ -123,6 +141,7 @@ void main() {
     expect(code, 0, reason: out);
     expect(out, contains('CHROME PASS'));
     expect(sent.map((e) => e.label), containsAll(['Number', 'Passport scan.pdf']));
+    expect(asked, 1, reason: 'only after "Ask before connecting" was turned on');
     final pdfHash = _hex((await Sha256().hash(samplePdf)).bytes);
     final photoHash = _hex((await Sha256().hash(samplePhotoJpeg)).bytes);
     expect(out, contains('FILE Passport_scan.pdf ${samplePdf.length} $pdfHash'));

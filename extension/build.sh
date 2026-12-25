@@ -7,7 +7,7 @@ set -euo pipefail
 cd "$(dirname "$0")"
 version=$(sed -n 's/^ *"version": *"\([^"]*\)".*/\1/p' manifest.json | head -n1)
 mkdir -p dist
-files=(manifest.json popup.html popup.css popup.js src/protocol.js src/qr.js icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png)
+files=(manifest.json popup.html popup.css popup.js src/protocol.js src/qr.js icons/icon.svg icons/icon-16.png icons/icon-32.png icons/icon-48.png icons/icon-128.png fonts/Outfit-Variable.ttf fonts/OFL.txt)
 for f in "${files[@]}"; do [ -f "$f" ] || { echo "missing $f" >&2; exit 1; }; done
 for target in chrome firefox; do
   out="dist/vauleto-link-${version}-${target}.zip"

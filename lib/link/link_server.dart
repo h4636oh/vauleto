@@ -5,9 +5,11 @@ import 'dart:io';
 
 import 'package:cryptography/cryptography.dart' show Sha256, SimpleKeyPair;
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 
 import 'link_crypto.dart';
 import 'link_data.dart';
+import 'link_mdns.dart';
 import 'link_pairing.dart';
 
 /// A browser that completed the handshake and was approved.
@@ -48,7 +50,14 @@ sealed class LinkEvent {
 
 class LinkConnectedEvent extends LinkEvent {
   final String name;
-  const LinkConnectedEvent(this.name);
+
+  /// For [LinkServer.disconnect] (e.g. the "Disconnect" snackbar action).
+  final int? sessionId;
+
+  /// Whether it connected without asking (paired browser, "Ask before
+  /// connecting" off).
+  final bool automatic;
+  const LinkConnectedEvent(this.name, {this.sessionId, this.automatic = false});
 }
 
 class LinkDisconnectedEvent extends LinkEvent {
@@ -110,8 +119,29 @@ class LinkServer {
   String phoneName = 'Vauleto';
 
   /// Decides approvals instead of the UI (tests). Null: ask the user through
-  /// [approvals].
+  /// [approvals]. Only consulted for browsers with "Ask before connecting".
   Future<bool> Function(LinkApprovalRequest request)? approvalHook;
+
+  /// Answer mDNS questions for the pairings' host names (PROTOCOL.md
+  /// section 2). Never on a loopback-only server.
+  bool mdns = true;
+  int mdnsPortNumber = mdnsPort;
+
+  /// Also run the responder for a loopback-bound server (tests only).
+  bool mdnsOnLoopback = false;
+
+  /// Holds Android's Wi-Fi multicast lock while the responder runs (without
+  /// it many Wi-Fi drivers drop multicast). Replaceable in tests.
+  Future<void> Function(bool hold) multicastLock = _platformMulticastLock;
+
+  static const _channel = MethodChannel('com.h4636oh.vauleto/link');
+  static Future<void> _platformMulticastLock(bool hold) async {
+    try {
+      await _channel.invokeMethod<void>(hold ? 'acquireMulticastLock' : 'releaseMulticastLock');
+    } catch (_) {
+      // Not on Android (tests, desktop): nothing to hold.
+    }
+  }
 
   Duration approvalTimeout = const Duration(seconds: 60);
   Duration handshakeTimeout = const Duration(seconds: 15);
@@ -148,8 +178,18 @@ class LinkServer {
   final Set<String> _trusted = {};
   int _nextSessionId = 1;
   Future<void>? _starting;
+  MdnsResponder? _mdns;
+  List<InternetAddress> _lan = const [];
+  DateTime _lanAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   bool get isRunning => _http != null;
+
+  /// Whether the mDNS responder is answering (false if port 5353 was not
+  /// available; discovery then falls back to the subnet search).
+  bool get mdnsRunning => _mdns?.isRunning ?? false;
+
+  /// UDP port of the responder (5353 unless a test chose another).
+  int? get mdnsBoundPort => _mdns?.boundPort;
   bool get isConnected => connections.value.isNotEmpty;
 
   /// Starts listening (no-op when already running). Tries [port] and the next
@@ -187,6 +227,7 @@ class LinkServer {
           ? ['${address.address}:${server.port}']
           : [for (final a in await lanAddresses()) '$a:${server.port}'];
       info.value = LinkServerInfo(server.port, addresses);
+      if (mdns && (!address.isLoopback || mdnsOnLoopback)) await _startMdns();
       return info.value!;
     } finally {
       _starting = null;
@@ -198,7 +239,37 @@ class LinkServer {
   Future<void> refreshAddresses() async {
     final cur = info.value;
     if (cur == null || _http == null || _http!.address.isLoopback) return;
+    _lanAt = DateTime.fromMillisecondsSinceEpoch(0);
     info.value = LinkServerInfo(cur.port, [for (final a in await lanAddresses()) '$a:${cur.port}']);
+  }
+
+  /// This phone's addresses as handed out by mDNS and probe replies: the
+  /// bound address, or the LAN addresses (re-read at most every 5 s, so a
+  /// Wi-Fi change is picked up).
+  Future<List<InternetAddress>> _ownAddresses() async {
+    final bound = _http?.address;
+    if (bound == null) return const [];
+    if (bound.address != InternetAddress.anyIPv4.address) return [bound];
+    if (DateTime.now().difference(_lanAt) > const Duration(seconds: 5)) {
+      _lan = [for (final a in await lanAddresses()) InternetAddress(a)];
+      _lanAt = DateTime.now();
+    }
+    return _lan;
+  }
+
+  Future<void> _startMdns() async {
+    final r = MdnsResponder(
+      port: mdnsPortNumber,
+      labels: () async => {for (final k in await _probeTags(const Duration(seconds: 30))) k.label},
+      addresses: _ownAddresses,
+    );
+    if (!await r.start()) return;
+    if (_http == null) {
+      r.stop();
+      return;
+    }
+    _mdns = r;
+    await multicastLock(true);
   }
 
   /// Closes every connection and stops listening. Safe to call any time
@@ -211,6 +282,11 @@ class LinkServer {
     _source = null;
     _trusted.clear();
     _tags = null;
+    if (_mdns != null) {
+      _mdns!.stop();
+      _mdns = null;
+      unawaited(multicastLock(false));
+    }
     for (final a in approvals.value) {
       a.deny();
     }
@@ -307,8 +383,8 @@ class LinkServer {
     } catch (_) {}
   }
 
-  List<(PairedBrowser, Uint8List)>? _tags;
-  Future<List<(PairedBrowser, Uint8List)>>? _tagsLoading;
+  List<_Known>? _tags;
+  Future<List<_Known>>? _tagsLoading;
   DateTime _tagsAt = DateTime.fromMillisecondsSinceEpoch(0);
 
   /// Call after pairing or removing a browser so the tag list is re-read
@@ -317,19 +393,21 @@ class LinkServer {
   void pairingsChanged() => _tags = null;
 
   /// Tags of all paired browsers, cached for up to [maxAge].
-  Future<List<(PairedBrowser, Uint8List)>> _probeTags(Duration maxAge) async {
+  Future<List<_Known>> _probeTags(Duration maxAge) async {
     final cached = _tags;
     if (cached != null && DateTime.now().difference(_tagsAt) < maxAge) return cached;
     return _tagsLoading ??= () async {
       try {
-        final list = [
-          for (final b in await store.all()) (b, await probeTag(b64uDecode(b.secret, linkKeyLength))),
-        ];
+        final list = <_Known>[];
+        for (final b in await store.all()) {
+          final secret = b64uDecode(b.secret, linkKeyLength);
+          list.add(_Known(b, await probeTag(secret), await mdnsLabel(secret)));
+        }
         _tags = list;
         _tagsAt = DateTime.now();
         return list;
       } catch (_) {
-        return const <(PairedBrowser, Uint8List)>[];
+        return const <_Known>[];
       } finally {
         _tagsLoading = null;
       }
@@ -347,10 +425,10 @@ class LinkServer {
     } on LinkProtocolException {
       return null;
     }
-    PairedBrowser? match(List<(PairedBrowser, Uint8List)> tags) {
+    PairedBrowser? match(List<_Known> tags) {
       PairedBrowser? hit;
-      for (final (b, tag) in tags) {
-        if (constantTimeEquals(got, tag)) hit = b;
+      for (final k in tags) {
+        if (constantTimeEquals(got, k.tag)) hit = k.browser;
       }
       return hit;
     }
@@ -382,7 +460,14 @@ class LinkServer {
         } on LinkProtocolException {
           return await _silent(req);
         }
-        final proof = await probeProof(b64uDecode(browser.secret, linkKeyLength), nonce);
+        final secret = b64uDecode(browser.secret, linkKeyLength);
+        final proof = await probeProof(secret, nonce);
+        // Where to connect next time (the extension may have come in by
+        // mDNS name); authenticated so it cannot be redirected.
+        final remote = req.connectionInfo?.remoteAddress;
+        final own = await _ownAddresses();
+        final ip = remote == null ? (own.isEmpty ? null : own.first) : pickAddressFor(remote, own);
+        final hostPort = ip == null ? null : '${ip.address}:${_http!.port}';
         final r = req.response
           ..statusCode = HttpStatus.ok
           ..headers.contentType = ContentType.json
@@ -392,7 +477,8 @@ class LinkServer {
             ..set('access-control-allow-origin', origin)
             ..set(HttpHeaders.varyHeader, 'Origin');
         }
-        r.write(jsonEncode({'v': linkProtocolVersion, 'p': b64uEncode(proof)}));
+        final hostProof = hostPort == null ? null : b64uEncode(await probeAddressProof(secret, nonce, hostPort));
+        r.write(jsonEncode({'v': linkProtocolVersion, 'p': b64uEncode(proof), 'h': ?hostPort, 'hp': ?hostProof}));
         await r.close();
         return;
       }
@@ -421,12 +507,12 @@ class LinkServer {
     if (!_events.isClosed) _events.add(e);
   }
 
-  void _sessionReady(_Session s) {
+  void _sessionReady(_Session s, {required bool automatic}) {
     connections.value = [
       ...connections.value,
       LinkConnection(s.id, s.browser!.id, s.browser!.name, DateTime.now()),
     ];
-    _emit(LinkConnectedEvent(s.browser!.name));
+    _emit(LinkConnectedEvent(s.browser!.name, sessionId: s.id, automatic: automatic));
   }
 
   void _sessionClosed(_Session s) {
@@ -437,8 +523,10 @@ class LinkServer {
     }
   }
 
+  /// Paired browsers connect without asking (scanning their code was the
+  /// approval) unless the user turned on "Ask before connecting" for them.
   Future<bool> _approve(PairedBrowser b, void Function(LinkApprovalRequest) created) async {
-    if (_trusted.contains(b.id)) return true;
+    if (!b.ask || _trusted.contains(b.id)) return true;
     final req = LinkApprovalRequest(b.id, b.name);
     created(req);
     final hook = approvalHook;
@@ -612,12 +700,17 @@ class _Session {
     _transcript = null;
     _deadline?.cancel();
     _state = _State.approval;
-    await sendMessage({'type': 'pending'});
+    // "why" tells the extension what it is waiting for; future reasons
+    // (e.g. unlocking the phone) can be added without a version bump.
+    if (browser!.ask && !server._trusted.contains(browser!.id)) {
+      await sendMessage({'type': 'pending', 'why': 'approval'});
+    }
     unawaited(_awaitApproval());
   }
 
   Future<void> _awaitApproval() async {
     final b = browser!;
+    final automatic = !b.ask;
     final bool ok;
     try {
       ok = await server._approve(b, (r) => _pendingApproval = r);
@@ -641,7 +734,7 @@ class _Session {
       'v': linkProtocolVersion,
       'features': ['files'],
     });
-    server._sessionReady(this);
+    server._sessionReady(this, automatic: automatic);
   }
 
   Future<void> _reply(Object? rid, Map<String, Object?> body) => sendMessage({...body, 'rid': rid});
@@ -772,4 +865,12 @@ class _Session {
     }
     return true;
   }
+}
+
+/// A paired browser with its discovery tag and mDNS label.
+class _Known {
+  const _Known(this.browser, this.tag, this.label);
+  final PairedBrowser browser;
+  final Uint8List tag;
+  final String label;
 }

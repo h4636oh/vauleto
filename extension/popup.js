@@ -1,5 +1,6 @@
 // Vauleto Link popup. State lives in this page only; the connection ends when
 // the popup closes. Only pairing data and the phone's last addresses are stored.
+// Looks and words follow the Vauleto app (colours, Outfit, pills, Lucide icons).
 import {
   LinkError, addressToUrl, connect, createPairing, findPhone, guessBrowserName, pairingQrText,
 } from './src/protocol.js';
@@ -190,33 +191,36 @@ async function fetchAndAct(doc, f, action, row) {
   }
 }
 
+// Lucide icons (ISC licence, lucide.dev), as in the app.
 const ICONS = {
-  image: 'M4 5h16v14H4z M4 15l4-4 4 4 3-3 5 5 M15 9.5a1.5 1.5 0 1 0 0-.01',
-  pdf: 'M6 3h8l4 4v14H6z M14 3v4h4 M9 13h6 M9 17h6',
+  image: '<rect width="18" height="18" x="3" y="3" rx="2"/><circle cx="9" cy="9" r="2"/><path d="m21 15-3.086-3.086a2 2 0 0 0-2.828 0L6 21"/>',
+  pdf: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  more: '<circle cx="12" cy="12" r="1"/><circle cx="12" cy="5" r="1"/><circle cx="12" cy="19" r="1"/>',
+  search: '<circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/>',
+  copy: '<rect width="14" height="14" x="8" y="8" rx="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/>',
+  chevron: '<path d="m6 9 6 6 6-6"/>',
+  lifeBuoy: '<circle cx="12" cy="12" r="10"/><path d="m4.93 4.93 4.24 4.24"/><path d="m14.83 9.17 4.24-4.24"/><path d="m14.83 14.83 4.24 4.24"/><path d="m9.17 14.83-4.24 4.24"/><circle cx="12" cy="12" r="4"/>',
+  shield: '<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z"/><path d="m9 12 2 2 4-4"/>',
+  phone: '<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8"/><path d="M10 19v-3.96 3.15"/><path d="M7 19h5"/><rect width="6" height="10" x="16" y="12" rx="2"/>',
+  refresh: '<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16"/><path d="M8 16H3v5"/>',
+  logOut: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="m16 17 5-5-5-5"/><path d="M21 12H9"/>',
+  trash: '<path d="M3 6h18"/><path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6"/><path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"/>',
 };
-function fileIcon(kind) {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', 'file-icon');
-  svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', ICONS[kind] || ICONS.pdf);
-  svg.append(path);
-  return svg;
-}
+const svgParser = new DOMParser();
 
-function closeIcon() {
-  const ns = 'http://www.w3.org/2000/svg';
-  const svg = document.createElementNS(ns, 'svg');
-  svg.setAttribute('viewBox', '0 0 24 24');
-  svg.setAttribute('class', 'close-icon');
+/** An inline Lucide icon (decorative: aria-hidden). Markup is our own constants only. */
+function icon(name, cls = '') {
+  const doc = svgParser.parseFromString(
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">${ICONS[name] || ''}</svg>`, 'image/svg+xml');
+  const svg = document.importNode(doc.documentElement, true);
+  svg.setAttribute('class', `icon ${cls}`.trim());
   svg.setAttribute('aria-hidden', 'true');
-  const path = document.createElementNS(ns, 'path');
-  path.setAttribute('d', 'M6 6l12 12M18 6L6 18');
-  svg.append(path);
+  svg.setAttribute('focusable', 'false');
   return svg;
 }
+const fileIcon = (kind) => icon(kind === 'pdf' ? 'pdf' : 'image', 'file-icon');
+const closeIcon = () => icon('x', 'sm');
 
 function fileMeta(f) {
   const kind = f.kind === 'pdf' ? (f.pages > 1 ? `PDF · ${f.pages} pages` : 'PDF') : 'Photo';
@@ -276,9 +280,12 @@ function onPushFile(file) {
 
 // --------------------------------------------------------------- menu ----
 
+menuButton.append(icon('more'));
+
 function setMenu(items) {
-  menuEl.replaceChildren(...items.map(([label, fn, cls]) =>
-    h('button', { type: 'button', role: 'menuitem', class: cls, onclick: (e) => { e.stopPropagation(); fn(e); } }, label)));
+  menuEl.replaceChildren(...items.map(([label, fn, cls, ic]) =>
+    h('button', { type: 'button', role: 'menuitem', class: cls, onclick: (e) => { e.stopPropagation(); fn(e); } },
+      ic ? icon(ic) : null, h('span', {}, label))));
   menuButton.hidden = items.length === 0;
 }
 
@@ -298,17 +305,17 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeMenu(
 
 function standardMenu() {
   const items = [];
-  if (session) items.push(['Disconnect', () => { closeMenu(); disconnect(); showOffline(); }]);
+  if (session) items.push(['Disconnect', () => { closeMenu(); disconnect(); showOffline(); }, '', 'logOut']);
   let armed = false;
   items.push(['Unpair this browser', (e) => {
     if (!armed) {
       armed = true;
-      e.target.textContent = 'Click again to unpair';
+      e.currentTarget.querySelector('span').textContent = 'Click again to unpair';
       return;
     }
     closeMenu();
     unpair();
-  }, 'danger']);
+  }, 'danger', 'trash']);
   setMenu(items);
 }
 
@@ -327,12 +334,15 @@ function showWelcome() {
   setStatus('');
   setMenu([]);
   const btn = h('button', { class: 'primary wide', type: 'button', onclick: startPairing }, 'Pair with phone');
-  show(h('div', { class: 'stack' },
-    h('h1', {}, 'Copy from your phone'),
-    h('p', { class: 'muted' },
-      'Pair this browser with the Vauleto app once. Then copy document fields from your phone over your own Wi-Fi, ' +
-      'end-to-end encrypted. Nothing goes through the internet.'),
-    btn));
+  show(h('div', { class: 'card stack' },
+    h('div', { class: 'hero' }, h('img', { src: 'icons/icon.svg', alt: '' })),
+    h('h1', { class: 'center' }, 'Copy from your phone'),
+    h('p', { class: 'muted center' },
+      'Pair this browser with the Vauleto app once. Then copy fields and scans from your phone over your own ' +
+      'Wi-Fi, end-to-end encrypted. Nothing goes through the internet.'),
+    btn),
+  h('p', { class: 'note', style: 'margin-top:12px' }, icon('shield', 'sm'),
+    h('span', {}, 'No account, no cloud. The extension talks only to your phone.')));
   btn.focus();
 }
 
@@ -395,7 +405,7 @@ function addressForm(buttonLabel, error) {
 function troubleHelp(error) {
   const { form, input } = addressForm('Connect', error);
   const details = h('details', { class: 'help' },
-    h('summary', {}, 'Can’t find your phone?'),
+    h('summary', {}, icon('lifeBuoy'), h('span', {}, 'Can’t find your phone?'), icon('chevron', 'chev')),
     h('ul', { class: 'tips' },
       h('li', {}, 'Unlock Vauleto on the phone and keep Browser link on.'),
       h('li', {}, 'Use the same Wi-Fi on both (guest networks often keep devices apart).'),
@@ -416,28 +426,29 @@ function searchingRow() {
 function showPairing(error) {
   setStatus('Not paired yet');
   standardMenu();
-  show(h('div', {},
-    h('div', { class: 'qr-card' }, qrSvg(pairingQrText(pairing))),
+  show(h('div', { class: 'card' },
+    h('div', { class: 'qr-card' }, h('div', { class: 'qr' }, qrSvg(pairingQrText(pairing)))),
     h('ol', { class: 'steps' },
       h('li', {}, 'On your phone, open Vauleto › Settings › Browser link and turn it on.'),
       h('li', {}, 'Tap “Pair a browser” and scan this code.')),
-    h('p', { class: 'muted small' }, 'That’s all: this browser finds your phone by itself.'),
+    h('p', { class: 'muted small' }, 'That’s all: this browser finds your phone and connects by itself.'),
     error ? h('p', { class: 'error' }, error) : null,
     error ? h('button', { class: 'secondary wide', type: 'button', onclick: () => showPairing() }, 'Search again')
-      : searchingRow(),
-    troubleHelp(),
-    h('p', { class: 'muted small' }, 'Keep this code private: it lets a phone pair with this browser.')));
+      : searchingRow()),
+  troubleHelp(),
+  h('p', { class: 'note', style: 'margin-top:12px' }, icon('shield', 'sm'),
+    h('span', {}, 'Keep this code private: scanning it lets a phone pair with this browser.')));
   if (!error) startSearch();
 }
 
 /** Paired, looking for the phone (fast path: its last address). */
 function showSearching() {
-  setStatus('Looking for your phone');
+  setStatus('Connecting to your phone');
   standardMenu();
-  show(h('div', { class: 'center' },
+  show(h('div', { class: 'card center' },
     h('div', { class: 'spinner', 'aria-hidden': 'true' }),
-    h('p', { id: 'search-text', role: 'status' }, 'Looking for your phone…'),
-    h('p', { class: 'muted small' }, 'Unlock Vauleto on your phone and keep Browser link on.'),
+    h('p', { id: 'search-text', role: 'status' }, 'Connecting to your phone…'),
+    h('p', { class: 'muted small' }, 'Keep Vauleto unlocked on your phone with Browser link on.'),
     h('button', { class: 'secondary wide', type: 'button', onclick: () => { stopSearch(); showOffline(); } }, 'Cancel')),
   troubleHelp());
   startSearch();
@@ -446,8 +457,9 @@ function showSearching() {
 function showOffline(error) {
   setStatus('Not connected');
   standardMenu();
-  const again = h('button', { class: 'primary wide', type: 'button', onclick: () => showSearching() }, 'Search again');
-  show(h('div', { class: 'stack' },
+  const again = h('button', { class: 'primary wide', type: 'button', onclick: () => showSearching() },
+    icon('refresh', 'sm'), 'Connect again');
+  show(h('div', { class: 'card stack' },
     h('h1', {}, 'Not connected'),
     h('p', { class: error ? 'error' : 'muted' }, error || 'Open Vauleto on your phone, then search again.'),
     again),
@@ -460,29 +472,40 @@ function stopSearch() {
   search = null;
 }
 
-/** Tests may set globalThis.vauletoTestCandidates (["host:port", …]) via the debugger. */
+/**
+ * Races the remembered addresses, the phone's mDNS name and a sweep of the
+ * live subnet (PROTOCOL.md section 2). Tests may set
+ * globalThis.vauletoTestDiscovery = {candidates?, mdns?, subnets?} via the
+ * debugger so nothing touches the real network.
+ */
 async function startSearch() {
   stopSearch();
   const ctl = new AbortController();
   search = ctl;
+  const test = globalThis.vauletoTestDiscovery;
+  const t0 = Date.now();
   const found = await findPhone({
     pairing,
     known,
-    candidates: Array.isArray(globalThis.vauletoTestCandidates) ? globalThis.vauletoTestCandidates : undefined,
+    candidates: Array.isArray(test?.candidates) ? test.candidates : undefined,
+    mdns: test?.mdns,
+    subnets: test?.subnets,
     signal: ctl.signal,
+    onFound: (info) => { globalThis.vauletoLastFound = info; },
     onRound: (n) => {
       const el = document.getElementById('search-text');
-      if (el && n === 3) el.textContent = 'Still looking… Is the phone on the same Wi-Fi?';
+      if (el && n === 2) el.textContent = 'Still looking… Is the phone on the same Wi-Fi?';
     },
   });
   if (search !== ctl || !found) return;
   search = null;
+  globalThis.vauletoLastFound = { ...globalThis.vauletoLastFound, totalMs: Date.now() - t0 };
   startConnect(found, { fromSearch: true });
 }
 
 function showConnecting(text) {
   setStatus('Connecting');
-  show(h('div', { class: 'center' },
+  show(h('div', { class: 'card center' },
     h('div', { class: 'spinner', 'aria-hidden': 'true' }),
     h('p', { id: 'connect-text' }, text),
     h('button', { class: 'secondary wide', type: 'button', onclick: () => { disconnect(); showOffline(); } }, 'Cancel')));
@@ -523,6 +546,7 @@ async function startConnect(input, { fromSearch = false } = {}) {
       onStatus: (st) => {
         const p = document.getElementById('connect-text');
         if (p && st === 'awaiting_approval') p.textContent = 'Tap “Allow” on your phone.';
+        else if (p && st === 'waiting') p.textContent = 'Waiting for your phone…';
       },
       onPush: onPush,
       onPushFile: onPushFile,
@@ -536,7 +560,10 @@ async function startConnect(input, { fromSearch = false } = {}) {
     });
     if (seq !== connectSeq) { s.close(); return; } // cancelled meanwhile
     session = s;
-    known = [target.address, ...known.filter((a) => a !== target.address)].slice(0, 4);
+    // Remember addresses, not mDNS names (those are looked up afresh anyway).
+    if (!/\.local:\d+$/i.test(target.address)) {
+      known = [target.address, ...known.filter((a) => a !== target.address)].slice(0, 4);
+    }
     if (pairing.state !== 'paired') pairing = { ...pairing, state: 'paired' };
     await save({ pairing, addresses: known });
     if (storage) await storage.remove('lastAddress');
@@ -642,14 +669,15 @@ function renderList(listEl) {
         if (expanded.has(d.id)) expanded.delete(d.id); else expanded.add(d.id);
         renderList(listEl);
       },
-    }, h('span', { class: 'doc-title' }, d.title || 'Untitled'), meta ? h('span', { class: 'doc-meta' }, meta) : null);
+    }, h('span', { class: 'doc-text' }, h('span', { class: 'doc-title' }, d.title || 'Untitled'),
+      meta ? h('span', { class: 'doc-meta' }, meta) : null), icon('chevron', 'sm chev'));
     const quick = primary ? h('button', {
-      class: 'quick', type: 'button', title: `Copy ${primary.label}`,
+      class: 'quick', type: 'button', title: `Copy ${primary.label}`, 'aria-label': `Copy ${primary.label}`,
       onclick: (e) => copyField(d, primary, e.currentTarget),
-    }, `Copy ${primary.label}`) : null;
+    }, icon('copy', 'sm'), primary.label) : null;
     const fields = open ? h('ul', { class: 'fields' }, (d.fields || []).map((f) => h('li', {},
-      h('button', { class: 'field', type: 'button', onclick: (e) => copyField(d, f, e.currentTarget) },
-        h('span', { class: 'label' }, f.label), h('span', { class: 'copy' }, 'Copy'))))) : null;
+      h('button', { class: 'field', type: 'button', 'aria-label': `Copy ${f.label}`, onclick: (e) => copyField(d, f, e.currentTarget) },
+        h('span', { class: 'label' }, f.label), h('span', { class: 'copy' }, icon('copy', 'sm'), 'Copy'))))) : null;
     const files = Array.isArray(d.files) ? d.files : [];
     const scans = open && (files.length || d.filesPending) ? h('ul', { class: 'files' },
       files.map((f) => fileRow(d, f)),
@@ -673,7 +701,7 @@ function showDocs() {
     const first = listEl.querySelector('.quick, .field');
     if (first) first.click();
   });
-  show(h('div', { class: 'search' }, search), listEl);
+  show(h('div', { class: 'search' }, h('div', { class: 'search-field' }, icon('search', 'sm'), search)), listEl);
   renderList(listEl);
   search.focus();
 }

@@ -6,8 +6,14 @@ accounts, no analytics, no remote code. One codebase for Chrome (≥ 133) and
 Firefox (≥ 130); both need WebCrypto X25519.
 
 Permissions: `storage` (the pairing only, never values) and `clipboardWrite`.
-No host permissions: discovery uses plain `fetch` to LAN addresses, readable
-because the phone sends a CORS header to extension origins.
+No host permissions: discovery uses plain `fetch` to LAN addresses and to the
+phone's `.local` name, readable because the phone sends a CORS header to
+extension origins.
+
+The popup looks like the app: the Vauleto colours (light/dark with the
+system), the Outfit font (bundled in `fonts/`, SIL Open Font License 1.1, see
+`fonts/OFL.txt`; nothing is loaded from the web), 20 px cards, pill buttons
+and Lucide icons (ISC licence).
 
 ## Install for development
 
@@ -31,8 +37,8 @@ because the phone sends a CORS header to extension origins.
 1. On the phone: Vauleto → Settings → *Browser link*, turn it on.
 2. In the browser: click the icon → *Pair with phone*. A QR code appears.
 3. On the phone: tap *Pair a browser* and scan the code (or pick a picture of
-   it). That's all: the popup finds the phone on your Wi-Fi by itself
-   ("Looking for your phone…") and connects. Tap *Allow* on the phone.
+   it). That's all: the popup finds the phone on your Wi-Fi by itself and
+   connects — no further step on either side (scanning is the approval).
 4. Search, expand a document, click a field: it is copied and a toast
    confirms. Values pushed from the phone ("Send to computer") are copied
    too while the popup is open.
@@ -43,17 +49,22 @@ because the phone sends a CORS header to extension origins.
    Scans sent from the phone appear at the top of the popup with the same
    actions.
 
-Finding the phone: the popup probes likely addresses on the phone's port
-(its last address first, then that /24, then common home and hotspot
-subnets) and the phone answers only probes that prove they hold this
-browser's pairing secret; to anyone else it stays silent. Details and the
-networks where this can fail are in `PROTOCOL.md` section 2. If it cannot find
-the phone, open *Can't find your phone?* in the popup and type the address
-shown on the phone under *Browser link › Having trouble?*.
+Finding the phone: the popup races the phone's last address, its mDNS name
+(`<label>-<random>.local`, derived from the pairing secret, answered only by
+your phone), and a timing trick that spots which subnet the computer is on
+(its router refuses a probe within milliseconds) before sweeping just that
+/24; slow rounds over common subnets remain as a fallback. The phone answers
+only probes that prove they hold this browser's pairing secret; to anyone
+else it stays silent. Details and the networks where this can fail are in
+`PROTOCOL.md` section 2. If it cannot find the phone, open *Can't find your
+phone?* in the popup and type the address shown on the phone under *Browser
+link › Having trouble?*.
 
-The address is remembered; the popup reconnects when you open it. Each
-connection must be allowed on the phone (or tick "Don't ask again until
-Vauleto locks"). *Unpair* is in the ⋯ menu.
+The address is remembered; the popup reconnects by itself when you open it
+(usually in well under a second). The phone shows "<browser> connected" with
+*Disconnect*; for browsers on shared computers turn on *Ask before
+connecting* for that browser on the phone to get an Allow prompt each time.
+*Unpair* is in the ⋯ menu.
 
 ## Build store packages
 
@@ -69,7 +80,8 @@ The two zips have the same content (manifest works in both browsers).
 extension/test/run_all.sh                          # everything below (from the app root;
                                                    # VAULETO_CHROME_E2E=1 adds headless Chrome)
 node test/qr_test.mjs                              # QR encoder, decoded by zbarimg
-node test/discovery_test.mjs                       # discovery order, bounds, proof check (fake fetch)
+node test/discovery_test.mjs                       # discovery race (known / mDNS / subnet timing / fallback),
+                                                   # bounds, proof checks (fake network with timings)
 flutter test test/link_crypto_test.dart test/link_e2e_test.dart   # from the app root:
                                                    # crypto vectors + this module vs the real Dart server
 VAULETO_CHROME_E2E=1 flutter test test/link_e2e_test.dart          # + real popup in headless Chrome: finds the phone
@@ -77,6 +89,8 @@ VAULETO_CHROME_E2E=1 flutter test test/link_e2e_test.dart          # + real popu
 node test/chrome_check.mjs                         # popup loads in Chrome, QR decodes
 npx --yes web-ext lint --source-dir . --ignore-files "test/**" "dist/**" build.sh "*.md"
 node test/make_icons.mjs                           # regenerate icons/
+VAULETO_MDNS_IMAGE=debian:stable-slim test/mdns_resolver_check.sh  # opt-in: phone's mDNS responder (in a
+                                                   # container) vs this computer's real resolver and Chrome
 ```
 
 ## Files
@@ -86,6 +100,8 @@ node test/make_icons.mjs                           # regenerate icons/
 - `src/protocol.js` – pairing, handshake and encrypted framing (see
   `PROTOCOL.md`). Shared with the Node tests.
 - `src/qr.js` – self-written QR encoder (byte mode, level M, versions 1–20).
+- `fonts/` – Outfit (variable TTF) and its licence.
+- `icons/` – the Vauleto mark (`icon.svg`) and toolbar PNGs.
 - `test/` – tests and tools; not packaged.
 
 ## Privacy and limits
