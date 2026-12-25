@@ -2,13 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import '../security/native_bridge.dart';
-import '../widgets/guide_art.dart';
+import '../widgets/guide_clips.dart';
 import '../widgets/motion.dart';
 import 'guide/walkthrough_screen.dart';
 
-/// The welcome (three short pages) shown on first run. Its last page offers
-/// the walkthrough, "How to use Vauleto". From Settings → Guide, [show]
-/// opens the walkthrough straight away.
+/// The welcome shown on first run: six short pages, each a looping clip of
+/// a simplified Vauleto with a title and a line or two. Skip, Back and
+/// Next are always there; the last page offers the full walkthrough, "How
+/// to use Vauleto". From Settings › Guide, [show] opens the walkthrough
+/// straight away (it can replay this welcome).
 class OnboardingGuideScreen extends StatefulWidget {
   final bool isFirstLaunch;
 
@@ -73,28 +75,55 @@ Route<void> _fadeRoute(Widget page) => PageRouteBuilder<void>(
 );
 
 class _WelcomePage {
-  final WelcomeArt Function() art;
+  final Widget Function() visual;
   final String title;
   final String body;
 
-  const _WelcomePage(this.art, this.title, this.body);
+  /// Marks a page about something most people can skip.
+  final bool optional;
+
+  const _WelcomePage(
+    this.visual,
+    this.title,
+    this.body, {
+    this.optional = false,
+  });
 }
 
+/// First run: value and the privacy promise first, then the four things
+/// people do most, each as a short looping clip. The rest lives in the full
+/// tour ("Show me around", or Settings › Guide) and in each screen's own help.
 final _welcomePages = [
   _WelcomePage(
-    WelcomeArt.vault,
+    () => const GuideWelcomeClip(),
     'Welcome to Vauleto',
-    'Your IDs, cards and papers in one place, ready whenever you need a number.',
+    'Your IDs and papers in one place, encrypted on this phone. No account, no cloud.',
   ),
   _WelcomePage(
-    WelcomeArt.privacy,
-    'Only on this phone',
-    'Everything is encrypted and opens with your fingerprint or PIN. No account, no cloud.',
+    () => const GuideScanClip(),
+    'Scan to add',
+    'Tap *Add*, then *Auto*, and scan. The name, numbers and expiry date fill in.',
   ),
   _WelcomePage(
-    WelcomeArt.scan,
-    'Add your first document',
-    'Tap Add, then Auto, and scan it. Vauleto fills in the name, numbers and expiry date for you.',
+    () => const GuideFindCopyClip(),
+    'Find it, copy it',
+    'Search at the top. Swipe a document right and tap *Copy*.',
+  ),
+  _WelcomePage(
+    () => const GuideMaskShareClip(),
+    'Share only what\'s needed',
+    'Tick the parts to send, and black out numbers with *Mask*.',
+  ),
+  _WelcomePage(
+    () => const GuideKeepSafeClip(),
+    'Locked and backed up',
+    'Vauleto locks when you leave. Backups are files only your password opens.',
+  ),
+  _WelcomePage(
+    () => const GuideLinkClip(),
+    'Use it on your computer',
+    'Pair a browser in *Settings* › *Browser link* to send fields over Wi-Fi.',
+    optional: true,
   ),
 ];
 
@@ -129,12 +158,18 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
   }
 
   void _goTo(int page) {
+    if (page < 0 || page >= _welcomePages.length) return;
     VauletoMotion.selectionHaptic();
-    _controller.animateToPage(
-      page,
-      duration: VauletoMotion.normal,
-      curve: Curves.easeOutCubic,
-    );
+    if ((page - _page).abs() > 1) {
+      // Skip: cut straight there rather than scroll past every page.
+      _controller.jumpToPage(page);
+    } else {
+      _controller.animateToPage(
+        page,
+        duration: VauletoMotion.normal,
+        curve: Curves.easeOutCubic,
+      );
+    }
   }
 
   @override
@@ -148,28 +183,44 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
         body: SafeArea(
           child: Column(
             children: [
-              // Skip sits top right until the last page, which has its own choices.
-              // On first launch it jumps to that page, where the license is.
+              // Back (top left) from the second page on; Skip (top right)
+              // until the last page, which has its own choices. On first
+              // launch Skip jumps to that page, where the license is.
               SizedBox(
                 height: 56,
-                child: Align(
-                  alignment: Alignment.centerRight,
-                  child: Padding(
-                    padding: const EdgeInsets.only(right: 8),
-                    child: AnimatedOpacity(
-                      opacity: _isLast ? 0 : 1,
-                      duration: VauletoMotion.fast,
-                      child: IgnorePointer(
-                        ignoring: _isLast,
-                        child: TextButton(
-                          key: const ValueKey('welcome-skip'),
-                          onPressed: widget.isFirstLaunch
-                              ? () => _goTo(_welcomePages.length - 1)
-                              : _close,
-                          child: const Text('Skip'),
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  child: Row(
+                    children: [
+                      AnimatedOpacity(
+                        opacity: _page > 0 ? 1 : 0,
+                        duration: VauletoMotion.fast,
+                        child: IgnorePointer(
+                          ignoring: _page == 0,
+                          child: IconButton(
+                            key: const ValueKey('welcome-back'),
+                            tooltip: 'Back',
+                            icon: const Icon(Icons.arrow_back_rounded),
+                            onPressed: () => _goTo(_page - 1),
+                          ),
                         ),
                       ),
-                    ),
+                      const Spacer(),
+                      AnimatedOpacity(
+                        opacity: _isLast ? 0 : 1,
+                        duration: VauletoMotion.fast,
+                        child: IgnorePointer(
+                          ignoring: _isLast,
+                          child: TextButton(
+                            key: const ValueKey('welcome-skip'),
+                            onPressed: widget.isFirstLaunch
+                                ? () => _goTo(_welcomePages.length - 1)
+                                : _close,
+                            child: const Text('Skip'),
+                          ),
+                        ),
+                      ),
+                    ],
                   ),
                 ),
               ),
@@ -184,22 +235,27 @@ class _OnboardingGuideScreenState extends State<OnboardingGuideScreen> {
                   },
                 ),
               ),
-              Row(
-                mainAxisAlignment: MainAxisAlignment.center,
-                children: [
-                  for (var i = 0; i < _welcomePages.length; i++)
-                    AnimatedContainer(
-                      duration: VauletoMotion.fast,
-                      curve: Curves.easeOutCubic,
-                      margin: const EdgeInsets.symmetric(horizontal: 4),
-                      width: i == _page ? 24 : 8,
-                      height: 8,
-                      decoration: BoxDecoration(
-                        color: i == _page ? cs.primary : cs.outlineVariant,
-                        borderRadius: BorderRadius.circular(4),
-                      ),
-                    ),
-                ],
+              Semantics(
+                label: 'Page ${_page + 1} of ${_welcomePages.length}',
+                child: ExcludeSemantics(
+                  child: Row(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      for (var i = 0; i < _welcomePages.length; i++)
+                        AnimatedContainer(
+                          duration: VauletoMotion.fast,
+                          curve: Curves.easeOutCubic,
+                          margin: const EdgeInsets.symmetric(horizontal: 4),
+                          width: i == _page ? 24 : 8,
+                          height: 8,
+                          decoration: BoxDecoration(
+                            color: i == _page ? cs.primary : cs.outlineVariant,
+                            borderRadius: BorderRadius.circular(4),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
               ),
               const SizedBox(height: 16),
               Padding(
@@ -321,19 +377,56 @@ class _WelcomeBody extends StatelessWidget {
     final cs = theme.colorScheme;
     return LayoutBuilder(
       builder: (context, c) => SingleChildScrollView(
-        padding: const EdgeInsets.symmetric(horizontal: 32),
+        padding: const EdgeInsets.symmetric(horizontal: 24),
         child: ConstrainedBox(
           constraints: BoxConstraints(minHeight: c.maxHeight),
           child: Column(
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
-              AnimatedScale(
-                scale: active ? 1 : 0.88,
-                duration: VauletoMotion.slow,
-                curve: Curves.easeOutCubic,
-                child: page.art(),
+              // Only the page in view plays its clip.
+              TickerMode(
+                enabled: active,
+                child: AnimatedScale(
+                  scale: active ? 1 : 0.92,
+                  duration: VauletoMotion.slow,
+                  curve: Curves.easeOutCubic,
+                  child: Container(
+                    width: double.infinity,
+                    constraints: const BoxConstraints(maxWidth: 440),
+                    padding: const EdgeInsets.all(12),
+                    alignment: Alignment.center,
+                    decoration: BoxDecoration(
+                      color: cs.surfaceContainerLow,
+                      borderRadius: BorderRadius.circular(28),
+                      border: Border.all(
+                        color: cs.outlineVariant.withValues(alpha: 0.6),
+                      ),
+                    ),
+                    child: page.visual(),
+                  ),
+                ),
               ),
-              const SizedBox(height: 32),
+              const SizedBox(height: 28),
+              if (page.optional) ...[
+                Container(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10,
+                    vertical: 4,
+                  ),
+                  decoration: ShapeDecoration(
+                    color: cs.secondaryContainer,
+                    shape: const StadiumBorder(),
+                  ),
+                  child: Text(
+                    'Optional',
+                    style: theme.textTheme.labelMedium?.copyWith(
+                      color: cs.onSecondaryContainer,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                ),
+                const SizedBox(height: 10),
+              ],
               Text(
                 page.title,
                 textAlign: TextAlign.center,
@@ -342,12 +435,18 @@ class _WelcomeBody extends StatelessWidget {
                 ),
               ),
               const SizedBox(height: 12),
-              Text(
-                page.body,
-                textAlign: TextAlign.center,
-                style: theme.textTheme.bodyLarge?.copyWith(
-                  color: cs.onSurfaceVariant,
-                  height: 1.45,
+              ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 400),
+                child: Text.rich(
+                  guideRichText(
+                    page.body,
+                    theme.textTheme.bodyLarge?.copyWith(
+                      color: cs.onSurfaceVariant,
+                      height: 1.45,
+                    ),
+                    cs.onSurface,
+                  ),
+                  textAlign: TextAlign.center,
                 ),
               ),
             ],

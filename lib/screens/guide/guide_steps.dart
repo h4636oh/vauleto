@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
+import '../../widgets/guide_clips.dart';
 import '../../widgets/guide_mocks.dart';
 
 /// A part of the tour, such as "Add" or "Back up".
@@ -12,7 +13,9 @@ class GuideSection {
 }
 
 /// One page of the tour. In [body], words between *stars* are button or
-/// screen names and are shown in bold.
+/// screen names and are shown in bold. Titles stay within five words and
+/// bodies within two short lines; [visual] is a looping clip (or a still
+/// mock) of the simplified screen.
 class GuideStep {
   final GuideSection section;
   final String title;
@@ -32,56 +35,64 @@ const _backup = GuideSection('Back up', LucideIcons.archive);
 const _link = GuideSection('Browser link', LucideIcons.monitorSmartphone);
 const _security = GuideSection('Security', LucideIcons.shieldCheck);
 
-const guideSections = [_add, _find, _list, _use, _share, _organise, _backup, _link, _security];
+const guideSections = [
+  _add,
+  _find,
+  _list,
+  _use,
+  _share,
+  _organise,
+  _backup,
+  _link,
+  _security,
+];
 
 final List<GuideStep> guideSteps = [
   // Add
   GuideStep(
     _add,
     'Add a document',
-    'Tap *Add* at the bottom of the screen. Choose *Auto* to scan it, or *Manual* to type it in yourself.',
+    'Tap *Add*, then *Auto* to scan it or *Manual* to type it in.',
     () => const MockAddChoice(),
   ),
   GuideStep(
     _add,
     'Let Auto fill it in',
-    'Use the camera, or pick a photo or PDF. Vauleto fills in the name, the fields and the expiry date. '
-        'It also reads the code on passports and the barcode on ID cards. Check it over and tap *Save*.',
-    () => const MockScan(),
+    'Scan it, or pick a photo or PDF. Check what fills in, then tap *Save*.',
+    () => const GuideScanClip(),
   ),
 
   // Find
   GuideStep(
     _find,
     'Search',
-    'Type in the search bar at the top: a name, a word or a few digits of a number.',
+    'Type a name, a word or a few digits in the search bar.',
     () => const MockSearch(),
   ),
   GuideStep(
     _find,
     'Filter and sort',
-    'Tap the funnel at the top, next to Settings, to show only some documents, or to change the order, '
-        'for example *Expiring soon* first.',
-    () => const MockFilterSort(),
+    'Tap the funnel to show only some documents, or to sort by *Expiring soon*.',
+    () => const GuideFilterClip(),
   ),
 
   // Your list
   GuideStep(
     _list,
-    'Swipe right to copy or share',
-    'Swipe a document to the right. *Copy* copies its main number; *Share* sends it to an app you choose.',
-    () => const MockSwipeCard(toRight: true),
+    'Swipe right to copy',
+    '*Copy* copies the main number. *Share* sends the document to an app.',
+    () => const GuideSwipeClip(),
   ),
   GuideStep(
     _list,
-    'Swipe left to edit or delete',
-    'Swipe to the left for *Edit* and *Delete*. Deleted something by mistake? Tap *Undo* straight away.',
-    () => const MockSwipeCard(toRight: false),
+    'Swipe left to edit',
+    'Swipe left for *Edit* and *Delete*. Deleted by mistake? Tap *Undo*.',
+    () => const GuideSwipeClip(toRight: false),
   ),
   GuideStep(
     _list,
-    'Press and hold for everything',
-    'Press and hold a document to see all its actions in one place, including *Add to favorites*.',
+    'Hold for every action',
+    'Press and hold a document for all its actions, like *Add to favorites*.',
     () => const MockSheet(
       title: 'Passport',
       items: [
@@ -99,47 +110,45 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _use,
     'Open a document',
-    'Tap a document to open it. Its pages are at the top: swipe to flip through them, and tap one to see it full size.',
+    'Swipe through its pages at the top. Tap a page to see it full size.',
     () => const MockPages(),
   ),
   GuideStep(
     _use,
-    'Tap a field to copy it',
-    'Tap any field to copy it. To keep it private, the copy is wiped from the clipboard after 30 seconds.',
-    () => const MockCopyField(),
+    'Tap a field to copy',
+    'The copy is wiped from the clipboard after 30 seconds.',
+    () => const GuideCopyFieldClip(),
   ),
   GuideStep(
     _use,
-    'Press and hold a field for more',
-    'Press and hold a field to *Copy value*, *Share field*, or *Send to computer* when a browser is linked.',
+    'Hold a field for more',
+    '*Copy value*, *Share field*, or *Send to computer* once a browser is linked.',
     () => const MockFieldMenu(),
   ),
   GuideStep(
     _use,
-    'Show it to someone',
-    'At a counter or a hotel desk, open the ⋮ menu at the top and tap *Present*. The document fills the screen, bright and large. '
-        'To leave, press and hold, then use your fingerprint or PIN, so nobody can look through your other documents.',
-    () => const MockPresent(),
+    'Show it at a counter',
+    'Tap ⋮, then *Present*. To leave, press and hold, then unlock.',
+    () => const GuidePresentClip(),
   ),
 
   // Share
   GuideStep(
     _share,
-    'Share only what you need',
-    'In a document, tap ⋮ and then *Share*. Tick just the parts to send: the text, some photos, or a PDF.',
+    'Share only what\'s needed',
+    'Tap ⋮, then *Share*. Tick just the text, photos or PDF to send.',
     () => const MockShareSheet(),
   ),
   GuideStep(
     _share,
     'Black out private parts',
-    'Tap *Mask* next to a photo and drag over anything you want hidden, like a number. '
-        'Only the shared copy is changed; your original stays as it is.',
-    () => const MockMask(),
+    'Tap *Mask* and drag over a number. Only the shared copy changes.',
+    () => const GuideMaskShareClip(),
   ),
   GuideStep(
     _share,
     'Make a PDF',
-    'Tap ⋮ and then *Export as PDF* to turn the pages, plus a page of details, into one tidy file.',
+    'Tap ⋮, then *Export as PDF*: the pages and details in one file.',
     () => const MockPdf(),
   ),
 
@@ -147,20 +156,19 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _organise,
     'Tags and favorites',
-    'When you edit a document, add *Tags* such as Travel or Bills. Tap the star to add it to your favorites.',
+    'Add *Tags* like Travel or Bills when you edit. Tap the star to favorite.',
     () => const MockTags(),
   ),
   GuideStep(
     _organise,
-    'Never miss an expiry date',
-    'Under *Dates*, set the *Expiry date* and a *Reminder*. Vauleto reminds you in time, '
-        'and the list shows what is expiring soon.',
+    'Never miss an expiry',
+    'Under *Dates*, set the *Expiry date* and a *Reminder*.',
     () => const MockDates(),
   ),
   GuideStep(
     _organise,
-    'Keep papers for your family',
-    'Under *Belongs to*, choose who a document is for. Tap a name at the top of the list to see only their documents.',
+    'Papers for your family',
+    'Choose who it *Belongs to*. Tap a name at the top to see theirs.',
     () => const MockPeople(),
   ),
 
@@ -168,20 +176,19 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _backup,
     'Make a backup',
-    'Your documents live only on this phone, so keep a backup. Go to *Settings*, then *Backup and restore*. '
-        'Choose a backup password, tap *Create backup*, and save the file somewhere safe.',
-    () => const MockBackup(),
+    '*Settings* › *Backup and restore*: pick a password, tap *Create backup*.',
+    () => const GuideBackupClip(),
   ),
   GuideStep(
     _backup,
     'Restore on a new phone',
-    'Open *Restore*, choose the backup file and type its backup password. Without that password, nobody can open the file, not even you.',
+    'Pick the file and type its password. Without it, nobody can open it.',
     () => const MockBackup(restore: true),
   ),
   GuideStep(
     _backup,
     'Automatic backups',
-    'Turn on *Automatic backups* and choose a folder. Vauleto then saves a fresh backup there by itself.',
+    'Turn on *Automatic backups* and pick a folder. Fresh backups land there.',
     () => const MockAutoBackup(),
   ),
 
@@ -189,34 +196,27 @@ final List<GuideStep> guideSteps = [
   GuideStep(
     _link,
     'Pair your computer',
-    'Install the Vauleto Link extension in Chrome or Firefox and choose *Pair with phone*. On the phone, go to '
-        '*Settings*, then *Browser link*, turn it on, tap *Pair a browser* and scan the code. That\'s all: the '
-        'extension finds your phone and connects by itself.',
-    () => const MockBrowserLink(pairing: true),
+    'Add the Vauleto Link extension. In *Settings* › *Browser link*, scan its code.',
+    () => const GuideLinkClip(pairing: true),
   ),
   GuideStep(
     _link,
-    'Copy to your computer',
-    'Open the extension to copy fields and scans straight into a website. It reconnects by itself while Vauleto '
-        'is unlocked; your phone shows when it does, with *Disconnect*. To use it while Vauleto is locked, turn on '
-        '*Use while locked* for that browser and choose a PIN: you type it in the extension, and your phone '
-        'shows each use.',
-    () => const MockBrowserLink(),
+    'Send fields to websites',
+    'Copy fields over Wi-Fi while unlocked. *Use while locked* adds a PIN.',
+    () => const GuideLinkClip(),
   ),
 
   // Security
   GuideStep(
     _security,
-    'Unlock with your fingerprint',
-    'Vauleto opens with your fingerprint or PIN, and locks again when you leave the app. '
-        'You can choose when in *Settings*, under *Lock after leaving*.',
-    () => const MockUnlock(),
+    'Locks when you leave',
+    'Open it with your fingerprint or PIN. Change when in *Lock after leaving*.',
+    () => const GuideUnlockClip(),
   ),
   GuideStep(
     _security,
     'Private by design',
-    'Everything is encrypted on this phone. Only your fingerprint or PIN can open it. '
-        'There is no account and no cloud, and nothing is uploaded.',
-    () => const MockPrivacy(),
+    'Encrypted on this phone. No account, no cloud, nothing uploaded.',
+    () => const GuideWelcomeClip(),
   ),
 ];

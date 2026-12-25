@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
 import '../link/link_controller.dart';
+import '../link/link_crypto.dart';
 import '../link/link_escrow.dart';
 import '../link/link_locked_ui.dart';
 import '../link/link_overlay.dart';
@@ -124,60 +125,17 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
   }
 
   Future<void> _pair() async {
-    final camera = await showModalBottomSheet<bool>(
+    final picked = await showModalBottomSheet<_PairSheetResult>(
       context: context,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 4),
-              child: Text(
-                'Pair a new browser',
-                style: Theme.of(ctx).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.bold),
-              ),
-            ),
-            Padding(
-              padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
-              child: Text(
-                'In the extension on your computer, choose "Pair with phone". Then scan its code.',
-                style: Theme.of(ctx).textTheme.bodyMedium?.copyWith(color: Theme.of(ctx).colorScheme.onSurfaceVariant),
-              ),
-            ),
-            SettingsTile(icon: LucideIcons.camera, title: 'Scan with camera', onTap: () => Navigator.pop(ctx, true)),
-            SettingsTile(
-              icon: LucideIcons.image,
-              title: 'Choose a picture of the code',
-              onTap: () => Navigator.pop(ctx, false),
-            ),
-            const SettingsFooter(
-                'Only scan a code from your own browser. It connects right away; later connections ask you first '
-                '(you can turn that off for the browser).'),
-          ],
-        ),
-      ),
+      isScrollControlled: true,
+      builder: (ctx) => const PairBrowserSheet(),
     );
-    if (camera == null || !mounted) return;
-    final PairingScanResult result;
-    try {
-      result = await scanPairingCode(camera: camera);
-    } catch (e) {
-      _snack('Could not read the picture');
-      return;
-    }
-    if (!mounted) return;
-    switch (result) {
-      case PairingScanCancelled():
-        return;
-      case PairingScanNoCode():
-        _snack('No Vauleto pairing code found. Hold the phone steady and fill the frame with the code.');
-        return;
-      case PairingScanOutdated():
-        _snack('This browser extension is out of date. Update Vauleto Link in the browser, then pair again.');
-        return;
-      case PairingScanFound(:final code):
+    if (picked == null || !mounted) return;
+    switch (picked) {
+      case _PairSheetHelp():
+        await _open(const LinkSetupScreen());
+      case _PairSheetCode(:final code):
         // Scanning the code is the approval: no extra dialog, and the
         // browser's first connection goes through without an Allow tap.
         // Later connections ask first ("Ask before connecting", on by
@@ -207,6 +165,29 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
     if (ok != true) return;
     await _escrow.disableAll();
     _snack('Browsers now work only while Vauleto is unlocked');
+  }
+
+  /// The Security section's "Use while locked" row: which browsers have it.
+  String _lockedSummary() {
+    final on = _escrow.browsers.value;
+    if (on.isEmpty) return 'Off for every browser';
+    if (on.length == 1) {
+      final name = _paired.where((b) => on.containsKey(b.id)).firstOrNull?.name;
+      if (name != null) return 'On for $name';
+    }
+    return 'On for ${on.length} browsers';
+  }
+
+  /// Off: stops it for every browser (after asking). On needs a PIN per
+  /// browser, set on that browser's page.
+  Future<void> _toggleLocked(bool on) async {
+    if (!on) return _disableAllLocked();
+    final usable = _paired.where((b) => !b.outdated).toList();
+    if (usable.length == 1) {
+      await _open(LinkBrowserScreen(browser: usable.single));
+    } else {
+      _snack('Open a browser below to turn it on with a PIN');
+    }
   }
 
   /// "Connected · Use while locked until 3 Jan" or "Last used 2 h ago".
@@ -312,13 +293,13 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
                   const SettingsSectionHeader('Security'),
                   SettingsGroup(
                     children: [
-                      if (_escrow.browsers.value.isNotEmpty)
-                        SettingsTile(
-                          icon: LucideIcons.shieldOff,
-                          title: 'Stop all access while locked',
-                          subtitle: 'Browsers then work only while Vauleto is unlocked',
-                          destructive: true,
-                          onTap: _disableAllLocked,
+                      if (_paired.isNotEmpty)
+                        SettingsSwitchTile(
+                          icon: LucideIcons.lockKeyhole,
+                          title: 'Use while locked',
+                          subtitle: _lockedSummary(),
+                          value: _escrow.browsers.value.isNotEmpty,
+                          onChanged: _toggleLocked,
                         ),
                       SettingsTile(
                         icon: LucideIcons.shieldCheck,
@@ -352,6 +333,172 @@ class _LinkScreenState extends ConsumerState<LinkScreen> {
                 ],
               ),
             ),
+    );
+  }
+}
+
+/// What [PairBrowserSheet] closes with: a scanned code, or "How to set up".
+sealed class _PairSheetResult {
+  const _PairSheetResult();
+}
+
+class _PairSheetCode extends _PairSheetResult {
+  const _PairSheetCode(this.code);
+  final LinkPairingCode code;
+}
+
+class _PairSheetHelp extends _PairSheetResult {
+  const _PairSheetHelp();
+}
+
+/// The "Pair a browser" sheet: a short how-to, "Scan code" (live scanner)
+/// and "Choose a photo" (a screenshot or picture of the code). Problems
+/// (no code, outdated extension) show in the sheet so the user can try
+/// again; a found code closes it and the screen pairs the browser.
+@visibleForTesting
+class PairBrowserSheet extends StatefulWidget {
+  const PairBrowserSheet({super.key});
+
+  @override
+  State<PairBrowserSheet> createState() => _PairBrowserSheetState();
+}
+
+class _PairBrowserSheetState extends State<PairBrowserSheet> {
+  bool _busy = false;
+  String? _status; // progress line
+  String? _error; // last problem
+
+  Future<void> _run(Future<PairingScanResult> Function() scan, {required bool live}) async {
+    setState(() {
+      _busy = true;
+      _status = null;
+      _error = null;
+    });
+    final PairingScanResult result;
+    try {
+      result = await scan();
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _status = null;
+          _error = live ? 'Could not scan. Try again, or choose a photo of the code.' : 'Could not read the picture.';
+        });
+      }
+      return;
+    }
+    if (!mounted) return;
+    if (result case PairingScanFound(:final code)) {
+      Navigator.pop(context, _PairSheetCode(code));
+      return;
+    }
+    setState(() {
+      _busy = false;
+      _status = null;
+      _error = switch (result) {
+        PairingScanNoCode() =>
+          live
+              ? 'That isn\'t a Vauleto pairing code. Scan the code shown by Vauleto Link in your browser.'
+              : 'No Vauleto pairing code found in the picture. Use a clear screenshot of the whole code.',
+        PairingScanOutdated() =>
+          'This browser extension is out of date. Update Vauleto Link in the browser, then pair again.',
+        _ => null, // cancelled
+      };
+    });
+  }
+
+  void _scan() => _run(
+    () => scanPairingCodeLive(
+      onPreparing: () {
+        if (mounted) setState(() => _status = 'Getting the scanner ready…');
+      },
+    ),
+    live: true,
+  );
+
+  void _photo() => _run(() => scanPairingCode(camera: false), live: false);
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final cs = theme.colorScheme;
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 8),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            const SettingsSheetTitle('Pair a browser'),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+              child: Text(
+                'Open Vauleto Link in your browser and choose "Pair with phone". Then scan the code it shows.',
+                style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
+              ),
+            ),
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: FilledButton.icon(
+                key: const ValueKey('pair-scan'),
+                style: FilledButton.styleFrom(minimumSize: const Size.fromHeight(52)),
+                onPressed: _busy ? null : _scan,
+                icon: const Icon(LucideIcons.scanQrCode),
+                label: const Text('Scan code'),
+              ),
+            ),
+            const SizedBox(height: 8),
+            SettingsGroup(
+              children: [
+                SettingsTile(
+                  icon: LucideIcons.image,
+                  title: 'Choose a photo',
+                  subtitle: 'A screenshot or picture of the code',
+                  enabled: !_busy,
+                  onTap: _busy ? null : _photo,
+                ),
+              ],
+            ),
+            if (_status != null || _error != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 12, 24, 0),
+                child: Row(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    if (_status != null)
+                      const SizedBox(width: 18, height: 18, child: CircularProgressIndicator(strokeWidth: 2))
+                    else
+                      Icon(LucideIcons.circleAlert, size: 18, color: cs.error),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Text(
+                        _status ?? _error!,
+                        style: theme.textTheme.bodyMedium?.copyWith(
+                          color: _status != null ? cs.onSurfaceVariant : cs.error,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            const SettingsFooter(
+              'Only scan a code from your own browser. It connects right away; later connections ask you first '
+              '(you can turn that off for the browser).',
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 12),
+                child: TextButton.icon(
+                  onPressed: _busy ? null : () => Navigator.pop(context, const _PairSheetHelp()),
+                  icon: const Icon(LucideIcons.circleHelp, size: 18),
+                  label: const Text('How to set up'),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }

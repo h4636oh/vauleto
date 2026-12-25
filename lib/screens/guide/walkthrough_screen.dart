@@ -13,14 +13,20 @@ class WalkthroughScreen extends StatefulWidget {
   /// Called from the map's "See the welcome again". Hidden when null.
   final VoidCallback? onShowWelcome;
 
-  const WalkthroughScreen({super.key, this.initialPage = 0, this.onShowWelcome});
+  const WalkthroughScreen({
+    super.key,
+    this.initialPage = 0,
+    this.onShowWelcome,
+  });
 
   @override
   State<WalkthroughScreen> createState() => _WalkthroughScreenState();
 }
 
 class _WalkthroughScreenState extends State<WalkthroughScreen> {
-  late final PageController _controller = PageController(initialPage: widget.initialPage);
+  late final PageController _controller = PageController(
+    initialPage: widget.initialPage,
+  );
   late int _page = widget.initialPage;
 
   int get _pageCount => guideSteps.length + 1;
@@ -40,7 +46,11 @@ class _WalkthroughScreenState extends State<WalkthroughScreen> {
       // Far jumps: cut straight there rather than scroll past every step.
       _controller.jumpToPage(page);
     } else {
-      _controller.animateToPage(page, duration: VauletoMotion.normal, curve: Curves.easeOutCubic);
+      _controller.animateToPage(
+        page,
+        duration: VauletoMotion.normal,
+        curve: Curves.easeOutCubic,
+      );
     }
   }
 
@@ -67,7 +77,9 @@ class _WalkthroughScreenState extends State<WalkthroughScreen> {
                 padding: const EdgeInsets.fromLTRB(24, 0, 24, 8),
                 child: Text(
                   'Jump to',
-                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(fontWeight: FontWeight.w700),
+                  style: Theme.of(ctx).textTheme.titleMedium?.copyWith(
+                    fontWeight: FontWeight.w700,
+                  ),
                 ),
               ),
               for (final s in guideSections)
@@ -96,7 +108,11 @@ class _WalkthroughScreenState extends State<WalkthroughScreen> {
 
     return Scaffold(
       appBar: AppBar(
-        leading: IconButton(tooltip: 'Close', icon: const Icon(Icons.close_rounded), onPressed: _close),
+        leading: IconButton(
+          tooltip: 'Close',
+          icon: const Icon(Icons.close_rounded),
+          onPressed: _close,
+        ),
         title: const Text('How to use Vauleto'),
         actions: [
           IconButton(
@@ -128,14 +144,19 @@ class _WalkthroughScreenState extends State<WalkthroughScreen> {
                                   alignment: Alignment.centerLeft,
                                   child: AnimatedSwitcher(
                                     duration: VauletoMotion.fast,
-                                    child: _SectionChip(key: ValueKey(step.section.name), section: step.section),
+                                    child: _SectionChip(
+                                      key: ValueKey(step.section.name),
+                                      section: step.section,
+                                    ),
                                   ),
                                 ),
                               ),
                               const SizedBox(width: 12),
                               Text(
                                 'Step $_page of ${guideSteps.length}',
-                                style: theme.textTheme.labelMedium?.copyWith(color: cs.onSurfaceVariant),
+                                style: theme.textTheme.labelMedium?.copyWith(
+                                  color: cs.onSurfaceVariant,
+                                ),
                               ),
                             ],
                           ),
@@ -164,9 +185,16 @@ class _WalkthroughScreenState extends State<WalkthroughScreen> {
                 onPageChanged: (i) => setState(() => _page = i),
                 itemBuilder: (context, i) {
                   if (i == 0) {
-                    return _SectionMap(onPick: _jumpToSection, onShowWelcome: widget.onShowWelcome);
+                    return _SectionMap(
+                      onPick: _jumpToSection,
+                      onShowWelcome: widget.onShowWelcome,
+                    );
                   }
-                  return _StepPage(key: ValueKey('guide-step-$i'), step: guideSteps[i - 1], active: i == _page);
+                  return _StepPage(
+                    key: ValueKey('guide-step-$i'),
+                    step: guideSteps[i - 1],
+                    active: i == _page,
+                  );
                 },
               ),
             ),
@@ -196,7 +224,11 @@ class _WalkthroughScreenState extends State<WalkthroughScreen> {
                         Expanded(
                           child: FilledButton.icon(
                             key: const ValueKey('guide-next'),
-                            icon: Icon(_isLast ? Icons.check_rounded : Icons.arrow_forward_rounded),
+                            icon: Icon(
+                              _isLast
+                                  ? Icons.check_rounded
+                                  : Icons.arrow_forward_rounded,
+                            ),
                             label: Text(_isLast ? 'Done' : 'Next'),
                             onPressed: _isLast
                                 ? () {
@@ -226,7 +258,10 @@ class _SectionChip extends StatelessWidget {
     final cs = Theme.of(context).colorScheme;
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      decoration: ShapeDecoration(color: cs.primaryContainer, shape: const StadiumBorder()),
+      decoration: ShapeDecoration(
+        color: cs.primaryContainer,
+        shape: const StadiumBorder(),
+      ),
       child: Row(
         mainAxisSize: MainAxisSize.min,
         children: [
@@ -237,9 +272,10 @@ class _SectionChip extends StatelessWidget {
               section.name,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: Theme.of(
-                context,
-              ).textTheme.labelLarge?.copyWith(color: cs.onPrimaryContainer, fontWeight: FontWeight.w600),
+              style: Theme.of(context).textTheme.labelLarge?.copyWith(
+                color: cs.onPrimaryContainer,
+                fontWeight: FontWeight.w600,
+              ),
             ),
           ),
         ],
@@ -264,7 +300,10 @@ class _SectionMap extends StatelessWidget {
       children: [
         Text(
           'A short tour of everything Vauleto can do. Follow it step by step, or tap a topic to go straight there.',
-          style: theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant, height: 1.4),
+          style: theme.textTheme.bodyLarge?.copyWith(
+            color: cs.onSurfaceVariant,
+            height: 1.4,
+          ),
         ),
         const SizedBox(height: 16),
         for (final (i, s) in guideSections.indexed)
@@ -279,7 +318,10 @@ class _SectionMap extends StatelessWidget {
                   borderRadius: BorderRadius.circular(20),
                   onTap: () => onPick(s),
                   child: Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 14,
+                      vertical: 12,
+                    ),
                     child: Row(
                       children: [
                         Container(
@@ -289,24 +331,42 @@ class _SectionMap extends StatelessWidget {
                             color: cs.primaryContainer,
                             borderRadius: BorderRadius.circular(12),
                           ),
-                          child: Icon(s.icon, size: 20, color: cs.onPrimaryContainer),
+                          child: Icon(
+                            s.icon,
+                            size: 20,
+                            color: cs.onPrimaryContainer,
+                          ),
                         ),
                         const SizedBox(width: 14),
                         Expanded(
                           child: Column(
                             crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Text(s.name, style: theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w700)),
                               Text(
-                                guideSteps.where((g) => g.section == s).map((g) => g.title).join(' · '),
+                                s.name,
+                                style: theme.textTheme.titleSmall?.copyWith(
+                                  fontWeight: FontWeight.w700,
+                                ),
+                              ),
+                              Text(
+                                guideSteps
+                                    .where((g) => g.section == s)
+                                    .map((g) => g.title)
+                                    .join(' · '),
                                 maxLines: 2,
                                 overflow: TextOverflow.ellipsis,
-                                style: theme.textTheme.bodySmall?.copyWith(color: cs.onSurfaceVariant),
+                                style: theme.textTheme.bodySmall?.copyWith(
+                                  color: cs.onSurfaceVariant,
+                                ),
                               ),
                             ],
                           ),
                         ),
-                        Icon(LucideIcons.chevronRight, size: 18, color: cs.onSurfaceVariant),
+                        Icon(
+                          LucideIcons.chevronRight,
+                          size: 18,
+                          color: cs.onSurfaceVariant,
+                        ),
                       ],
                     ),
                   ),
@@ -319,7 +379,10 @@ class _SectionMap extends StatelessWidget {
             padding: const EdgeInsets.only(top: 4),
             child: SizedBox(
               width: double.infinity,
-              child: TextButton(onPressed: onShowWelcome, child: const Text('See the welcome again')),
+              child: TextButton(
+                onPressed: onShowWelcome,
+                child: const Text('See the welcome again'),
+              ),
             ),
           ),
       ],
@@ -355,15 +418,21 @@ class _StepPage extends StatelessWidget {
                     curve: Curves.easeOutCubic,
                     child: Container(
                       width: double.infinity,
-                      constraints: const BoxConstraints(minHeight: 220, maxWidth: 440),
+                      constraints: const BoxConstraints(
+                        minHeight: 220,
+                        maxWidth: 440,
+                      ),
                       padding: const EdgeInsets.all(18),
                       alignment: Alignment.center,
                       decoration: BoxDecoration(
                         color: cs.surfaceContainerLow,
                         borderRadius: BorderRadius.circular(28),
-                        border: Border.all(color: cs.outlineVariant.withValues(alpha: 0.6)),
+                        border: Border.all(
+                          color: cs.outlineVariant.withValues(alpha: 0.6),
+                        ),
                       ),
-                      child: step.visual(),
+                      // Only the step in view plays its clip.
+                      child: TickerMode(enabled: active, child: step.visual()),
                     ),
                   ),
                 ),
@@ -372,13 +441,18 @@ class _StepPage extends StatelessWidget {
               Text(
                 step.title,
                 textAlign: TextAlign.center,
-                style: theme.textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.bold),
+                style: theme.textTheme.headlineSmall?.copyWith(
+                  fontWeight: FontWeight.bold,
+                ),
               ),
               const SizedBox(height: 10),
               Text.rich(
                 guideRichText(
                   step.body,
-                  theme.textTheme.bodyLarge?.copyWith(color: cs.onSurfaceVariant, height: 1.45),
+                  theme.textTheme.bodyLarge?.copyWith(
+                    color: cs.onSurfaceVariant,
+                    height: 1.45,
+                  ),
                   cs.onSurface,
                 ),
                 textAlign: TextAlign.center,
@@ -400,7 +474,9 @@ TextSpan guideRichText(String text, TextStyle? style, Color strong) {
       for (var i = 0; i < parts.length; i++)
         TextSpan(
           text: parts[i],
-          style: i.isOdd ? TextStyle(fontWeight: FontWeight.w700, color: strong) : null,
+          style: i.isOdd
+              ? TextStyle(fontWeight: FontWeight.w700, color: strong)
+              : null,
         ),
     ],
   );

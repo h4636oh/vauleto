@@ -2,6 +2,7 @@
 // setup page (what it allows, PIN, expiry), the row subtitles and the access
 // log. The escrow itself is lib/link/link_escrow.dart.
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:lucide_icons_flutter/lucide_icons.dart';
 
@@ -47,7 +48,9 @@ class _SetupPageState extends State<_SetupPage> {
   final _confirm = TextEditingController();
   final _pinFocus = FocusNode();
   int _step = 0;
-  bool _letters = false;
+  /// Letters and numbers (the default), or numbers only: only picks the
+  /// keyboard and the hint; [linkPinProblem] accepts either kind of PIN.
+  bool _letters = true;
   bool _show = false;
   int _lifetime = 1; // 7 days
   String? _error;
@@ -189,17 +192,34 @@ class _SetupPageState extends State<_SetupPage> {
         ),
       ];
 
+  /// Switches the keyboard; a PIN typed with letters does not fit "Numbers
+  /// only", so both fields start over then.
+  void _setLetters(bool letters) {
+    if (letters == _letters) return;
+    final digits = RegExp(r'^\d*$');
+    setState(() {
+      _letters = letters;
+      _error = null;
+      if (!letters && !(digits.hasMatch(_pin.text) && digits.hasMatch(_confirm.text))) {
+        _pin.clear();
+        _confirm.clear();
+      }
+    });
+    _pinFocus.requestFocus();
+  }
+
   List<Widget> _pinStep(ThemeData theme) {
     final cs = theme.colorScheme;
     final pin = _pin.text;
     final strength = pin.isEmpty ? null : linkPinStrength(pin);
     final (hint, hintColor) = switch (strength) {
-      null => ('$linkPinRule.', cs.onSurfaceVariant),
+      null => (_letters ? lockedPinRuleLetters : lockedPinRuleDigits, cs.onSurfaceVariant),
       0 => (linkPinProblem(pin) ?? linkPinRule, cs.error),
       1 => ('Good. Longer is stronger.', cs.tertiary),
       _ => ('Strong.', cs.primary),
     };
     final keyboard = _letters ? TextInputType.visiblePassword : TextInputType.number;
+    final formatters = _letters ? null : [FilteringTextInputFormatter.digitsOnly];
     return [
       Padding(
         padding: const EdgeInsets.fromLTRB(24, 8, 24, 0),
@@ -211,12 +231,27 @@ class _SetupPageState extends State<_SetupPage> {
               style: theme.textTheme.bodyMedium?.copyWith(color: cs.onSurfaceVariant),
             ),
             const SizedBox(height: 16),
+            SizedBox(
+              width: double.infinity,
+              child: SegmentedButton<bool>(
+                key: const Key('locked-pin-kind'),
+                segments: const [
+                  ButtonSegment(value: true, icon: Icon(LucideIcons.caseSensitive), label: Text('Letters & numbers')),
+                  ButtonSegment(value: false, icon: Icon(LucideIcons.hash), label: Text('Numbers only')),
+                ],
+                selected: {_letters},
+                showSelectedIcon: false,
+                onSelectionChanged: (v) => _setLetters(v.first),
+              ),
+            ),
+            const SizedBox(height: 12),
             TextField(
               key: const Key('locked-pin'),
               controller: _pin,
               focusNode: _pinFocus,
               obscureText: !_show,
               keyboardType: keyboard,
+              inputFormatters: formatters,
               autocorrect: false,
               enableSuggestions: false,
               maxLength: 64,
@@ -236,20 +271,13 @@ class _SetupPageState extends State<_SetupPage> {
               padding: const EdgeInsets.fromLTRB(4, 6, 4, 0),
               child: Text(hint, style: theme.textTheme.bodySmall?.copyWith(color: hintColor)),
             ),
-            Align(
-              alignment: Alignment.centerLeft,
-              child: TextButton.icon(
-                onPressed: () => setState(() => _letters = !_letters),
-                icon: Icon(_letters ? LucideIcons.hash : LucideIcons.caseSensitive, size: 18),
-                label: Text(_letters ? 'Digits only' : 'Use letters too'),
-              ),
-            ),
-            const SizedBox(height: 4),
+            const SizedBox(height: 12),
             TextField(
               key: const Key('locked-pin-confirm'),
               controller: _confirm,
               obscureText: !_show,
               keyboardType: keyboard,
+              inputFormatters: formatters,
               autocorrect: false,
               enableSuggestions: false,
               maxLength: 64,
@@ -284,6 +312,10 @@ class _SetupPageState extends State<_SetupPage> {
         ),
       ];
 }
+
+/// The PIN hint for each keyboard (both kinds are always accepted).
+const lockedPinRuleLetters = 'At least 8 characters, including a letter.';
+const lockedPinRuleDigits = 'At least 10 digits, not a run like 1234567890.';
 
 /// The short warning shown wherever "Never" expiry is chosen or on.
 const lockedNeverWarning =

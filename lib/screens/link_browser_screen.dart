@@ -16,6 +16,7 @@ import '../security/crypto_service.dart';
 import '../security/native_bridge.dart';
 import '../widgets/app_snack.dart';
 import '../widgets/settings_tiles.dart';
+import 'link_locked_info_screen.dart';
 
 /// "2 h ago", "Yesterday", "3 Jan" for when a browser was last used.
 String linkAgo(int ms, {DateTime? now}) {
@@ -150,6 +151,21 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
     _snack('${_b.name} will ask for the PIN again');
   }
 
+  /// The explanation page, with this browser's status and main action.
+  void _openInfo() {
+    Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) => UseWhileLockedInfoScreen(
+        browserName: _b.name,
+        browserId: _b.id,
+        browsers: _escrow.browsers,
+        onTurnOn: _enableLocked,
+        onChangePin: _enableLocked,
+        onTurnOff: () => _setLocked(false),
+        onForget: _forget,
+      ),
+    ));
+  }
+
   Future<void> _remove() async {
     final ok = await showDialog<bool>(
       context: context,
@@ -275,6 +291,13 @@ class _LinkBrowserScreenState extends ConsumerState<LinkBrowserScreen> {
                     onTap: _forget,
                   ),
               ],
+              SettingsTile(
+                icon: LucideIcons.info,
+                title: 'How Use while locked works',
+                subtitle: 'What the browser can do, and how it is protected',
+                chevron: true,
+                onTap: _openInfo,
+              ),
             ],
           ),
           const SettingsSectionHeader('Recent activity'),

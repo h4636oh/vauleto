@@ -9,6 +9,7 @@ import '../security/native_bridge.dart';
 import '../widgets/app_snack.dart';
 import '../widgets/motion.dart';
 import '../widgets/settings_tiles.dart';
+import 'link_locked_info_screen.dart';
 
 /// The three steps, as numbered rows.
 class LinkSetupScreen extends StatelessWidget {
@@ -150,26 +151,26 @@ class LinkSafetyScreen extends StatelessWidget {
       appBar: AppBar(title: const Text('How it keeps your data safe')),
       body: ListView(
         padding: const EdgeInsets.only(bottom: 24),
-        children: const [
+        children: [
           SettingsGroup(
             children: [
-              SettingsTile(
+              const SettingsTile(
                 icon: LucideIcons.wifi,
                 title: 'Stays on your Wi-Fi',
                 subtitle: 'Nothing goes through the internet',
               ),
-              SettingsTile(icon: LucideIcons.lock, title: 'Encrypted', subtitle: 'Every connection is encrypted'),
-              SettingsTile(
+              const SettingsTile(icon: LucideIcons.lock, title: 'Encrypted', subtitle: 'Every connection is encrypted'),
+              const SettingsTile(
                 icon: LucideIcons.scanQrCode,
                 title: 'Only browsers you pair',
                 subtitle: 'Pairing needs the code shown in your browser',
               ),
-              SettingsTile(
+              const SettingsTile(
                 icon: LucideIcons.bell,
                 title: 'You see every connection',
                 subtitle: 'A notice shows when a browser connects',
               ),
-              SettingsTile(
+              const SettingsTile(
                 icon: LucideIcons.lockKeyhole,
                 title: 'Off while Vauleto is locked',
                 subtitle: 'Unless you turn on Use while locked for a browser',
@@ -178,10 +179,14 @@ class LinkSafetyScreen extends StatelessWidget {
                 icon: LucideIcons.keyRound,
                 title: 'Use while locked needs a PIN',
                 subtitle: '5 wrong PINs turn it off. It can expire by itself.',
+                chevron: true,
+                onTap: () => Navigator.of(context).push(
+                  MaterialPageRoute<void>(builder: (_) => const UseWhileLockedInfoScreen()),
+                ),
               ),
             ],
           ),
-          SettingsFooter('You can remove a browser or stop all access while locked at any time.'),
+          const SettingsFooter('You can remove a browser or stop all access while locked at any time.'),
         ],
       ),
     );

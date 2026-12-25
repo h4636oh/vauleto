@@ -5,6 +5,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 import '../link/link_pairing.dart';
 import '../security/native_bridge.dart';
 import '../services/app_settings.dart';
+import '../services/error_log.dart';
 import '../theme/theme_controller.dart';
 import '../widgets/brand_icons.dart';
 import '../widgets/settings_tiles.dart';
@@ -12,6 +13,7 @@ import '../widgets/vauleto_app_icon.dart';
 import '../widgets/motion.dart';
 import 'onboarding_guide_screen.dart';
 import 'backup_screen.dart';
+import 'error_log_screen.dart';
 import 'link_screen.dart';
 import 'lock_settings_screen.dart';
 import 'scan_languages_screen.dart';
@@ -55,7 +57,15 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     _loadLockTimeout();
     _loadScanScripts();
     _loadStatus();
+    _loadErrorSummary();
     _version = appVersion();
+  }
+
+  String? _errorSummary;
+
+  Future<void> _loadErrorSummary() async {
+    final summary = await ErrorLog.summary();
+    if (mounted) setState(() => _errorSummary = summary);
   }
 
   late final Future<String> _version;
@@ -94,7 +104,7 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   Future<void> _open(Widget page) async {
     await VauletoMotion.push(context, page);
     if (!mounted) return;
-    await Future.wait([_loadStatus(), _loadLockTimeout(), _loadScanScripts()]);
+    await Future.wait([_loadStatus(), _loadLockTimeout(), _loadScanScripts(), _loadErrorSummary()]);
   }
 
   Future<void> _loadLockTimeout() async {
@@ -222,6 +232,13 @@ class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 title: 'License',
                 subtitle: 'GNU GPL v2',
                 onTap: () => NativeBridge.launchUrl('https://www.gnu.org/licenses/gpl-2.0.html'),
+              ),
+              SettingsTile(
+                icon: LucideIcons.bug,
+                title: 'Error log',
+                subtitle: _errorSummary,
+                chevron: true,
+                onTap: () => _open(const ErrorLogScreen()),
               ),
             ],
           ),

@@ -14,6 +14,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import '../lifecycle/app_lifecycle_manager.dart';
 import 'app_settings.dart';
 import 'scan_barcodes.dart';
+import 'error_log.dart';
 
 /// A recognised line and where it sits on its page, in image pixels.
 class OcrLine {
@@ -93,7 +94,8 @@ class DocumentScannerService {
         } on PlatformException catch (e) {
           if ((e.message ?? '').toLowerCase().contains('cancel')) return null;
           debugPrint('Document scanner unavailable, using camera: $e');
-        } catch (e) {
+        } catch (e, s) {
+          ErrorLog.record(e, s, context: 'Document scanner');
           debugPrint('Document scanner unavailable, using camera: $e');
         } finally {
           scanner.close();
@@ -415,7 +417,8 @@ class DocumentScannerService {
           barcodes: codes,
         );
       }
-    } catch (e) {
+    } catch (e, s) {
+      ErrorLog.record(e, s, context: 'Shared file');
       debugPrint('Error processing shared media: $e');
       return null;
     }
@@ -441,7 +444,8 @@ class _BarcodeReader {
           if ((b.rawValue ?? '').isNotEmpty || (b.rawBytes?.isNotEmpty ?? false))
             ScanBarcode(format: b.format.name, text: b.rawValue, bytes: b.rawBytes),
       ];
-    } catch (e) {
+    } catch (e, s) {
+      ErrorLog.record(e, s, context: 'Barcode scan');
       debugPrint('Barcode scan unavailable: $e');
       return const [];
     }

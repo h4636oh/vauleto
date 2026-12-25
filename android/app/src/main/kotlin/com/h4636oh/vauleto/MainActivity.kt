@@ -168,11 +168,13 @@ class MainActivity : FlutterFragmentActivity() {
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        CrashLog.register(flutterEngine.dartExecutor.binaryMessenger, this)
         KeyGuard.register(flutterEngine.dartExecutor.binaryMessenger, this)
         DisplayControl.register(flutterEngine.dartExecutor.binaryMessenger, this)
         BackupFolder.register(flutterEngine.dartExecutor.binaryMessenger, this)
         LinkNetwork.register(flutterEngine.dartExecutor.binaryMessenger, this)
         LinkEscrowStore.register(flutterEngine.dartExecutor.binaryMessenger, this)
+        QrScanner.register(flutterEngine.dartExecutor.binaryMessenger, this)
         publishAppShortcuts()
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, CHANNEL).setMethodCallHandler { call, result ->
             when (call.method) {

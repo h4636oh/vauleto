@@ -69,6 +69,8 @@ dependencies {
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-chinese:16.0.1")
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-japanese:16.0.1")
     implementation("com.google.android.gms:play-services-mlkit-text-recognition-korean:16.0.1")
+    // Live QR scanning for Browser link pairing (Play services viewfinder, no camera permission).
+    implementation("com.google.android.gms:play-services-code-scanner:16.1.0")
 }
 
 kotlin {

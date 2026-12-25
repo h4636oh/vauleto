@@ -1,11 +1,14 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:vauleto/link/link_controller.dart';
+import 'package:vauleto/link/link_crypto.dart';
 import 'package:vauleto/link/link_escrow.dart';
 import 'package:vauleto/link/link_locked_ui.dart';
+import 'package:vauleto/link/link_qr_scan.dart';
 import 'package:vauleto/screens/link_browser_screen.dart';
 import 'package:vauleto/screens/link_screen.dart';
 import 'package:vauleto/widgets/settings_tiles.dart';
@@ -37,15 +40,13 @@ Future<void> _tapRow(WidgetTester tester, String title) async {
 }
 
 const _paired = {
-  'vauleto_link_pairings_v1':
-      '[{"id":"abc","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2}]',
+  'vauleto_link_pairings_v1': '[{"id":"abc","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2}]',
 };
 
 // LinkEscrow.instance is shared by all tests and serialises work per browser
 // id, so the test that changes "Use while locked" uses a browser of its own.
 const _pairedLocked = {
-  'vauleto_link_pairings_v1':
-      '[{"id":"xyz","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2}]',
+  'vauleto_link_pairings_v1': '[{"id":"xyz","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2}]',
 };
 
 void main() {
@@ -72,7 +73,7 @@ void main() {
       expect(find.text(h), findsOneWidget);
     }
     expect(find.text('Connected now'), findsNothing);
-    expect(find.text('Stop all access while locked'), findsNothing);
+    expect(find.text('Use while locked'), findsNothing); // nothing paired
     expect(find.textContaining('address'), findsOneWidget); // only the "Having trouble?" row
   });
 
@@ -139,6 +140,60 @@ void main() {
     expect(find.text('Before you turn it on'), findsNothing);
   });
 
+  testWidgets('Security "Use while locked": off opens the only browser to turn it on', (tester) async {
+    await _open(tester, {'vauleto_link_enabled_v1': '1', ..._paired});
+    expect(_switch(tester, 'Use while locked').value, isFalse);
+    expect(find.text('Off for every browser'), findsOneWidget);
+    await _tapRow(tester, 'Use while locked');
+    expect(find.byType(LinkBrowserScreen), findsOneWidget);
+  });
+
+  testWidgets('Security "Use while locked": several browsers ask to pick one', (tester) async {
+    await _open(tester, {
+      'vauleto_link_enabled_v1': '1',
+      'vauleto_link_pairings_v1':
+          '[{"id":"abc","secret":"def","name":"Chrome on laptop","created":1700000000000,"v":2},'
+          '{"id":"ghi","secret":"def","name":"Firefox on desktop","created":1700000000001,"v":2}]',
+    });
+    await _tapRow(tester, 'Use while locked');
+    expect(find.byType(LinkBrowserScreen), findsNothing);
+    expect(find.text('Open a browser below to turn it on with a PIN'), findsOneWidget);
+  });
+
+  testWidgets('Security "Use while locked": switching off asks, then stops it for all', (tester) async {
+    final escrowCalls = <String>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+      MethodChannelLinkEscrowPlatform.channel,
+      (call) async {
+        escrowCalls.add(call.method);
+        return call.method == 'all' ? <String, String?>{} : null;
+      },
+    );
+    await _open(tester, {'vauleto_link_enabled_v1': '1', ..._pairedLocked});
+    LinkController.escrow.browsers.value = {
+      'xyz': LinkEscrowInfo(browserId: 'xyz', created: 0, expiresAt: null, failures: 0, remembered: 1),
+    };
+    await tester.pump();
+    expect(_switch(tester, 'Use while locked').value, isTrue);
+    await _tapRow(tester, 'Use while locked');
+    expect(find.text('Stop all access while locked?'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await _settle(tester);
+    expect(escrowCalls, isNot(contains('deleteAll')));
+    expect(_switch(tester, 'Use while locked').value, isTrue);
+    await _tapRow(tester, 'Use while locked');
+    await tester.tap(find.widgetWithText(FilledButton, 'Stop'));
+    await _settle(tester);
+    expect(escrowCalls, contains('deleteAll'));
+    // The escrow then publishes "none" (after writing its access log, which
+    // the shared log's chained future does not always finish under the
+    // test clock); the row follows it.
+    LinkController.escrow.browsers.value = const {};
+    await tester.pump();
+    expect(_switch(tester, 'Use while locked').value, isFalse);
+    expect(find.text('Off for every browser'), findsOneWidget);
+  });
+
   testWidgets('Details: "Use while locked" on shows its rows and turns off', (tester) async {
     await _open(tester, {'vauleto_link_enabled_v1': '1', ..._pairedLocked});
     LinkController.escrow.browsers.value = {
@@ -152,7 +207,8 @@ void main() {
     };
     await tester.pump();
     expect(find.text('Not used yet · Use while locked until Jan 3'), findsOneWidget); // the list row
-    expect(find.text('Stop all access while locked'), findsOneWidget);
+    expect(_switch(tester, 'Use while locked').value, isTrue); // Security section
+    expect(find.text('On for Chrome on laptop'), findsOneWidget);
     await _tapRow(tester, 'Chrome on laptop');
     expect(_switch(tester, 'Use while locked').value, isTrue);
     expect(find.text('On until Jan 3 14:00'), findsOneWidget);
@@ -185,14 +241,16 @@ void main() {
 
   testWidgets('"Use while locked" setup: three steps, PIN rules, confirmation, expiry', (tester) async {
     LockedSetupChoice? got;
-    await tester.pumpWidget(MaterialApp(
-      home: Builder(
-        builder: (ctx) => TextButton(
-          onPressed: () async => got = await showUseWhileLockedSetup(ctx, browserName: 'Chrome on laptop'),
-          child: const Text('open'),
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (ctx) => TextButton(
+            onPressed: () async => got = await showUseWhileLockedSetup(ctx, browserName: 'Chrome on laptop'),
+            child: const Text('open'),
+          ),
         ),
       ),
-    ));
+    );
     await tester.tap(find.text('open'));
     await tester.pumpAndSettle();
     expect(find.text('Step 1 of 3'), findsOneWidget);
@@ -231,6 +289,142 @@ void main() {
     await tester.pumpAndSettle();
     expect(got?.pin, 'Kiwi-4938');
     expect(got?.lifetime, isNull);
+  });
+
+  group('Pair a browser sheet', () {
+    final pub = b64uEncode(Uint8List.fromList(List.generate(32, (i) => i + 1)));
+    final sec = b64uEncode(Uint8List.fromList(List.generate(32, (i) => i + 2)));
+    final code = 'vauleto-pair:2:$pub:$sec:Firefox%20on%20Linux';
+    late List<String> calls;
+    late List<bool> photos;
+
+    void scanner({bool ready = true, bool prepares = true, Object? Function()? scan}) {
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        LiveQrScanner.channel,
+        (call) async {
+          calls.add(call.method);
+          return switch (call.method) {
+            'isReady' => ready,
+            'prepare' => prepares,
+            'scan' => scan!(),
+            _ => null,
+          };
+        },
+      );
+    }
+
+    setUp(() {
+      calls = [];
+      photos = [];
+      debugPhotoScan = ({required bool camera}) async {
+        photos.add(camera);
+        return const PairingScanCancelled();
+      };
+    });
+    tearDown(() {
+      debugPhotoScan = null;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger.setMockMethodCallHandler(
+        LiveQrScanner.channel,
+        null,
+      );
+    });
+
+    Future<void> openSheet(WidgetTester tester) async {
+      await _open(tester, {'vauleto_link_enabled_v1': '1'});
+      await _tapRow(tester, 'Pair a new browser');
+    }
+
+    Future<void> tapAndSettle(WidgetTester tester, Finder f) async {
+      await tester.tap(f);
+      await _settle(tester);
+      await tester.pump(const Duration(seconds: 2)); // the picker grace's tail
+    }
+
+    final scanButton = find.byKey(const ValueKey('pair-scan'));
+
+    testWidgets('shows title, how-to, Scan code, Choose a photo and help', (tester) async {
+      await openSheet(tester);
+      expect(find.byType(PairBrowserSheet), findsOneWidget);
+      expect(find.text('Pair a browser'), findsOneWidget);
+      expect(find.textContaining('Open Vauleto Link in your browser'), findsOneWidget);
+      expect(find.widgetWithText(FilledButton, 'Scan code'), findsOneWidget);
+      expect(find.text('Choose a photo'), findsOneWidget);
+      expect(find.text('How to set up'), findsWidgets); // sheet link + the Help row behind it
+      await tester.tap(find.widgetWithText(TextButton, 'How to set up'));
+      await _settle(tester);
+      expect(find.byType(PairBrowserSheet), findsNothing);
+      expect(find.text('Open the extension on your computer'), findsOneWidget);
+    });
+
+    testWidgets('live scan finds a code: sheet closes and the browser is paired', (tester) async {
+      scanner(scan: () => code);
+      await openSheet(tester);
+      await tapAndSettle(tester, scanButton);
+      expect(calls, ['isReady', 'scan']);
+      expect(photos, isEmpty);
+      expect(find.byType(PairBrowserSheet), findsNothing);
+      expect(find.text('Paired with Firefox on Linux. It connects in a moment.'), findsOneWidget);
+      expect(find.text('Firefox on Linux'), findsOneWidget); // the new row
+      final stored = await tester.runAsync(() => const FlutterSecureStorage().read(key: 'vauleto_link_pairings_v1'));
+      expect(stored, contains(pub));
+    });
+
+    testWidgets('cancelled scan keeps the sheet open, with no message', (tester) async {
+      scanner(scan: () => null);
+      await openSheet(tester);
+      await tapAndSettle(tester, scanButton);
+      expect(find.byType(PairBrowserSheet), findsOneWidget);
+      expect(tester.widget<FilledButton>(find.widgetWithText(FilledButton, 'Scan code')).onPressed, isNotNull);
+      expect(find.textContaining('pairing code'), findsNothing);
+    });
+
+    testWidgets('a QR that is not a pairing code, or an outdated one, shows in the sheet', (tester) async {
+      var text = 'https://example.com';
+      scanner(scan: () => text);
+      await openSheet(tester);
+      await tapAndSettle(tester, scanButton);
+      expect(find.byType(PairBrowserSheet), findsOneWidget);
+      expect(find.textContaining('That isn\'t a Vauleto pairing code'), findsOneWidget);
+      text = 'vauleto-pair:1:$pub:$sec:x';
+      await tapAndSettle(tester, scanButton);
+      expect(find.textContaining('This browser extension is out of date'), findsOneWidget);
+      expect(find.textContaining('That isn\'t a Vauleto pairing code'), findsNothing);
+    });
+
+    testWidgets('scanner not downloaded yet: gets it ready, then scans', (tester) async {
+      scanner(ready: false, scan: () => code);
+      await openSheet(tester);
+      await tapAndSettle(tester, scanButton);
+      expect(calls, ['isReady', 'prepare', 'scan']);
+      expect(find.text('Paired with Firefox on Linux. It connects in a moment.'), findsOneWidget);
+    });
+
+    testWidgets('scanner unavailable: falls back to taking a photo', (tester) async {
+      scanner(scan: () => throw PlatformException(code: 'UNAVAILABLE'));
+      await openSheet(tester);
+      await tapAndSettle(tester, scanButton);
+      expect(photos, [true]);
+      expect(find.byType(PairBrowserSheet), findsOneWidget);
+    });
+
+    testWidgets('scanner download fails: falls back to taking a photo', (tester) async {
+      scanner(ready: false, prepares: false);
+      await openSheet(tester);
+      await tapAndSettle(tester, scanButton);
+      expect(calls, ['isReady', 'prepare']);
+      expect(photos, [true]);
+    });
+
+    testWidgets('Choose a photo reads the gallery; a found code pairs', (tester) async {
+      debugPhotoScan = ({required bool camera}) async {
+        photos.add(camera);
+        return PairingScanFound(LinkPairingCode.tryParse(code)!);
+      };
+      await openSheet(tester);
+      await tapAndSettle(tester, find.text('Choose a photo'));
+      expect(photos, [false]);
+      expect(find.text('Paired with Firefox on Linux. It connects in a moment.'), findsOneWidget);
+    });
   });
 
   test('linkAgo: short relative times', () {

@@ -9,6 +9,7 @@ import '../lifecycle/app_lifecycle_manager.dart';
 import '../providers/vault_provider.dart';
 import '../security/crypto_service.dart';
 import 'app_settings.dart';
+import 'error_log.dart';
 
 /// How often automatic backups run. Stored by [id].
 enum AutoBackupFrequency {
@@ -286,7 +287,8 @@ class AutoBackup {
         }
       }
       return AutoBackupResult(AutoBackupStatus.done, name);
-    } catch (e) {
+    } catch (e, s) {
+      ErrorLog.record(e, s, context: 'Automatic backup');
       return await _fail('Automatic backup failed: $e');
     } finally {
       running.value = false;

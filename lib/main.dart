@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -10,6 +11,7 @@ import 'providers/vault_provider.dart';
 import 'screens/backup_screen.dart';
 import 'services/app_settings.dart';
 import 'services/auto_backup.dart';
+import 'services/error_log.dart';
 import 'screens/vault_home_screen.dart';
 import 'services/temp_files.dart';
 import 'theme/app_theme.dart';
@@ -17,18 +19,26 @@ import 'theme/theme_controller.dart';
 import 'widgets/app_snack.dart';
 
 void main() {
-  WidgetsFlutterBinding.ensureInitialized();
-  // Error messages can quote document text: keep them out of the system log
-  // in builds that ship.
-  if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
-  // Leftover decrypted copies from the last run.
-  TempFiles.wipe();
-  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
-  runApp(
-    const ProviderScope(
-      child: KeyVaultApp(),
-    ),
-  );
+  // Errors nothing else caught end up in the local error log (Settings ›
+  // Error log), cleaned of anything that could be document text.
+  runZonedGuarded<void>(() {
+    WidgetsFlutterBinding.ensureInitialized();
+    // Error messages can quote document text: keep them out of the system log
+    // in builds that ship.
+    if (kReleaseMode) debugPrint = (String? message, {int? wrapWidth}) {};
+    ErrorLog.install();
+    // Leftover decrypted copies from the last run.
+    TempFiles.wipe();
+    SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+    runApp(
+      const ProviderScope(
+        child: KeyVaultApp(),
+      ),
+    );
+  }, (error, stack) {
+    ErrorLog.record(error, stack, source: ErrorSource.zone);
+    if (kDebugMode) debugPrint('Uncaught: $error\n$stack');
+  });
 }
 
 /// For notices shown from outside any screen (automatic backups).

@@ -16,6 +16,7 @@ import '../services/share_service.dart';
 import '../widgets/app_snack.dart';
 import '../widgets/loading_indicator.dart';
 import '../widgets/settings_tiles.dart';
+import '../services/error_log.dart';
 
 /// "today", "yesterday", "3 days ago", "2 weeks ago", "5 months ago"...
 String relativeBackupDate(DateTime at, DateTime now) {
@@ -119,7 +120,8 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
       });
 
       showAppSnack(context, 'Backup ready', icon: Icons.check_circle_outline_rounded);
-    } catch (e) {
+    } catch (e, s) {
+      ErrorLog.record(e, s, context: 'Create backup');
       if (!mounted) return;
       setState(() => _isProcessing = false);
       showAppSnack(context, 'Backup failed: $e', icon: Icons.error_outline_rounded);
@@ -261,7 +263,8 @@ class _BackupScreenState extends ConsumerState<BackupScreen> {
         _importDone = _importTotal = null;
       });
       Navigator.of(context).pop();
-    } catch (e) {
+    } catch (e, s) {
+      ErrorLog.record(e, s, context: 'Restore');
       fail('Restore failed, nothing was changed: $e');
     }
   }
